@@ -6,13 +6,18 @@ let c;
 before(async () => { c = await setup(); });
 after(teardown);
 
-test('marketing site pages render', async () => {
-  for (const path of ['/', '/features', '/pricing', '/compare', '/demo', '/solutions', '/integrations', '/blog', '/help', '/docs', '/status', '/contact', '/partners', '/affiliates', '/privacy', '/terms', '/signup', '/login']) {
+test('portal pages render and the marketing website is not exposed', async () => {
+  for (const path of ['/privacy', '/terms', '/signup', '/login', '/forgot-password']) {
     const r = await c.request.get(path);
     assert.equal(r.status, 200, `${path} → ${r.status}`);
     assert.match(r.text, /<html/i, path);
+    assert.doesNotMatch(r.text, /href="\/pricing"/, `${path} has no marketing links`);
   }
-  assert.equal((await c.request.get('/this-does-not-exist')).status, 404);
+  for (const path of ['/features', '/pricing', '/demo', '/blog', '/help', '/docs', '/status', '/contact', '/this-does-not-exist']) {
+    const r = await c.request.get(path);
+    assert.equal(r.status, 302, `${path} → ${r.status}`);
+    assert.equal(r.headers.location, '/login', path);
+  }
   const plans = await c.request.get('/api/public/plans');
   const codes = plans.body.plans.map((p) => p.code);
   assert.ok(codes.includes('free') && codes.includes('business'));
@@ -39,6 +44,49 @@ test('registration → onboarding → login flow over HTTP', async () => {
   // Purchases require a verified email.
   const co = await c.request.post(`/api/orgs/${org.id}/billing/checkout`).set('Authorization', `Bearer ${login.body.token}`).send({ plan_code: 'essential' });
   assert.equal(co.status, 403);
+});
+
+test('Applantics entry routes go directly to login or the dashboard', async () => {
+  const root = await c.request.get('/');
+  assert.equal(root.status, 302);
+  assert.equal(root.headers.location, '/login');
+
+  const app = await c.request.get('/app');
+  assert.equal(app.status, 302);
+  assert.equal(app.headers.location, '/login?next=/app');
+
+  const login = await c.request.get('/login');
+  assert.equal(login.status, 200);
+
+  const t = await newTenant('Entry');
+  const authenticatedRoot = await t.as('get', '/');
+  assert.equal(authenticatedRoot.status, 302);
+  assert.equal(authenticatedRoot.headers.location, '/app');
+
+  const authenticatedLogin = await t.as('get', '/login');
+  assert.equal(authenticatedLogin.status, 302);
+  assert.equal(authenticatedLogin.headers.location, '/app');
+
+  const authenticatedApp = await t.as('get', '/app');
+  assert.equal(authenticatedApp.status, 200);
+});
+
+test('browser push routes require an authenticated workspace and protect configuration', async () => {
+  const t = await newTenant('Push');
+  const config = await t.as('get', '/api/orgs/' + t.org.id + '/push/config');
+  assert.equal(config.status, 200);
+  assert.equal(config.body.enabled, false);
+  assert.equal(config.body.publicKey, null);
+
+  const prefs = await t.as('patch', '/api/orgs/' + t.org.id + '/push/preferences').send({ web_push: true, new_messages: true });
+  assert.equal(prefs.status, 200);
+  assert.equal(prefs.body.preferences.web_push, true);
+
+  const unauthenticated = await c.request.post(`/api/orgs/${t.org.id}/push/subscriptions`).send({
+    endpoint: 'https://push.example.test/device',
+    keys: { p256dh: 'test-key', auth: 'test-auth' },
+  });
+  assert.notEqual(unauthenticated.status, 201);
 });
 
 test('dashboard endpoints respond for a paying workspace', async () => {

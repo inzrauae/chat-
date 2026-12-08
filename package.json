@@ -24,11 +24,14 @@
     "cookie-parser": "^1.4.7",
     "express": "^4.22.3",
     "helmet": "^8.3.0",
+    "imapflow": "^2.12.2",
     "jsonwebtoken": "^9.0.3",
     "knex": "^3.3.0",
+    "mailparser": "^3.15.2",
     "nodemailer": "^6.10.1",
     "pg": "^8.23.1",
     "socket.io": "^4.8.4",
+    "web-push": "^4.0.0",
     "zod": "^3.25.76"
   },
   "devDependencies": {

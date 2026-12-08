@@ -17,15 +17,15 @@
   const can = (role) => ({ agent: 1, manager: 2, admin: 3, owner: 4 }[S.member.role] >= { agent: 1, manager: 2, admin: 3, owner: 4 }[role]);
   const has = (f) => S.ent.features.includes(f);
 
-  UI.onUpgrade = (e) => modal('Upgrade required', `<p>${esc(e.message)}</p><p class="muted">Upgrade your plan to unlock this instantly. Your data is always kept.</p><a class="btn" href="#/billing">View plans</a>`, (b, close) => b.querySelector('a').onclick = close);
+  UI.onUpgrade = (e) => S.personal ? toast(e.message) : modal('Upgrade required', `<p>${esc(e.message)}</p><p class="muted">Upgrade your plan to unlock this instantly. Your data is always kept.</p><a class="btn" href="#/billing">View plans</a>`, (b, close) => b.querySelector('a').onclick = close);
 
   // ------------------------------------------------------------------ boot
   async function boot() {
     try {
-      const me = await api('/api/auth/me');
-      S.me = me.user; S.orgs = me.organizations;
+      const [me, pub] = await Promise.all([api('/api/auth/me'), api('/api/public/config').catch(() => ({}))]);
+      S.me = me.user; S.orgs = me.organizations; S.personal = !!pub.personal_mode;
       if (!S.orgs.length) {
-        if (S.me.platform_role) { location.href = '/admin'; return; }
+        if (S.me.platform_role && !S.personal) { location.href = '/admin'; return; }
         root.innerHTML = '<div class="boot">You do not belong to any workspace. <a href="#" id="mk">Create a workspace</a></div>';
         document.getElementById('mk').onclick = (e) => { e.preventDefault(); newWorkspace(); };
         return;
@@ -82,26 +82,30 @@
     ['Workspace', [['websites', '🌐 Websites & widget'], ['businesses', '🏢 Businesses'], ['team', '🧑‍💼 Team & departments'], ['integrations', '🔌 Integrations'], ['developers', '🧩 API & webhooks'], ['branding', '🎨 Branding'], ['clients', '🏬 Agency clients']]],
     ['Account', [['billing', '💳 Billing & plan'], ['support', '🛟 Help & support'], ['affiliate', '🤝 Affiliate'], ['settings', '⚙️ Settings']]],
   ];
+  // Personal mode hides everything about plans, payments, platform support and affiliates.
+  const HIDDEN_PERSONAL = new Set(['billing', 'support', 'affiliate', 'clients']);
+  const navVisible = (k) => (S.personal ? !HIDDEN_PERSONAL.has(k) : k !== 'clients' || S.org.is_agency);
   function shell(content, { flush = false } = {}) {
     const ob = S.org.onboarding || {};
     const sub = S.ent.subscription;
     const banners = [];
-    if (!S.me.email_verified) banners.push(['warn', `Please verify your email address (${esc(S.me.email)}) to invite your team and purchase plans.`, '<button class="btn sm ghost" id="resend">Resend email</button>']);
-    if (S.ent.restricted) banners.push(['bad', `Your workspace is <b>${esc((sub?.status || S.org.lifecycle_status).replace(/_/g, ' '))}</b>. Live chat is paused until billing is resolved.`, '<a class="btn sm" href="#/billing">Resolve now</a>']);
+    if (S.personal) { /* no billing, trial or verification banners for a private workspace */ }
+    else if (!S.me.email_verified) banners.push(['warn', `Please verify your email address (${esc(S.me.email)}) to invite your team and purchase plans.`, '<button class="btn sm ghost" id="resend">Resend email</button>']);
+    if (S.personal) { /* skip */ } else if (S.ent.restricted) banners.push(['bad', `Your workspace is <b>${esc((sub?.status || S.org.lifecycle_status).replace(/_/g, ' '))}</b>. Live chat is paused until billing is resolved.`, '<a class="btn sm" href="#/billing">Resolve now</a>']);
     else if (sub && ['past_due', 'grace'].includes(sub.status)) banners.push(['warn', 'Your last payment is overdue. Pay the open invoice to avoid suspension.', '<a class="btn sm" href="#/billing">Pay invoice</a>']);
-    if (sub?.status === 'trialing') { const d = Math.max(0, Math.ceil((new Date(sub.trial_ends_at) - Date.now()) / 86400000)); banners.push(['info', `${esc(S.ent.plan.name)} trial — ${d} day${d === 1 ? '' : 's'} left.`, '<a class="btn sm" href="#/billing">Choose a plan</a>']); }
+    if (!S.personal && sub?.status === 'trialing') { const d = Math.max(0, Math.ceil((new Date(sub.trial_ends_at) - Date.now()) / 86400000)); banners.push(['info', `${esc(S.ent.plan.name)} trial — ${d} day${d === 1 ? '' : 's'} left.`, '<a class="btn sm" href="#/billing">Choose a plan</a>']); }
     if (S.org.scheduled_deletion_at) banners.push(['bad', `This workspace will be deleted on ${date(S.org.scheduled_deletion_at)}.`, '<a class="btn sm" href="#/settings">Manage</a>']);
-    if (S.usageWarn) banners.push(['warn', esc(S.usageWarn.body), '<a class="btn sm" href="#/billing">Upgrade</a>']);
+    if (S.usageWarn && !S.personal) banners.push(['warn', esc(S.usageWarn.body), '<a class="btn sm" href="#/billing">Upgrade</a>']);
     root.innerHTML = `<div class="shell"><aside class="side" id="side"><div class="brand"><i></i>${esc(S.org.branding?.dashboard_title || 'Applantics LiveChat')}</div>
 ${(ob.step || 0) < 10 && can('admin') ? '<a href="#/onboarding" class="' + (S.view === 'onboarding' ? 'on' : '') + '">🚀 Setup guide</a>' : ''}
-${NAV.map(([h, items]) => `<h6>${h}</h6>${items.filter(([k]) => k !== 'clients' || S.org.is_agency).map(([k, l]) => `<a href="#/${k}" class="${S.view === k ? 'on' : ''}">${l}<span class="cnt" id="cnt-${k}" style="display:none"></span></a>`).join('')}`).join('')}
+${NAV.map(([h, items]) => `<h6>${h}</h6>${items.filter(([k]) => navVisible(k)).map(([k, l]) => `<a href="#/${k}" class="${S.view === k ? 'on' : ''}">${l}<span class="cnt" id="cnt-${k}" style="display:none"></span></a>`).join('')}`).join('')}
 </aside><div class="main"><div class="top"><button class="btn ghost sm mobile-nav" id="menu">☰</button>
-<div class="dropdown"><button class="btn ghost" id="orgsw">🏢 ${esc(S.org.name)} ▾</button><div class="menu" id="orgmenu" style="display:none">${S.orgs.map((o) => `<a href="#" data-org="${o.id}">${o.id === S.org.id ? '✓ ' : ''}${esc(o.name)} <span class="muted small">${esc(o.role)}${o.via_agency ? ' · client' : ''}</span></a>`).join('')}<a href="#" id="neworg">＋ New workspace</a></div></div>
-<span class="tag info">${esc(S.ent.plan?.name || 'Free')}</span><div class="sp"></div>
+<div class="dropdown"><button class="btn ghost" id="orgsw">🏢 ${esc(S.org.name)} ▾</button><div class="menu" id="orgmenu" style="display:none">${S.orgs.map((o) => `<a href="#" data-org="${o.id}">${o.id === S.org.id ? '✓ ' : ''}${esc(o.name)} <span class="muted small">${esc(o.role)}${o.via_agency ? ' · client' : ''}</span></a>`).join('')}${S.personal ? '' : '<a href="#" id="neworg">＋ New workspace</a>'}</div></div>
+${S.personal ? '' : `<span class="tag info">${esc(S.ent.plan?.name || 'Free')}</span>`}<div class="sp"></div>
 <button class="btn ghost icon-btn" id="theme" title="Switch light / dark mode" aria-label="Switch light or dark mode">${document.documentElement.dataset.theme === 'dark' ? '☀️' : '🌙'}</button>
 <select id="avail" style="width:auto" title="Your availability"><option value="online">🟢 Online</option><option value="away">🟡 Away</option><option value="offline">⚫ Offline</option></select>
 <div class="dropdown"><button class="btn ghost" id="bell">🔔<span id="bellc"></span></button><div class="menu" id="bellmenu" style="display:none"></div></div>
-<div class="dropdown"><button class="btn ghost" id="usr">${esc(S.me.name)} ▾</button><div class="menu" id="usrmenu" style="display:none"><a href="#/settings">Account settings</a>${S.me.platform_role ? '<a href="/admin">Platform admin</a>' : ''}<a href="#" id="logout">Log out</a></div></div></div>
+<div class="dropdown"><button class="btn ghost" id="usr">${esc(S.me.name)} ▾</button><div class="menu" id="usrmenu" style="display:none"><a href="#/settings">Account settings</a>${S.me.platform_role && !S.personal ? '<a href="/admin">Platform admin</a>' : ''}<a href="#" id="logout">Log out</a></div></div></div>
 ${banners.map(([k, t, a]) => `<div class="banner ${k}"><span>${t}</span>${a}</div>`).join('')}
 <div class="content ${flush ? 'flush' : ''}" id="content">${content}</div></div></div>`;
     const dd = (btn, menu) => { document.getElementById(btn).onclick = (e) => { e.stopPropagation(); const m = document.getElementById(menu); m.style.display = m.style.display === 'none' ? 'block' : 'none'; }; };
@@ -113,7 +117,7 @@ ${banners.map(([k, t, a]) => `<div class="banner ${k}"><span>${t}</span>${a}</di
     };
     document.addEventListener('click', () => ['orgmenu', 'usrmenu', 'bellmenu'].forEach((m) => { const el = document.getElementById(m); if (el) el.style.display = 'none'; }), { once: true });
     document.querySelectorAll('[data-org]').forEach((a) => a.onclick = async (e) => { e.preventDefault(); await loadOrg(a.dataset.org); location.hash = '#/inbox'; route(); });
-    document.getElementById('neworg').onclick = (e) => { e.preventDefault(); newWorkspace(); };
+    const nw = document.getElementById('neworg'); if (nw) nw.onclick = (e) => { e.preventDefault(); newWorkspace(); };
     document.getElementById('logout').onclick = async (e) => { e.preventDefault(); await api('/api/auth/logout', { method: 'POST' }); localStorage.removeItem('al_org'); location.href = '/login'; };
     document.getElementById('menu').onclick = () => document.getElementById('side').classList.toggle('open');
     const av = document.getElementById('avail'); av.value = S.member.availability || 'online';
@@ -146,7 +150,7 @@ ${banners.map(([k, t, a]) => `<div class="banner ${k}"><span>${t}</span>${a}</di
   // ------------------------------------------------------------------ router
   function route() {
     const [view = 'overview', param] = location.hash.replace(/^#\/?/, '').split('?')[0].split('/');
-    S.view = views[view] ? view : 'overview';
+    S.view = views[view] && !(S.personal && HIDDEN_PERSONAL.has(view)) ? view : 'overview';
     if (S.view !== 'inbox') S.convId = null;
     Promise.resolve(views[S.view](param)).catch(fail);
   }
@@ -156,7 +160,7 @@ ${banners.map(([k, t, a]) => `<div class="banner ${k}"><span>${t}</span>${a}</di
   views.onboarding = async () => {
     const ob = S.org.onboarding || {}; const done = new Set(ob.completed || []);
     const sites = (await api(O('/websites'))).websites; const site = sites[0];
-    const steps = [['organization', 'Organisation'], ['website', 'Website'], ['widget', 'Widget'], ['installation', 'Install'], ['team', 'Team'], ['subscription', 'Plan'], ['first_conversation', 'Test chat']];
+    const steps = [['organization', 'Organisation'], ['website', 'Website'], ['widget', 'Widget'], ['installation', 'Install'], ['team', 'Team'], ...(S.personal ? [] : [['subscription', 'Plan']]), ['first_conversation', 'Test chat']];
     const current = steps.find(([k]) => !done.has(k))?.[0] || 'first_conversation';
     const q = new URLSearchParams(location.hash.split('?')[1] || '');
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -255,7 +259,6 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
     chips.forEach((b) => { b.onclick = () => { listFilter = b.dataset.v; markChips(); refreshList(); }; });
     markChips();
     let qt; document.getElementById('q').oninput = () => { clearTimeout(qt); qt = setTimeout(refreshList, 300); };
-    if ('Notification' in window && Notification.permission === 'default' && has('push_notifications')) Notification.requestPermission();
     await refreshList();
     if (id) openConversation(id);
   };
@@ -270,7 +273,7 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
     const statusTag = { open: ['info', 'Open'], pending: ['warn', 'Pending'], closed: ['ok', 'Resolved'] };
     el.innerHTML = conversations.map((c) => { const name = c.visitor_name || c.visitor_email || 'Visitor'; const [k, l] = statusTag[c.status] || ['', c.status];
       return `<a href="#/inbox/${c.id}" class="${c.id === S.convId ? 'on' : ''}${S.unreadConvs.has(c.id) ? ' unread' : ''}">${avatar(name)}<div class="ct"><b><span>${esc(name)}</span><span class="muted small" style="font-weight:500">${ago(c.last_message_at)}</span></b>
-<div class="p">${esc(c.subject || 'New conversation')}</div><div class="meta"><span class="tag">🌐 ${esc(c.website_name || '')}</span>${c.status !== 'open' ? `<span class="tag ${k}">${l}</span>` : ''}<span class="tag ${c.assignee_name || c.tg_assignee ? '' : 'warn'}">${c.assignee_name ? `👤 ${esc(c.assignee_name)}` : c.tg_assignee ? `✈️ ${esc(c.tg_assignee)}` : 'Unassigned'}</span>${c.bot_active ? '<span class="tag">🤖 AI</span>' : ''}${c.channel === 'offline_form' ? '<span class="tag">✉️ Offline</span>' : ''}</div></div></a>`; }).join('')
+<div class="p">${esc(c.subject || 'New conversation')}</div><div class="meta"><span class="tag">🌐 ${esc(c.website_name || '')}</span>${c.status !== 'open' ? `<span class="tag ${k}">${l}</span>` : ''}<span class="tag ${c.assignee_name || c.tg_assignee ? '' : 'warn'}">${c.assignee_name ? `👤 ${esc(c.assignee_name)}` : c.tg_assignee ? `✈️ ${esc(c.tg_assignee)}` : 'Unassigned'}</span>${c.bot_active ? '<span class="tag">🤖 AI</span>' : ''}${c.channel === 'offline_form' ? '<span class="tag">✉️ Offline</span>' : ''}${c.channel === 'email' ? '<span class="tag info">📧 Email</span>' : ''}</div></div></a>`; }).join('')
       || '<div class="empty"><b>📭</b>No conversations here. New chats from your websites appear instantly.</div>';
   }
   async function openConversation(id, keepScroll) {
@@ -282,7 +285,7 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
     const canned = await api(O('/canned-responses')).then((r) => r.items).catch(() => []);
     const c = d.conversation; const v = d.visitor || {};
     document.querySelectorAll('#clist a').forEach((a) => a.classList.toggle('on', a.getAttribute('href') === `#/inbox/${id}`));
-    document.getElementById('chat').innerHTML = `<div class="hd"><a href="#/inbox" class="btn ghost sm mobile-nav">←</a><b>${esc(v.name || v.email || 'Visitor')}</b>${tag(c.status)}<span class="muted small">${esc(d.website?.name || '')}</span><span class="right"></span>
+    document.getElementById('chat').innerHTML = `<div class="hd"><a href="#/inbox" class="btn ghost sm mobile-nav">←</a><b>${esc(v.name || v.email || 'Visitor')}</b>${tag(c.status)}${c.channel === 'email' ? `<span class="tag info" title="Replies are sent by email">📧 ${esc(v.email || 'Email')}</span>` : ''}${d.website?.name ? `<span class="tag" title="Chat came from this website">🌐 ${esc(d.website.name)}</span>` : ''}<span class="right"></span>
 <select id="asg" style="width:auto"><option value="">Unassigned</option>${team.map((m) => `<option value="${m.user_id}" ${m.user_id === c.assigned_user_id ? 'selected' : ''}>${esc(m.name)}${m.online ? ' 🟢' : ''}</option>`).join('')}</select>
 ${has('chat_takeover') && can('manager') && c.assigned_user_id && c.assigned_user_id !== S.me.id ? '<button class="btn ghost sm" id="take">Take over</button>' : ''}
 ${c.status !== 'closed' ? '<button class="btn ghost sm" id="close">Close</button>' : '<button class="btn ghost sm" id="reopen">Reopen</button>'}</div>
@@ -319,7 +322,10 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
   function msgHtml(m) {
     const cls = m.is_internal_note ? 'note' : m.sender_type;
     const who = m.sender_type === 'agent' ? (m.sender_id ? (S.memberNames?.[m.sender_id] || '') : (m.sender_name ? `${m.sender_name} · via Telegram` : '')) : '';
-    return `<div class="m ${cls}">${esc(m.body)}<small>${m.sender_type === 'bot' ? '🤖 ' : ''}${who ? `${esc(who)} · ` : ''}${m.is_internal_note ? 'Internal note · ' : ''}${new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</small></div>`;
+    const wa = String(m.body || '').match(/https:\/\/wa\.me\/\S+/g) || [];
+    const text = wa.length ? String(m.body).replace(/https:\/\/wa\.me\/\S+/g, '').trim() : m.body;
+    const waBtns = wa.map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin-top:8px;padding:6px 12px;border-radius:8px;background:#25D366;color:#fff;font-weight:600;text-decoration:none">💬 WhatsApp</a>`).join(' ');
+    return `<div class="m ${cls}">${esc(text)}${waBtns ? `<div>${waBtns}</div>` : ''}<small>${m.sender_type === 'bot' ? '🤖 ' : ''}${who ? `${esc(who)} · ` : ''}${m.is_internal_note ? 'Internal note · ' : ''}${new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</small></div>`;
   }
   function inboxOnMessage(conv, msg) {
     if (conv.id === S.convId) {
@@ -379,14 +385,17 @@ ${d.conversion_radar ? `<div class="card"><h3>Conversion radar — engaged visit
     return `<form id="wf">${[{ name: 'title', label: 'Widget title', value: c.title }, { name: 'color_mode', label: 'Widget colours', type: 'select', value: c.color_mode || 'auto', options: [['auto', 'Match my website automatically (uses the colour below if none is found)'], ['custom', 'Always use the colour below']] }, { name: 'brand_color', label: 'Brand colour', type: 'color', value: c.brand_color }, { name: 'welcome_message', label: 'Welcome message', type: 'textarea', value: c.welcome_message, rows: 2 },
       { name: 'offline_message', label: 'Offline message', type: 'textarea', value: c.offline_message, rows: 2 }, { name: 'position', label: 'Widget position', type: 'select', value: c.position, options: [['right', 'Bottom right'], ['left', 'Bottom left']] },
       { name: 'agent_name', label: 'Agent / team display name', value: c.agent_name }, { name: 'agent_avatar_url', label: 'Agent photo URL', value: c.agent_avatar_url }, { name: 'logo_url', label: 'Business logo URL', value: c.logo_url },
-      { name: 'launcher_text', label: 'Greeting next to the chat button', value: c.launcher_text, placeholder: 'Hi! How can we help? 👋' }, { name: 'online_text', label: 'Online line under the greeting (empty = hide)', value: c.online_text ?? "We're online 24/7" }, { name: 'online_badge', label: 'Badge on the chat button (empty = hide)', value: c.online_badge ?? '24/7' }, { name: 'show_teaser', label: 'Show the greeting card next to the chat button', type: 'checkbox', value: c.show_teaser !== false }, { name: 'require_email_offline', label: 'Ask for email when offline', type: 'checkbox', value: c.require_email_offline }, { name: 'mobile_enabled', label: 'Show on mobile', type: 'checkbox', value: c.mobile_enabled }, { name: 'prechat_form', label: 'Ask new visitors for name + email or WhatsApp before chatting', type: 'checkbox', value: c.prechat_form !== false }].map(UI.fieldHtml).join('')}
+      { name: 'launcher_text', label: 'Greeting next to the chat button', value: c.launcher_text, placeholder: 'Hi! How can we help? 👋' }, { name: 'online_text', label: 'Online line under the greeting (empty = hide)', value: c.online_text ?? "We're online 24/7" }, { name: 'online_badge', label: 'Badge on the chat button (empty = hide)', value: c.online_badge ?? '24/7' }, { name: 'show_teaser', label: 'Show the greeting card next to the chat button', type: 'checkbox', value: c.show_teaser !== false }, { name: 'require_email_offline', label: 'Ask for email when offline', type: 'checkbox', value: c.require_email_offline }, { name: 'mobile_enabled', label: 'Show on mobile', type: 'checkbox', value: c.mobile_enabled }, { name: 'prechat_form', label: 'Ask new visitors for name + email or WhatsApp before chatting', type: 'checkbox', value: c.prechat_form !== false },
+      { name: 'whatsapp_fallback', label: 'Send an automatic welcome with our WhatsApp number after the first message', type: 'checkbox', value: c.whatsapp_fallback !== false },
+      { name: 'whatsapp_number', label: 'WhatsApp hotline number', value: c.whatsapp_number || '', placeholder: '0772718001' },
+      { name: 'whatsapp_message', label: 'Welcome message ({name} = visitor name, {website} = website name)', type: 'textarea', rows: 2, value: c.whatsapp_message || '' }].map(UI.fieldHtml).join('')}
 <button class="btn">Save widget</button></form>`;
   }
   function bindWidgetForm(w, after) {
     const f = document.getElementById('wf');
     f.onsubmit = async (e) => {
       e.preventDefault();
-      const b = UI.readForm(f, [{ name: 'title' }, { name: 'color_mode' }, { name: 'brand_color' }, { name: 'welcome_message', allowEmpty: true }, { name: 'offline_message', allowEmpty: true }, { name: 'position' }, { name: 'agent_name' }, { name: 'agent_avatar_url', allowEmpty: true }, { name: 'logo_url', allowEmpty: true }, { name: 'launcher_text', allowEmpty: true }, { name: 'online_text', allowEmpty: true }, { name: 'online_badge', allowEmpty: true }, { name: 'show_teaser', type: 'checkbox' }, { name: 'require_email_offline', type: 'checkbox' }, { name: 'mobile_enabled', type: 'checkbox' }, { name: 'prechat_form', type: 'checkbox' }]);
+      const b = UI.readForm(f, [{ name: 'title' }, { name: 'color_mode' }, { name: 'brand_color' }, { name: 'welcome_message', allowEmpty: true }, { name: 'offline_message', allowEmpty: true }, { name: 'position' }, { name: 'agent_name' }, { name: 'agent_avatar_url', allowEmpty: true }, { name: 'logo_url', allowEmpty: true }, { name: 'launcher_text', allowEmpty: true }, { name: 'online_text', allowEmpty: true }, { name: 'online_badge', allowEmpty: true }, { name: 'show_teaser', type: 'checkbox' }, { name: 'require_email_offline', type: 'checkbox' }, { name: 'mobile_enabled', type: 'checkbox' }, { name: 'prechat_form', type: 'checkbox' }, { name: 'whatsapp_fallback', type: 'checkbox' }, { name: 'whatsapp_number', allowEmpty: true }, { name: 'whatsapp_message', allowEmpty: true }]);
       try { await api(O(`/websites/${w.id}/widget`), { method: 'PUT', body: b }); toast('Widget saved'); after?.(); } catch (x) { fail(x); }
     };
   }
@@ -525,7 +534,50 @@ ${tgData.mode === 'polling' ? '<p class="muted small">Running in local mode: mes
     card.querySelectorAll('[data-tgd]').forEach((x) => x.onclick = () => confirm('Disconnect this Telegram bot?') && api(O(`/telegram/${x.dataset.tgd}`), { method: 'DELETE' }).then(() => views.integrations()).catch(fail));
     if (tgData.items.some((i) => !i.connected)) setTimeout(() => { if (location.hash.startsWith('#/integrations') && document.body.contains(card)) views.integrations(); }, 5000);
     await emailCard(content, card);
+    await mailboxCard(content, card);
   };
+
+  /** Email inboxes (IMAP + SMTP): customer emails arrive in the Inbox; any agent can reply and it is sent from the mailbox. */
+  async function mailboxCard(content, after) {
+    const data = await api(O('/mailboxes')).catch(() => null); if (!data) return;
+    const sites = await siteOpts();
+    const card = document.createElement('div'); card.className = 'card';
+    const ago = (t) => { if (!t) return 'not yet'; const m = Math.round((Date.now() - new Date(t)) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : dt(t); };
+    card.innerHTML = `<div class="row"><h3>📬 Email inboxes</h3><span class="right"></span><button class="btn sm" id="mb-add">Add mailbox</button></div>
+<p class="muted">Customer emails to these addresses appear in your <a href="#/inbox">Inbox</a>. Any agent can reply, and the reply is sent from the same address. Emails stay unread in webmail, and replies are saved in its Sent folder.</p>
+${data.items.length ? `<table><thead><tr><th>Mailbox</th><th>Website</th><th>Status</th><th>Last checked</th><th></th></tr></thead><tbody>${data.items.map((m) => `<tr>
+<td><b>${esc(m.email)}</b>${m.display_name ? `<div class="muted small">${esc(m.display_name)}</div>` : ''}</td>
+<td>${esc(m.website_name || '—')}</td>
+<td>${!m.is_active ? tag('paused') : m.last_error ? `<span class="tag bad" title="${esc(m.last_error)}">error</span>` : tag('connected', 'ok')}${m.last_error ? `<div class="small" style="color:var(--bad);max-width:280px">${esc(m.last_error)}</div>` : ''}</td>
+<td class="small">${esc(ago(m.last_checked_at))}</td>
+<td style="white-space:nowrap"><button class="btn ghost sm" data-mbc="${m.id}">Check now</button> <button class="btn ghost sm" data-mbe="${m.id}">Edit</button> <button class="btn ghost sm" data-mbp="${m.id}" data-a="${m.is_active ? 0 : 1}">${m.is_active ? 'Pause' : 'Resume'}</button> <button class="btn ghost sm" data-mbd="${m.id}">Remove</button></td></tr>`).join('')}</tbody></table>`
+  : '<p class="small">Add a mailbox with its address and password. For cPanel, the servers are usually <code>mail.yourdomain.com</code>, IMAP port <b>993</b> and SMTP port <b>465</b>, and they are filled in for you.</p>'}`;
+    content.insertBefore(card, after.nextSibling);
+    const fields = (m = {}) => [
+      { name: 'email', label: 'Email address', type: 'email', value: m.email || '', required: true, placeholder: 'support@yourdomain.com' },
+      { name: 'password', label: m.id ? 'Password (leave empty to keep the saved one)' : 'Password', type: 'password', value: '', required: !m.id },
+      { name: 'display_name', label: 'Sender name shown to customers', value: m.display_name || '', placeholder: 'POSSystem.lk Support' },
+      { name: 'website_id', label: 'Show conversations under website', type: 'select', value: m.website_id || '', options: [['', 'Automatic (match the email domain)'], ...sites.filter(([v]) => v)] },
+      ...(m.id ? [] : [{ name: 'import_days', label: 'Import existing emails', type: 'select', value: '0', options: [['0', 'No — only new emails from now on'], ['1', 'From the last 24 hours'], ['3', 'From the last 3 days'], ['7', 'From the last 7 days']] }]),
+      { name: 'imap_host', label: 'Incoming server (IMAP)', value: m.imap_host || '', placeholder: 'Automatic: mail.yourdomain.com' },
+      { name: 'imap_port', label: 'IMAP port', type: 'number', value: m.imap_port || 993 },
+      { name: 'smtp_host', label: 'Outgoing server (SMTP)', value: m.smtp_host || '', placeholder: 'Automatic: mail.yourdomain.com' },
+      { name: 'smtp_port', label: 'SMTP port', type: 'number', value: m.smtp_port || 465 },
+      { name: 'allow_invalid_cert', label: 'Allow server certificates that don\'t match the host name (some shared cPanel servers)', type: 'checkbox', value: !!m.allow_invalid_cert },
+    ];
+    const clean = (b) => { for (const k of ['password', 'imap_host', 'smtp_host', 'website_id', 'display_name']) if (!b[k]) delete b[k]; return b; };
+    document.getElementById('mb-add').onclick = () => formModal('Add mailbox', fields(), async (b) => {
+      await api(O('/mailboxes'), { method: 'POST', body: clean(b) });
+      toast('✅ Mailbox connected. The login was checked for both incoming and outgoing mail.'); views.integrations();
+    }, 'Test & save');
+    card.querySelectorAll('[data-mbe]').forEach((x) => x.onclick = () => { const m = data.items.find((i) => i.id === x.dataset.mbe);
+      formModal(`Edit ${m.email}`, fields(m), async (b) => { await api(O(`/mailboxes/${m.id}`), { method: 'PUT', body: clean(b) }); toast('Mailbox saved'); views.integrations(); }, 'Test & save'); });
+    card.querySelectorAll('[data-mbc]').forEach((x) => x.onclick = async () => { x.disabled = true; x.textContent = 'Checking…';
+      try { const r = await api(O(`/mailboxes/${x.dataset.mbc}/check`), { method: 'POST' }); toast(r.mailbox.last_error ? `⚠️ ${r.mailbox.last_error}` : r.imported ? `${r.imported} new email(s) added to the Inbox` : 'No new emails'); } catch (e) { fail(e); }
+      views.integrations(); });
+    card.querySelectorAll('[data-mbp]').forEach((x) => x.onclick = () => api(O(`/mailboxes/${x.dataset.mbp}`), { method: 'PATCH', body: { is_active: x.dataset.a === '1' } }).then(() => views.integrations()).catch(fail));
+    card.querySelectorAll('[data-mbd]').forEach((x) => x.onclick = () => confirm('Remove this mailbox? Existing conversations stay in the Inbox, but new emails will not be imported and replies will no longer be emailed.') && api(O(`/mailboxes/${x.dataset.mbd}`), { method: 'DELETE' }).then(() => views.integrations()).catch(fail));
+  }
 
   /** Workspace mailbox (SMTP, e.g. cPanel): replies to visitors who left, transcripts, team alerts. */
   async function emailCard(content, after) {
@@ -717,14 +769,64 @@ ${table([['Ticket', 'number'], ['Subject', 'subject'], ['Category', (t) => tag(t
   // ------------------------------------------------------------------ settings
   views.settings = async () => {
     const logs = can('admin') ? (await api(O('/audit-logs'))).logs : [];
+    const push = await api(O('/push/config')).catch(() => ({ enabled: false, publicKey: null }));
+    const pushPrefs = await api(O('/push/preferences')).catch(() => ({ preferences: { web_push: true, new_messages: true } }));
+    const pushLog = can('admin') ? await api(O('/push/delivery-log')).catch(() => ({ log: [] })) : { log: [] };
     shell(`<h1>Settings</h1><div class="grid g2"><div class="card"><h3>Organisation</h3><form id="of">${[{ name: 'name', label: 'Name', value: S.org.name }, { name: 'country', label: 'Country', value: S.org.country }, { name: 'industry', label: 'Industry', value: S.org.industry }, { name: 'timezone', label: 'Time zone', value: S.org.timezone },
       { name: 'language', label: 'Language', value: S.org.language }, { name: 'default_currency', label: 'Billing currency', type: 'select', value: S.org.default_currency, options: [['USD', 'USD'], ['LKR', 'LKR']] }].map(UI.fieldHtml).join('')}<p class="muted small">Workspace ID: ${esc(S.org.id)} · slug: ${esc(S.org.slug)}</p>${can('admin') ? '<button class="btn">Save</button>' : ''}</form></div>
 <div class="card"><h3>Your profile</h3><form id="pf"><label>Name<input name="name" value="${esc(S.me.name)}"></label><label>Current password<input name="current_password" type="password"></label><label>New password<input name="password" type="password" minlength="8"></label><button class="btn">Update</button></form></div></div>
+<div class="card"><h3>Browser notifications</h3>
+<p class="muted small">${push.enabled ? 'Receive customer chat alerts even when the dashboard is closed.' : 'Web Push delivery is not configured on this server.'}</p>
+<label><input type="checkbox" id="pushEnabled" ${pushPrefs.preferences.web_push !== false ? 'checked' : ''}> Enable Web Push</label>
+<label><input type="checkbox" id="pushMessages" ${pushPrefs.preferences.new_messages !== false ? 'checked' : ''}> Notify for new customer messages</label>
+<div class="row" style="margin-top:12px"><button class="btn" id="enablePush" ${push.enabled ? '' : 'disabled'}>Enable notifications</button><button class="btn ghost" id="testPush" ${push.enabled ? '' : 'disabled'}>Send test</button><button class="btn ghost" id="disablePush">Disable on this device</button></div></div>
+${can('admin') ? `<div class="card"><h3>Browser notification delivery log</h3>${pushLog.log.length ? table([['When', (l) => dt(l.created_at)], ['Agent', (l) => esc(l.agent_name || 'Agent')], ['Conversation', (l) => esc(l.conversation_subject || l.conversation_id || 'Test')], ['Status', (l) => tag(l.status, l.status === 'sent' ? 'ok' : 'bad')], ['HTTP', (l) => esc(l.status_code || '-')]], pushLog.log) : '<p class="muted">No push delivery attempts yet.</p>'}</div>` : ''}
 ${can('owner') ? `<div class="card"><h3>Your data</h3><p>Export everything in this workspace (businesses, websites, contacts, conversations, messages, invoices) as JSON.</p><a class="btn ghost" href="${O('/export')}">Download export</a>
 <h3 style="margin-top:20px;color:var(--bad)">Delete workspace</h3>${S.org.scheduled_deletion_at ? `<p>Scheduled for deletion on <b>${date(S.org.scheduled_deletion_at)}</b>.</p><button class="btn" id="undel">Cancel deletion</button>` : '<p>Your workspace will be scheduled for permanent deletion after the retention period. You can export your data until then.</p><button class="btn danger" id="del">Delete workspace</button>'}</div>` : ''}
 ${logs.length ? `<div class="card"><h3>Audit log</h3>${table([['When', (l) => dt(l.created_at)], ['Who', (l) => esc(l.actor_name || l.actor_type)], ['Action', 'action']], logs.slice(0, 50))}</div>` : ''}`);
     document.getElementById('of').onsubmit = async (e) => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); for (const k in b) if (!b[k]) delete b[k]; await api(O(), { method: 'PATCH', body: b }).then(async () => { toast('Saved'); await loadOrg(S.org.id); }).catch(fail); };
     document.getElementById('pf').onsubmit = async (e) => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); for (const k in b) if (!b[k]) delete b[k]; await api('/api/auth/me', { method: 'PATCH', body: b }).then(() => toast('Profile updated')).catch(fail); };
+    const pushEnabled = document.getElementById('pushEnabled');
+    const pushMessages = document.getElementById('pushMessages');
+    const savePushPrefs = () => api(O('/push/preferences'), { method: 'PATCH', body: { web_push: pushEnabled.checked, new_messages: pushMessages.checked } }).then(() => toast('Notification preferences saved')).catch(fail);
+    pushEnabled.onchange = savePushPrefs;
+    pushMessages.onchange = savePushPrefs;
+    const enablePush = document.getElementById('enablePush');
+    if (enablePush) enablePush.onclick = async () => {
+      try {
+        if (!('serviceWorker' in navigator) || !('PushManager' in window)) throw new Error('Browser push is not supported');
+        if (location.protocol !== 'https:' && location.hostname !== 'localhost') throw new Error('HTTPS is required');
+        const permission = await Notification.requestPermission();
+        if (permission !== 'granted') throw new Error('Notification permission was not granted');
+        const registration = await navigator.serviceWorker.register('/push-sw.js');
+        await navigator.serviceWorker.ready;
+        const key = push.publicKey;
+        const converted = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+        let subscription = await registration.pushManager.getSubscription();
+        if (!subscription) subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: converted });
+        const json = subscription.toJSON();
+        await api(O('/push/subscriptions'), { method: 'POST', body: { endpoint: json.endpoint, keys: json.keys } });
+        pushEnabled.checked = true;
+        await savePushPrefs();
+        toast('Browser notifications enabled');
+      } catch (e) { fail(e); }
+    };
+    const testPush = document.getElementById('testPush');
+    if (testPush) testPush.onclick = () => api(O('/push/test'), { method: 'POST' }).then((r) => toast(r.sent ? 'Test notification sent' : 'No devices subscribed')).catch(fail);
+    const disablePush = document.getElementById('disablePush');
+    disablePush.onclick = async () => {
+      try {
+        const registration = await navigator.serviceWorker.getRegistration('/push-sw.js');
+        const subscription = registration && await registration.pushManager.getSubscription();
+        if (subscription) {
+          await api(O('/push/subscriptions'), { method: 'DELETE', body: { endpoint: subscription.endpoint } });
+          await subscription.unsubscribe();
+        }
+        pushEnabled.checked = false;
+        await savePushPrefs();
+        toast('Notifications disabled on this device');
+      } catch (e) { fail(e); }
+    };
     const del = document.getElementById('del'); if (del) del.onclick = () => formModal('Delete workspace', [{ name: 'confirm', label: `Type "${S.org.slug}" to confirm`, required: true }], (b) => api(O('/delete'), { method: 'POST', body: b }).then(async () => { await loadOrg(S.org.id); views.settings(); }), 'Schedule deletion');
     const ud = document.getElementById('undel'); if (ud) ud.onclick = () => api(O('/delete/cancel'), { method: 'POST' }).then(async () => { await loadOrg(S.org.id); views.settings(); });
   };

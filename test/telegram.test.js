@@ -6,6 +6,7 @@ import { teardown, setup, newTenant, addWebsite } from './helpers.js';
 // Fake Telegram Bot API: records every call and answers like Telegram does.
 const calls = [];
 let nextId = 1000;
+const blockedDm = new Set(); // Telegram users who never pressed START in a private chat with the bot
 const fake = http.createServer((req, res) => {
   let body = '';
   req.on('data', (d) => { body += d; });
@@ -18,6 +19,7 @@ const fake = http.createServer((req, res) => {
       if (token.startsWith('999')) { res.writeHead(401); return res.end(JSON.stringify({ ok: false, description: 'Unauthorized' })); }
       result = { id: Number(token.split(':')[0]), is_bot: true, username: `bot${token.split(':')[0]}` };
     }
+    if (method === 'sendMessage' && blockedDm.has(Number(payload.chat_id))) { res.writeHead(403); return res.end(JSON.stringify({ ok: false, error_code: 403, description: "Forbidden: bot can't initiate conversation with a user" })); }
     if (method === 'sendMessage') result = { message_id: nextId++, chat: { id: payload.chat_id }, text: payload.text };
     if (method === 'getUpdates') result = [];
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -193,7 +195,8 @@ test('telegram: members take and assign chats', async () => {
 
   // Kasun takes Saman's chat by replying /take to it.
   await send(kasun, '/take', v1.tgMsg);
-  assert.match(lastBotText(), /Kasun is now handling Saman/);
+  assert.match(lastBotText(), /Kasun is now handling Saman \(#1\) in a private chat with the bot/);
+  assert.ok(sentTo(TOKEN).some((x) => String(x.payload.chat_id) === '1' && /You are now handling this chat/.test(x.payload.text)), 'Kasun gets the chat privately');
   // Kasun types without Reply → goes to HIS chat (Saman), not the latest one (Dilini).
   await send(kasun, 'Item A is Rs. 2500');
   assert.deepEqual(await agentMsgs(v1.conv), ['Item A is Rs. 2500']);
@@ -205,7 +208,7 @@ test('telegram: members take and assign chats', async () => {
   assert.match(lastBotText(), /#2 Dilini/);
   const n = '2'; // chat numbers are stable: Dilini's chat stays #2 even after new messages
   await send(kasun, `/assign ${n} @amali`);
-  assert.match(lastBotText(), /Dilini is assigned to @amali/);
+  assert.match(lastBotText(), /Dilini \(#2\) is assigned to @amali/);
 
   // New messages from Dilini mention @amali so she is notified.
   const s2 = await c.request.post(`/widget/v1/${site.widget_key}/messages`).set('x-visitor-token', v2.token).send({ body: 'Hello?' });
@@ -220,9 +223,10 @@ test('telegram: members take and assign chats', async () => {
   // Amali types → reaches Dilini.
   await send(amali, 'Yes, open until 8pm');
   assert.deepEqual(await agentMsgs(v2.conv), ['Yes, open until 8pm']);
-  // Explicit Reply always works, even for someone else's chat.
+  // Replying to the card does not get around it: only the agent handling the chat can answer.
   await send(nuwan, 'Also on Sunday 9-5', v2.tgMsg);
-  assert.deepEqual(await agentMsgs(v2.conv), ['Yes, open until 8pm', 'Also on Sunday 9-5']);
+  assert.match(lastBotText(), /handled by @amali — your message was NOT sent/);
+  assert.deepEqual(await agentMsgs(v2.conv), ['Yes, open until 8pm']);
 
   // Release, then /close by number.
   await send(amali, '/release', v2.tgMsg);
@@ -255,14 +259,15 @@ test('telegram: card with inline buttons — take, assign, reply, note, pending,
   assert.equal(card.payload.parse_mode, 'HTML');
   for (const re of [/<b>Website:<\/b> POSSystem\.lk/, /<b>Customer:<\/b> John/, /<b>Email:<\/b> john@example\.com/, /<b>Message:<\/b> I need more information/, /Conversation #1/, /🟢 New · 🔵 Unassigned/]) assert.match(card.payload.text, re);
   const buttons = card.payload.reply_markup.inline_keyboard.flat().map((b) => b.text);
-  for (const b of ['Take Chat', 'Assign Agent', 'Reply', 'Resolve', 'Pending', 'Note', 'History']) assert.ok(buttons.some((x) => x.includes(b)), b);
+  for (const b of ['Reply', 'Assign Agent', 'Resolve', 'Pending', 'Note', 'History']) assert.ok(buttons.some((x) => x.includes(b)), b);
   const cardId = (await c.db('telegram_links').where({ conversation_id: m.body.conversation_id, kind: 'message' }).first()).tg_message_id;
 
-  // Take Chat → card redrawn with the agent; a second person cannot take it.
-  await press(john, 't:1', cardId);
+  // Reply → Kasun owns the chat (card redrawn) and it opens in his private chat; a second person cannot take it.
+  await press(john, 'r:1', cardId);
   assert.match(lastCall('editMessageText').payload.text, /👤 <a href="tg:\/\/user\?id=11">Kasun<\/a>/);
-  await press(amali, 't:1', cardId);
-  assert.match(lastCall('answerCallbackQuery').payload.text, /Already taken by Kasun/);
+  assert.equal(lastCall('answerCallbackQuery').payload.url, 'https://t.me/bot444444?start=c1');
+  await press(amali, 'r:1', cardId);
+  assert.match(lastCall('answerCallbackQuery').payload.text, /being handled by Kasun/);
   assert.equal(lastCall('answerCallbackQuery').payload.show_alert, true);
   // Same update delivered twice → processed once.
   const before = calls.length;
@@ -277,12 +282,8 @@ test('telegram: card with inline buttons — take, assign, reply, note, pending,
   await press(john, amaliBtn.callback_data, cardId);
   assert.match(lastCall('sendMessage').payload.text, /transferred to <a href="tg:\/\/user\?id=12">Amali<\/a>/);
 
-  // Reply button → prompt → answer reaches the customer.
-  await press(amali, 'r:1', cardId);
-  const prompt = lastCall('sendMessage');
-  assert.equal(prompt.payload.reply_markup.force_reply, true);
-  const promptId = (await c.db('telegram_links').where({ kind: 'reply_prompt', conversation_id: m.body.conversation_id }).first()).tg_message_id;
-  await say(amali, 'Sure! Our cloud POS starts at Rs. 2,900/month.', promptId);
+  // Amali answers in her private chat with the bot → reaches the customer.
+  await telegram.processUpdate(await integ(), { update_id: upd++, message: { message_id: mid++, from: amali, chat: { id: amali.id, type: 'private' }, text: 'Sure! Our cloud POS starts at Rs. 2,900/month.' } });
   const hist = await c.request.get(`/widget/v1/${site.widget_key}/messages`).set('x-visitor-token', s.body.visitor_token);
   const answer = hist.body.messages.find((x) => x.sender_type === 'agent' && x.body.includes('Rs. 2,900'));
   assert.equal(answer.author.name, 'Amali'); // the customer sees who answered
@@ -364,4 +365,117 @@ test('telegram: pressing Reply/Note routes the next typed messages to that chat 
   await press(suresh, 'p:1', old.card);
   const edit = calls.filter((x) => x.token === TOKEN && x.method === 'editMessageText').at(-1);
   assert.match(edit.payload.text, /<b>Message:<\/b> hello/);
+});
+
+test('telegram: Reply moves the chat to a private one-to-one chat; only that agent can answer; transfer, release and history', async () => {
+  const t = await newTenant('TgPrivate');
+  const site = (await addWebsite(t, 'POSSystem.lk', 'https://possystem.lk')).body.website;
+  const TOKEN = '666666:FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF';
+  const con = await t.api('post', '/telegram').send({ bot_token: TOKEN });
+  const integ = () => c.db('integrations').where({ id: con.body.id }).first();
+  const G = -600;
+  let upd = 30000; let mid = 3000;
+  const suresh = { id: 31, first_name: 'Suresh', username: 'suresh' };
+  const amali = { id: 32, first_name: 'Amali', username: 'amali' };
+  const nuwan = { id: 33, first_name: 'Nuwan' };
+  const inGroup = async (from, text, replyTo) => telegram.processUpdate(await integ(), { update_id: upd++, message: { message_id: mid++, from, chat: { id: G, type: 'supergroup' }, text, ...(replyTo ? { reply_to_message: { message_id: replyTo } } : {}) } });
+  const inPrivate = async (from, text) => telegram.processUpdate(await integ(), { update_id: upd++, message: { message_id: mid++, from, chat: { id: from.id, type: 'private' }, text } });
+  const press = async (from, data, cardId, chat = { id: G, type: 'supergroup' }) => telegram.processUpdate(await integ(), { update_id: upd++, callback_query: { id: `cq${upd}`, from, data, message: { message_id: cardId, chat } } });
+  const pressPrivate = (from, data) => press(from, data, 1, { id: from.id, type: 'private' });
+  const lastCall = (method) => calls.filter((x) => x.token === TOKEN && x.method === method).at(-1);
+  const toChat = (id) => sentTo(TOKEN).filter((x) => String(x.payload.chat_id) === String(id));
+  const agentMsgs = async (conv) => (await c.db('messages').where({ conversation_id: conv, sender_type: 'agent' })).map((x) => x.body);
+
+  await inGroup(suresh, `/connect ${con.body.connect_command.split(' ')[1]}`);
+  for (const p of [amali, nuwan]) await inGroup(p, 'hi'); // known team members
+
+  const s = await c.request.post(`/widget/v1/${site.widget_key}/session`).send({ name: 'Kamal' });
+  const say = async (body) => { const r = await c.request.post(`/widget/v1/${site.widget_key}/messages`).set('x-visitor-token', s.body.visitor_token).send({ body }); await settle(); return r.body.conversation_id; };
+  const conv = await say('Do you have a POS for a pharmacy?');
+  const cardId = (await c.db('telegram_links').where({ conversation_id: conv, kind: 'message' }).first()).tg_message_id;
+
+  // Suresh presses Reply → he owns it, the chat opens privately (with the conversation so far), the group is told.
+  await press(suresh, 'r:1', cardId);
+  const session = toChat(suresh.id).at(-1);
+  assert.match(session.payload.text, /You are now handling this chat/);
+  assert.match(session.payload.text, /Do you have a POS for a pharmacy\?/);
+  assert.ok(session.payload.reply_markup.inline_keyboard.flat().some((b) => b.text.includes('Transfer')));
+  assert.match(toChat(G).at(-1).payload.text, /Suresh.*is now handling chat #1 \(Kamal\) in a private chat/);
+
+  // Nobody else can answer: Reply button, replying to the card, or typing.
+  await press(amali, 'r:1', cardId);
+  assert.match(lastCall('answerCallbackQuery').payload.text, /being handled by Suresh/);
+  await inGroup(amali, 'I can help', cardId);
+  assert.match(toChat(G).at(-1).payload.text, /handled by @suresh — your message was NOT sent/);
+  await inPrivate(amali, 'sneaky reply');
+  assert.deepEqual(await agentMsgs(conv), []);
+
+  // The customer's next message goes only to Suresh's private chat, not the group.
+  const groupBefore = toChat(G).length;
+  await say('It has 3 counters');
+  assert.match(toChat(suresh.id).at(-1).payload.text, /It has 3 counters/);
+  assert.equal(toChat(G).length, groupBefore, 'group is not spammed');
+
+  // Suresh just types in his private chat → reaches the customer.
+  await inPrivate(suresh, 'Yes! Our pharmacy edition supports multiple counters.');
+  assert.deepEqual(await agentMsgs(conv), ['Yes! Our pharmacy edition supports multiple counters.']);
+
+  // Anyone in the group can read the history.
+  await press(nuwan, 'h:1', cardId);
+  assert.match(lastCall('sendMessage').payload.text, /History of chat #1/);
+  assert.match(lastCall('sendMessage').payload.text, /🧑‍💼 Suresh/);
+  assert.match(lastCall('sendMessage').payload.text, /pharmacy edition/);
+
+  // Suresh transfers it to Amali from his private chat → Amali gets it privately; Suresh can no longer reply.
+  await pressPrivate(suresh, 'as:1');
+  const picker = lastCall('editMessageReplyMarkup').payload.reply_markup.inline_keyboard.flat();
+  assert.ok(!picker.some((b) => b.text.includes('Suresh')), 'cannot transfer to yourself');
+  await pressPrivate(suresh, picker.find((b) => b.text.includes('Amali')).callback_data);
+  assert.match(toChat(amali.id).at(-1).payload.text, /Suresh transferred this chat to you/);
+  assert.match(toChat(G).at(-1).payload.text, /transferred to .*Amali.* by Suresh/);
+  await inPrivate(suresh, 'one more thing');
+  assert.match(toChat(suresh.id).at(-1).payload.text, /now handled by @amali — your message was NOT sent|not handling any chat/);
+  assert.ok(toChat(suresh.id).some((x) => /now handled by Amali\. You can no longer reply/.test(x.payload.text)), 'Suresh was told about the transfer');
+  await inPrivate(amali, 'Hi Kamal, Amali here. I will send you a quote.');
+  assert.deepEqual(await agentMsgs(conv), ['Yes! Our pharmacy edition supports multiple counters.', 'Hi Kamal, Amali here. I will send you a quote.']);
+
+  // Amali releases it → back in the group, anyone can take it; new messages go to the group again.
+  await pressPrivate(amali, 'rl:1');
+  assert.equal((await c.db('telegram_assignments').where({ conversation_id: conv })).length, 0);
+  assert.match(toChat(G).at(-1).payload.text, /Amali released chat #1/);
+  await say('Thanks!');
+  assert.match(toChat(G).at(-1).payload.text, /Thanks!/);
+
+  // An agent who never pressed START with the bot: Reply opens the bot chat via the START link; messages stay in the group until then.
+  blockedDm.add(nuwan.id);
+  await press(nuwan, 'r:1', cardId);
+  assert.match(lastCall('answerCallbackQuery').payload.text, /Press START/);
+  assert.equal(lastCall('answerCallbackQuery').payload.url, 'https://t.me/bot666666?start=c1');
+  await say('Hello?');
+  assert.match(toChat(G).at(-1).payload.text, /Hello\?/, 'falls back to the group while the private chat is not open');
+  blockedDm.delete(nuwan.id);
+  await inPrivate(nuwan, '/start c1');
+  assert.match(toChat(nuwan.id).at(-1).payload.text, /You are handling this chat|You are now handling this chat/);
+  await inPrivate(nuwan, 'Hi, Nuwan here');
+  assert.ok((await agentMsgs(conv)).includes('Hi, Nuwan here'));
+
+  // Strangers who message the bot privately cannot do anything.
+  await inPrivate({ id: 99, first_name: 'Stranger' }, 'hello');
+  assert.match(toChat(99).at(-1).payload.text, /used by our support team/);
+});
+
+test('telegram: follows the group when Telegram upgrades it to a supergroup', async () => {
+  const t = await newTenant('TgMigrate');
+  const site = (await addWebsite(t, 'Shop')).body.website;
+  const TOKEN = '777777:GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG';
+  const con = await t.api('post', '/telegram').send({ bot_token: TOKEN });
+  const integ = () => c.db('integrations').where({ id: con.body.id }).first();
+  await telegram.processUpdate(await integ(), { update_id: 40000, message: { message_id: 1, from: { id: 41, first_name: 'Suresh' }, chat: { id: -700, type: 'group' }, text: `/connect ${con.body.connect_command.split(' ')[1]}` } });
+  await telegram.processUpdate(await integ(), { update_id: 40001, message: { message_id: 2, chat: { id: -700, type: 'group' }, migrate_to_chat_id: -1007000 } });
+  const cfg = JSON.parse((await integ()).config);
+  assert.equal(cfg.chat_id, '-1007000');
+  const s = await c.request.post(`/widget/v1/${site.widget_key}/session`).send({ name: 'Ruwan' });
+  await c.request.post(`/widget/v1/${site.widget_key}/messages`).set('x-visitor-token', s.body.visitor_token).send({ body: 'After the upgrade' });
+  await settle();
+  assert.ok(sentTo(TOKEN).some((x) => String(x.payload.chat_id) === '-1007000' && x.payload.text.includes('After the upgrade')));
 });

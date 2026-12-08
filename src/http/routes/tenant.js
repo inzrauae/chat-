@@ -22,6 +22,8 @@ import { publicUser } from '../../services/auth.js';
 import * as telegram from '../../services/telegram.js';
 import * as emailSvc from '../../services/email.js';
 import { hit } from '../../services/ratelimit.js';
+import * as webpush from '../../services/webpush.js';
+import * as mailboxes from '../../services/emailinbox.js';
 
 const r = Router();
 r.use('/:orgId', requireOrg);
@@ -167,7 +169,9 @@ r.put(`${base}/websites/:id/widget`, requireRole('admin'), async (req, res) => {
     offline_message: z.string().max(500).optional(), agent_name: z.string().max(100).optional(), agent_avatar_url: z.string().max(500).optional(), logo_url: z.string().max(500).optional(),
     title: z.string().max(100).optional(), require_email_offline: z.boolean().optional(), show_agent_avatars: z.boolean().optional(), launcher_text: z.string().max(40).optional(),
     mobile_enabled: z.boolean().optional(), prechat_form: z.boolean().optional(), color_mode: z.enum(['auto', 'custom']).optional(),
-    online_badge: z.string().max(12).optional(), online_text: z.string().max(60).optional(), show_teaser: z.boolean().optional() }), req.body);
+    online_badge: z.string().max(12).optional(), online_text: z.string().max(60).optional(), show_teaser: z.boolean().optional(),
+    whatsapp_fallback: z.boolean().optional(), whatsapp_number: z.string().max(30).regex(/^[+\d\s()-]*$/, 'Enter a phone number like 0772718001 or +94772718001').optional(),
+    whatsapp_message: z.string().max(300).optional() }), req.body);
   await db('websites').where({ id: w.id }).update({ widget_config: toJson({ ...fromJson(w.widget_config, {}), ...b }), updated_at: now() });
   await orgs.advanceOnboarding(req.org.id, 'widget', 5);
   res.json({ website: serializeWebsite(await db('websites').where({ id: w.id }).first()) });
@@ -497,9 +501,34 @@ r.post(`${base}/email-settings/test`, requireRole('admin'), async (req, res) => 
 });
 r.delete(`${base}/email-settings`, requireRole('admin'), async (req, res) => { await emailSvc.deleteEmailSettings(req.org.id, req.user); res.json({ ok: true }); });
 
+// Email inboxes (IMAP in, SMTP out). Any agent can answer; admins manage the mailboxes. Passwords are write-only.
+const mailboxSchema = z.object({
+  email: z.string().email().max(255), display_name: z.string().max(100).optional(), username: z.string().max(255).optional(), password: z.string().max(500).optional(),
+  imap_host: z.string().max(253).regex(/^[a-zA-Z0-9.-]*$/, 'Enter a host name like mail.yourdomain.com').optional(), imap_port: z.coerce.number().int().min(1).max(65535).optional(),
+  smtp_host: z.string().max(253).regex(/^[a-zA-Z0-9.-]*$/, 'Enter a host name like mail.yourdomain.com').optional(), smtp_port: z.coerce.number().int().min(1).max(65535).optional(),
+  website_id: z.string().max(36).optional().or(z.literal('')), allow_invalid_cert: z.boolean().optional(), import_days: z.coerce.number().int().min(0).max(30).optional(),
+});
+r.get(`${base}/mailboxes`, requireRole('admin'), async (req, res) => res.json({ items: await mailboxes.listMailboxes(req.org.id) }));
+r.post(`${base}/mailboxes`, requireRole('admin'), async (req, res) => {
+  const b = validate(mailboxSchema, req.body);
+  if (b.website_id) await owned(req.org.id, 'websites', b.website_id, 'website');
+  res.status(201).json(await mailboxes.saveMailbox(req.org.id, b, req.user));
+});
+r.put(`${base}/mailboxes/:id`, requireRole('admin'), async (req, res) => {
+  const b = validate(mailboxSchema, req.body);
+  if (b.website_id) await owned(req.org.id, 'websites', b.website_id, 'website');
+  res.json(await mailboxes.saveMailbox(req.org.id, b, req.user, req.params.id));
+});
+r.patch(`${base}/mailboxes/:id`, requireRole('admin'), async (req, res) => res.json(await mailboxes.setMailboxActive(req.org.id, req.params.id, validate(z.object({ is_active: z.boolean() }), req.body).is_active)));
+r.post(`${base}/mailboxes/:id/check`, requireRole('admin'), async (req, res) => {
+  if (!(await hit(`mailcheck:${req.params.id}`, 20)).ok) throw new AppError(429, 'rate_limited', 'Checking too often. Try again in a few minutes.');
+  res.json(await mailboxes.checkMailboxNow(req.org.id, req.params.id));
+});
+r.delete(`${base}/mailboxes/:id`, requireRole('admin'), async (req, res) => { await mailboxes.deleteMailbox(req.org.id, req.params.id, req.user); res.json({ ok: true }); });
+
 collection('integrations', 'integrations', {
   minRole: 'admin', json: ['config'], refs: { website_id: 'websites' },
-  listFilter: (q) => q.whereNotIn('type', ['telegram', 'email_smtp']),
+  listFilter: (q) => q.whereNotIn('type', ['telegram', 'email_smtp', 'email_inbox']),
   serialize: (i) => ({ ...i, config: telegram.maskConfig(i.config) }),
   schema: z.object({ type: z.enum(['whatsapp', 'shopify', 'woocommerce', 'slack', 'zapier', 'messenger', 'email']), website_id: z.string().nullable().optional(), config: z.record(z.any()).optional(), is_active: z.boolean().optional() }),
   prepare: async (req, b) => {
@@ -753,6 +782,56 @@ r.get(`${base}/notifications`, async (req, res) => res.json({ notifications: awa
 r.post(`${base}/notifications/read`, async (req, res) => {
   await db('notifications').where({ user_id: req.user.id }).whereNull('read_at').update({ read_at: now() });
   res.json({ ok: true });
+});
+function requireDashboardOrigin(req) {
+  const origin = req.get('origin');
+  if (origin && origin !== config.appUrl) throw forbidden('Cross-origin request rejected');
+}
+const pushSubscriptionSchema = z.object({
+  endpoint: z.string().url().max(1000),
+  keys: z.object({ p256dh: z.string().min(1).max(500), auth: z.string().min(1).max(500) }),
+});
+r.get(`${base}/push/config`, async (_req, res) => {
+  res.json({ publicKey: webpush.publicPushKey(), enabled: !!webpush.publicPushKey() });
+});
+r.post(`${base}/push/subscriptions`, async (req, res) => {
+  requireDashboardOrigin(req);
+  if (!webpush.publicPushKey()) throw badRequest('Web Push is not configured');
+  const b = validate(pushSubscriptionSchema, req.body);
+  const id = await webpush.saveSubscription(req.org.id, req.user.id, b, req.get('user-agent'));
+  res.status(201).json({ id, ok: true });
+});
+r.delete(`${base}/push/subscriptions`, async (req, res) => {
+  requireDashboardOrigin(req);
+  const endpoint = String(req.body?.endpoint || '');
+  if (!endpoint) throw badRequest('Subscription endpoint is required');
+  await webpush.removeSubscription(req.org.id, req.user.id, endpoint);
+  res.json({ ok: true });
+});
+r.patch(`${base}/push/preferences`, async (req, res) => {
+  requireDashboardOrigin(req);
+  const b = validate(z.object({ web_push: z.boolean().optional(), new_messages: z.boolean().optional(), unassigned_only: z.boolean().optional() }), req.body);
+  const row = await db('memberships').where({ org_id: req.org.id, user_id: req.user.id }).first();
+  if (!row) throw notFound();
+  const prefs = { ...fromJson(row.notification_preferences, {}), ...b };
+  await db('memberships').where({ id: row.id }).update({ notification_preferences: toJson(prefs), updated_at: now() });
+  res.json({ preferences: prefs });
+});
+r.get(`${base}/push/preferences`, async (req, res) => {
+  const row = await db('memberships').where({ org_id: req.org.id, user_id: req.user.id }).first();
+  res.json({ preferences: row ? { web_push: true, new_messages: true, unassigned_only: false, ...fromJson(row.notification_preferences, {}) } : {} });
+});
+r.post(`${base}/push/test`, async (req, res) => {
+  requireDashboardOrigin(req);
+  res.json(await webpush.sendPushTest(req.org.id, req.user.id));
+});
+r.get(`${base}/push/delivery-log`, requireRole('admin'), async (req, res) => {
+  const rows = await db('push_delivery_logs as l')
+    .leftJoin('users as u', 'u.id', 'l.user_id')
+    .leftJoin('conversations as c', 'c.id', 'l.conversation_id')
+    .where('l.org_id', req.org.id).orderBy('l.created_at', 'desc').limit(200)
+    .select('l.*', 'u.name as agent_name', 'c.subject as conversation_subject');
+  res.json({ log: rows });
 });
 r.get(`${base}/audit-logs`, requireRole('admin'), async (req, res) => {
   const rows = await db('audit_logs as a').leftJoin('users as u', 'u.id', 'a.actor_user_id').where('a.org_id', req.org.id).orderBy('a.created_at', 'desc').limit(200).select('a.*', 'u.name as actor_name');

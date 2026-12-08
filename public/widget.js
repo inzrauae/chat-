@@ -25,7 +25,14 @@
     });
   }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
-  function linkify(s) { return esc(s).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>').replace(/\n/g, '<br>'); }
+  var WA_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm0 18.2c-1.5 0-3-.4-4.3-1.2l-.3-.2-3 .8.8-2.9-.2-.3A8.2 8.2 0 1 1 12 20.2zm4.5-6.1c-.2-.1-1.5-.7-1.7-.8-.2-.1-.4-.1-.6.1l-.8 1c-.1.2-.3.2-.5.1a6.7 6.7 0 0 1-3.3-2.9c-.2-.4.2-.4.7-1.3.1-.2 0-.3 0-.5l-.8-1.8c-.2-.5-.4-.4-.6-.4h-.5c-.2 0-.5.1-.7.3-.2.3-.9.9-.9 2.2s.9 2.5 1 2.7c.1.2 1.8 2.8 4.4 3.9 1.6.7 2.3.8 3.1.6.5-.1 1.5-.6 1.7-1.2.2-.6.2-1.1.1-1.2l-.6-.3z"/></svg>';
+  function linkify(s) {
+    var wa = [];
+    s = String(s == null ? '' : s).replace(/https:\/\/wa\.me\/[^\s<]+/g, function (u) { wa.push(u); return ''; }); // WhatsApp links become a button
+    var html = esc(s.replace(/\s+$/, '')).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>').replace(/\n/g, '<br>');
+    wa.forEach(function (u) { html += '<a class="wa-btn" href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">' + WA_ICON + '<span>Chat on WhatsApp</span></a>'; });
+    return html;
+  }
 
   // ------------------------------------------------------------------ UI (Shadow DOM isolates styles from the host page)
   var host = document.createElement('div'); host.id = 'applantics-chat';
@@ -108,6 +115,7 @@
       '.row.me .m{background:linear-gradient(135deg,' + B + ',' + B2 + ');color:' + INK + ';border-bottom-right-radius:6px}' +
       '.who{font-size:11.5px;font-weight:600;color:#64748b;margin:10px 0 3px 36px}' +
       '.tm{font-size:10.5px;color:#94a3b8;margin:3px 4px 6px;align-self:flex-start;padding-left:36px}.tm.me{align-self:flex-end;padding:0}' +
+      '.wa-btn{display:flex!important;align-items:center;justify-content:center;gap:8px;margin-top:10px;padding:10px 14px;border-radius:12px;background:#25D366;color:#fff!important;font-weight:600;text-decoration:none!important;box-shadow:0 4px 12px rgba(37,211,102,.35)}.wa-btn:hover{background:#1ebe5b}.wa-btn svg{flex:none}' +
       '.sys{align-self:center;color:#64748b;font-size:12px;text-align:center;padding:6px 12px;margin:6px 0}' +
       // typing
       '.typing{display:none;align-items:center;gap:8px;padding:2px 16px 8px 52px;background:#f8fafc;font-size:12px;color:#64748b}.typing.on{display:flex}' +

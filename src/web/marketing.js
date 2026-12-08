@@ -31,22 +31,48 @@ export const INTEGRATIONS = [
 
 async function layout(title, body, { description = '', active = '', scripts = '' } = {}) {
   const name = await getSetting('platform_name');
-  const nav = [['/features', 'Features'], ['/solutions', 'Solutions'], ['/integrations', 'Integrations'], ['/pricing', 'Pricing'], ['/demo', 'Live demo'], ['/help', 'Help']];
+  void active; // portal-only layout: no marketing navigation
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${e(title)} · ${e(name)}</title><meta name="description" content="${e(description || `${name} — live chat, AI chatbot and customer messaging for growing businesses.`)}">
 <link rel="stylesheet" href="/site.css"><link rel="icon" href="/favicon.svg"></head><body>
-<header class="nav"><div class="wrap"><a class="logo" href="/"><span class="dot"></span>${e(name)}</a>
-<nav id="main-nav">${nav.map(([h, l]) => `<a href="${h}"${active === h ? ' class="on"' : ''}>${l}</a>`).join('')}</nav>
-<div class="cta"><a href="/login">Log in</a><a class="btn" href="/signup">Start free trial</a></div>
-<button class="menu-btn" type="button" aria-label="Open menu" aria-controls="main-nav" aria-expanded="false">☰</button></div></header>
+<header class="nav"><div class="wrap"><a class="logo" href="/login"><span class="dot"></span>${e(name)}</a></div></header>
 <main>${body}</main>
-<footer><div class="wrap cols">
-<div><a class="logo" href="/"><span class="dot"></span>${e(name)}</a><p class="muted">Live chat, AI and customer messaging for businesses everywhere.</p></div>
-<div><h4>Product</h4><a href="/features">Features</a><a href="/pricing">Pricing</a><a href="/compare">Compare plans</a><a href="/demo">Live demo</a><a href="/integrations">Integrations</a></div>
-<div><h4>Resources</h4><a href="/blog">Blog</a><a href="/help">Knowledge base</a><a href="/docs">Documentation</a><a href="/status">Service status</a></div>
-<div><h4>Company</h4><a href="/contact">Contact sales</a><a href="/partners">Partner programme</a><a href="/affiliates">Affiliate programme</a><a href="/privacy">Privacy policy</a><a href="/terms">Terms</a></div>
-</div><div class="wrap muted small">© ${new Date().getFullYear()} ${e(name)}. All rights reserved.</div></footer>
+<footer><div class="wrap muted small">© ${new Date().getFullYear()} ${e(name)} · <a href="/privacy">Privacy policy</a> · <a href="/terms">Terms</a></div></footer>
 ${scripts}<script>const mb=document.querySelector('.menu-btn'),mn=document.getElementById('main-nav');if(mb&&mn){mb.onclick=()=>{const open=mn.classList.toggle('open');mb.setAttribute('aria-expanded',open?'true':'false');mb.textContent=open?'×':'☰'}};</script></body></html>`;
+}
+
+const LOGO_SVG = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 7c-5.5 0-10 3.6-10 8 0 2.4 1.3 4.6 3.4 6.1L8.5 25l4.2-2.2c1 .3 2.1.4 3.3.4 5.5 0 10-3.6 10-8s-4.5-8.2-10-8.2z" fill="#fff"/></svg>';
+
+/** Split-screen login/signup portal page. The form itself is rendered by /auth.js. */
+async function authLayout(title, page) {
+  const name = await getSetting('platform_name');
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${e(title)} · ${e(name)}</title><meta name="robots" content="noindex"><meta name="theme-color" content="#635bff">
+<link rel="stylesheet" href="/auth.css"><link rel="icon" href="/favicon.svg"></head><body class="auth-body">
+<div class="auth-shell">
+<aside class="auth-brand" aria-hidden="true">
+  <a class="brand-logo" href="/login" tabindex="-1"><span class="mark">${LOGO_SVG}</span>${e(name)}</a>
+  <div>
+    <div class="brand-copy"><h2>Every customer conversation, in one place.</h2>
+    <p>Answer website chats, Telegram and email from a single inbox. Get alerts the moment a customer writes.</p>
+    <ul class="brand-points"><li><span>✓</span>Real-time inbox for your whole team</li><li><span>✓</span>Browser and Telegram notifications</li><li><span>✓</span>AI assistant and canned replies</li></ul></div>
+    <div class="chat-preview">
+      <div class="chat-head"><div class="av">S</div><div><b>Sarah · Customer</b><small>Online now</small></div></div>
+      <div class="bubble in">Hi! Is my order ready for pickup? 📦</div>
+      <div class="bubble out">Yes, it's ready! We're open until 7 pm today.</div>
+      <div class="bubble in">Perfect, thank you so much! 🙌</div>
+      <div class="typing"><i></i><i></i><i></i></div>
+    </div>
+  </div>
+  <div class="brand-foot">© ${new Date().getFullYear()} ${e(name)}</div>
+</aside>
+<main class="auth-main">
+  <a class="mobile-logo" href="/login"><span class="mark">${LOGO_SVG}</span>${e(name)}</a>
+  <div class="auth-card" id="auth" data-page="${e(page)}"><p class="muted">Loading…</p></div>
+  <div class="auth-legal"><a href="/privacy">Privacy policy</a> · <a href="/terms">Terms</a></div>
+</main>
+</div>
+<script src="/auth.js" defer></script></body></html>`;
 }
 
 const md = (s) => e(s || '').split(/\n{2,}/).map((p) => (p.startsWith('## ') ? `<h2>${p.slice(3)}</h2>` : p.startsWith('- ') ? `<ul>${p.split('\n').map((l) => `<li>${l.replace(/^- /, '')}</li>`).join('')}</ul>` : `<p>${p.replace(/\n/g, '<br>')}</p>`)).join('');
@@ -192,7 +218,7 @@ ${faqs.length ? `<h2>Frequently asked questions</h2>${faqs.map((f) => `<details 
 
   // Auth pages (rendered by the dashboard SPA's auth bundle)
   for (const p of ['/signup', '/login', '/verify-email', '/accept-invite', '/forgot-password', '/reset-password']) {
-    r.get(p, send(async () => layout(p.slice(1).replace('-', ' ').replace(/^\w/, (c) => c.toUpperCase()), `<section class="wrap auth"><div class="card" id="auth" data-page="${p.slice(1)}">Loading…</div></section>`, { scripts: '<script src="/auth.js" defer></script>' })));
+    r.get(p, send(async () => authLayout(p.slice(1).replace('-', ' ').replace(/^\w/, (c) => c.toUpperCase()), p.slice(1))));
   }
 
   // Onboarding step 9: a test page where a new customer chats with their own widget.

@@ -22,12 +22,14 @@ import { badRequest, notFound } from '../lib/errors.js';
 import { db } from '../db/index.js';
 import { initTelegram } from '../services/telegram.js';
 import { initEmail } from '../services/email.js';
+import { initEmailInbox } from '../services/emailinbox.js';
 
 const publicDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../public');
 
 export function createApp() {
   initTelegram();
   initEmail();
+  initEmailInbox();
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -55,6 +57,10 @@ export function createApp() {
   app.use('/api/public', publicRoutes);
   app.use('/api/orgs', orgRoutes);       // GET/POST /api/orgs
   app.use('/api/orgs', tenantRoutes);    // /api/orgs/:orgId/...
+  if (config.personalMode) {
+    // Personal mode: no platform admin panel or affiliate programme.
+    app.use(['/api/admin', '/api/affiliate'], (_req, res) => res.status(404).json({ error: { code: 'not_found', message: 'Not found' } }));
+  }
   app.use('/api/admin', adminRoutes);
   app.use('/api/affiliate', affiliateRoutes);
   app.use('/api/v1', apiV1);
@@ -78,13 +84,33 @@ export function createApp() {
   app.use('/api/dev', dev);
   app.use('/api', (_req, res) => res.status(404).json({ error: { code: 'not_found', message: 'Not found' } }));
 
+  // Applantics entry points: go straight to login or the dashboard.
+  const home = (user) => (user.platform_role && !config.personalMode ? '/admin' : '/app');
+  app.get('/', (req, res) => {
+    if (!req.user) return res.redirect('/login');
+    return res.redirect(home(req.user));
+  });
+  app.get('/login', (req, res, next) => {
+    if (req.user) return res.redirect(home(req.user));
+    next();
+  });
+  app.get('/signup', (req, res, next) => {
+    if (req.user) return res.redirect(home(req.user));
+    if (config.personalMode && !req.query.invite) return res.redirect('/login'); // only invited team members may sign up
+    next();
+  });
+  if (config.personalMode) app.get(['/admin', '/r/:code'], (_req, res) => res.redirect('/app'));
   // Application 2 & 3: single-page dashboards
-  app.get('/app', (_req, res) => res.sendFile(path.join(publicDir, 'app.html')));
+  app.get('/app', requireAppOrLogin, (_req, res) => res.sendFile(path.join(publicDir, 'app.html')));
   app.get('/admin', requireUserOrLogin, (_req, res) => res.sendFile(path.join(publicDir, 'admin.html')));
   // Application 4: the embeddable widget (long cache with revalidation)
   app.get('/widget.js', (_req, res) => { res.set('Cache-Control', 'public, max-age=300'); res.sendFile(path.join(publicDir, 'widget.js')); });
   app.use(express.static(publicDir, { maxAge: config.isProd ? '1h' : 0, index: false }));
-  // Application 1: marketing website
+  // Portal only: no public marketing website. Keep auth pages, legal pages and widget/billing helpers.
+  app.use((req, res, next) => {
+    if (PORTAL_PATHS.has(req.path) || /^\/r\/[^/]+$/.test(req.path)) return next();
+    return res.redirect('/login');
+  });
   app.use(marketingRouter());
 
   app.use((req, res) => res.status(404).type('html').send('<h1>Page not found</h1><a href="/">Home</a>'));
@@ -92,9 +118,16 @@ export function createApp() {
   return app;
 }
 
+const PORTAL_PATHS = new Set(['/signup', '/login', '/verify-email', '/accept-invite', '/forgot-password', '/reset-password',
+  '/privacy', '/terms', '/demo-preview', '/billing/sandbox-checkout']);
+
 function requireUserOrLogin(req, res, next) {
   if (!req.user) return res.redirect('/login?next=/admin');
   if (!req.user.platform_role) return res.status(403).type('html').send('<h1>Platform staff only</h1><a href="/app">Go to your dashboard</a>');
+  next();
+}
+function requireAppOrLogin(req, res, next) {
+  if (!req.user) return res.redirect('/login?next=/app');
   next();
 }
 void requireUser;

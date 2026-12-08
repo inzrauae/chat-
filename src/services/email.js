@@ -18,7 +18,7 @@ import * as presence from './presence.js';
  * Stored as an `integrations` row of type `email_smtp`; the password is encrypted at rest and never returned.
  */
 const TYPE = 'email_smtp';
-const PROD_PORTS = [25, 465, 587, 2525];
+const PROD_PORTS = [25, 465, 587, 2525, 993, 143];
 
 // ------------------------------------------------------------------ secrets (AES-256-GCM)
 const key = () => crypto.createHash('sha256').update(`${process.env.SECRETS_KEY || config.jwtSecret}:workspace-secrets`).digest();
@@ -37,7 +37,7 @@ const privateIp = (ip) => {
   if (net.isIPv4(ip)) { const [a, b] = ip.split('.').map(Number); return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224; }
   const x = ip.toLowerCase(); return x === '::1' || x === '::' || x.startsWith('fc') || x.startsWith('fd') || x.startsWith('fe80') || x.startsWith('::ffff:') && privateIp(x.slice(7));
 };
-async function resolveHost(host, port) {
+export async function resolveHost(host, port) {
   if (!config.isProd) return { address: host };
   if (!PROD_PORTS.includes(port)) throw badRequest(`Use a standard mail port: ${PROD_PORTS.join(', ')}.`);
   let addrs; try { addrs = await dns.lookup(host, { all: true }); } catch { throw badRequest(`The mail server "${host}" could not be found. Check the SMTP host name.`); }
@@ -57,7 +57,7 @@ const publicSettings = (r) => {
 export const getEmailSettings = async (orgId) => publicSettings(await row(orgId));
 
 /** Helpful messages for the errors people hit with cPanel mailboxes. */
-function friendly(e) {
+export function friendly(e) {
   const m = String(e?.message || e);
   if (/Invalid login|authentication failed|535|AUTH/i.test(m)) return 'The mail server rejected the username or password. Use the full email address as the username and the mailbox password from cPanel → Email Accounts.';
   if (/altnames|certificate|self[- ]signed|CERT_/i.test(m)) return 'The server\'s SSL certificate does not match this host name. Use your server\'s host name (cPanel → Email Accounts → Connect Devices shows it), or tick "Allow server certificates that don\'t match".';
@@ -234,9 +234,10 @@ export function initEmail() {
   if (wired) return; wired = true;
   const delay = config.isTest ? 20 : Number(process.env.EMAIL_REPLY_DELAY_MS || 60000); // wait a little so several quick replies go in one email
   bus.on('message.created', ({ conversation, message }) => {
+    if (conversation.mailbox_id) return; // email-channel conversations reply through their own mailbox (emailinbox.js)
     if (message.sender_type === 'agent' && !message.is_internal_note && conversation.visitor_id) later(`r:${conversation.id}`, delay, () => emailPendingReplies(conversation.id));
   });
   bus.on('conversation.updated', ({ conversation }) => {
-    if (conversation.status === 'closed') later(`t:${conversation.id}`, config.isTest ? 20 : 5000, () => emailTranscript(conversation.id));
+    if (conversation.status === 'closed' && !conversation.mailbox_id) later(`t:${conversation.id}`, config.isTest ? 20 : 5000, () => emailTranscript(conversation.id));
   });
 }

@@ -3,7 +3,7 @@ import { Router, validate, requireUser, clientIp } from '../middleware.js';
 import * as auth from '../../services/auth.js';
 import { invitationInfo, acceptInvitation, listUserOrgs } from '../../services/orgs.js';
 import { hit } from '../../services/ratelimit.js';
-import { tooMany, badRequest } from '../../lib/errors.js';
+import { tooMany, badRequest, forbidden } from '../../lib/errors.js';
 import { config } from '../../config.js';
 import { randomString } from '../../lib/crypto.js';
 import { db } from '../../db/index.js';
@@ -25,6 +25,7 @@ r.post('/register', async (req, res) => {
   await throttle(req, 'register', 20);
   const b = validate(z.object({ name: z.string().trim().min(1).max(200), email: z.string().email().max(255), password, company_name: z.string().max(200).optional(),
     invite_token: z.string().optional(), referral_code: z.string().max(60).optional(), coupon_code: z.string().max(60).optional() }), req.body);
+  if (config.personalMode && !b.invite_token) throw forbidden('Sign-up is disabled. Ask the owner for an invitation.');
   const { user, org } = await auth.register({ name: b.name, email: b.email, password: b.password, companyName: b.company_name, inviteToken: b.invite_token,
     referralCode: b.referral_code || req.cookies?.al_ref, couponCode: b.coupon_code, ip: clientIp(req) });
   const token = startSession(res, user);

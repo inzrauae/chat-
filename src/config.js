@@ -29,6 +29,14 @@ export const config = {
     url: env.DATABASE_URL,
   },
   redisUrl: env.REDIS_URL || '',
+  // Personal mode: one private workspace, chat dashboard only. No public signup, platform admin, billing or affiliates.
+  personalMode: bool(env.PERSONAL_MODE, true),
+  owner: {
+    email: env.OWNER_EMAIL || env.PLATFORM_ADMIN_EMAIL || '',
+    password: env.OWNER_PASSWORD || env.PLATFORM_ADMIN_PASSWORD || '',
+    name: env.OWNER_NAME || env.PLATFORM_ADMIN_NAME || 'Owner',
+    workspace: env.WORKSPACE_NAME || 'My workspace',
+  },
   platformAdmin: {
     email: env.PLATFORM_ADMIN_EMAIL || '',
     password: env.PLATFORM_ADMIN_PASSWORD || '',
@@ -42,6 +50,11 @@ export const config = {
     stripe: { secretKey: env.STRIPE_SECRET_KEY || '', webhookSecret: env.STRIPE_WEBHOOK_SECRET || '' },
   },
   telegram: { apiBase: (env.TELEGRAM_API_BASE || 'https://api.telegram.org').replace(/\/$/, ''), polling: env.TELEGRAM_POLLING || 'auto' }, // auto: webhook when APP_URL is https, else long polling
+  // Demo workspace for the public live demo: off by default in production.
+  seedDemo: env.SEED_DEMO ? env.SEED_DEMO === 'true' : env.NODE_ENV !== 'production',
+  // 24/7 WhatsApp hotline offered in the chat widget's automatic welcome message (per-website override in widget settings).
+  whatsapp: { hotline: env.WHATSAPP_HOTLINE || '', countryCode: (env.WHATSAPP_COUNTRY_CODE || '94').replace(/\D/g, '') },
+  webPush: { publicKey: env.WEB_PUSH_PUBLIC_KEY || '', privateKey: env.WEB_PUSH_PRIVATE_KEY || '', subject: env.WEB_PUSH_SUBJECT || env.APP_URL || 'mailto:admin@example.com' },
   ai: { provider: env.AI_PROVIDER || 'none', anthropicKey: env.ANTHROPIC_API_KEY || '', model: env.AI_MODEL || 'claude-opus-5-5' },
 };
 

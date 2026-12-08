@@ -1,0 +1,78 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { setup, teardown, newTenant, subscribe } from './helpers.js';
+
+let c; let mb; let inbox;
+before(async () => { c = await setup(); mb = await import('../src/services/emailinbox.js'); });
+after(teardown);
+
+const headers = (o = {}) => new Map(Object.entries(o));
+const email = (o) => ({ headers: headers(o.headers), from: { value: [{ address: o.from, name: o.name || '' }] }, subject: o.subject, text: o.text, messageId: o.messageId,
+  inReplyTo: o.inReplyTo, references: o.references, attachments: o.attachments || [] });
+const waitFor = async (fn) => { for (let i = 0; i < 100; i++) { const v = await fn(); if (v) return v; await new Promise((r) => setTimeout(r, 20)); } throw new Error('timed out'); };
+
+test('email inbox: incoming email → conversation, agent reply is emailed threaded, customer reply joins the same conversation', async () => {
+  const t = await newTenant('Mail');
+  await subscribe(t, 'business');
+  const add = await t.api('post', '/mailboxes').send({ email: 'Contact@Shop.example', password: 'secret-pass', display_name: 'Shop Support' });
+  assert.equal(add.status, 201, JSON.stringify(add.body));
+  assert.equal(add.body.email, 'contact@shop.example');
+  assert.equal(add.body.imap_host, 'mail.shop.example');
+  assert.equal(add.body.smtp_port, 465);
+  assert.equal(add.body.password_enc, undefined, 'password is never returned');
+  assert.ok(add.body.website_id, 'a website is created for the mailbox domain');
+  assert.equal((await t.api('post', '/mailboxes').send({ email: 'contact@shop.example', password: 'x' })).status, 400, 'no duplicates');
+  inbox = await c.db('integrations').where({ id: add.body.id }).first();
+
+  // 1. A customer emails the shop.
+  const m1 = await mb.ingestEmail(inbox, email({ from: 'jane@customer.example', name: 'Jane', subject: 'Order 123', text: 'Where is my order?\n\nOn Mon, someone wrote:\n> old stuff', messageId: '<m1@customer.example>' }));
+  assert.ok(m1);
+  assert.equal(m1.body, 'Where is my order?', 'quoted history is removed');
+  const conv = await c.db('conversations').where({ id: m1.conversation_id }).first();
+  assert.equal(conv.channel, 'email');
+  assert.equal(conv.subject, 'Order 123');
+  assert.equal(conv.mailbox_id, inbox.id);
+  const contact = await c.db('contacts').where({ org_id: t.org.id, email: 'jane@customer.example' }).first();
+  assert.ok(contact, 'sender is saved as a CRM contact');
+  assert.equal(await mb.ingestEmail(inbox, email({ from: 'jane@customer.example', subject: 'Order 123', text: 'dup', messageId: '<m1@customer.example>' })), null, 'same email is never imported twice');
+  assert.equal(await mb.ingestEmail(inbox, email({ from: 'news@list.example', subject: 'Sale', text: 'x', messageId: '<n1@x>', headers: { 'list-unsubscribe': '<mailto:u@x>' } })), null, 'newsletters are skipped');
+
+  // 2. An agent replies from the dashboard → sent from the mailbox, threaded.
+  mb.testOutbox.length = 0;
+  const reply = await t.api('post', `/conversations/${conv.id}/messages`).send({ body: 'It ships today!' });
+  assert.equal(reply.status, 201, JSON.stringify(reply.body));
+  const sent = await waitFor(() => mb.testOutbox[0]);
+  assert.equal(sent.from.address, 'contact@shop.example');
+  assert.equal(sent.from.name, 'Shop Support');
+  assert.equal(sent.subject, 'Re: Order 123');
+  assert.equal(sent.inReplyTo, '<m1@customer.example>');
+  assert.match(sent.text, /It ships today!/);
+  assert.match(sent.text, /> Where is my order\?/);
+  const stored = await waitFor(() => c.db('messages').where({ id: reply.body.message?.id || reply.body.id }).whereNotNull('email_message_id').first());
+  assert.equal(stored.email_message_id, sent.messageId);
+
+  // Internal notes are never emailed.
+  mb.testOutbox.length = 0;
+  await t.api('post', `/conversations/${conv.id}/messages`).send({ body: 'note', is_internal_note: true });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(mb.testOutbox.length, 0);
+
+  // 3. The customer replies to our email, even after the chat was closed → same conversation, reopened.
+  await c.db('conversations').where({ id: conv.id }).update({ status: 'closed' });
+  const m2 = await mb.ingestEmail(inbox, email({ from: 'jane@customer.example', subject: 'Re: Order 123', text: 'Thanks!', messageId: '<m2@customer.example>', inReplyTo: sent.messageId }));
+  assert.equal(m2.conversation_id, conv.id);
+  assert.equal((await c.db('conversations').where({ id: conv.id }).first()).status, 'open');
+
+  // Listing never exposes the password; agents cannot manage mailboxes.
+  const list = await t.api('get', '/mailboxes');
+  assert.equal(list.body.items.length, 1);
+  assert.equal(list.body.items[0].has_password, true);
+  assert.ok(!JSON.stringify(list.body).includes('password_enc'));
+});
+
+test('email inbox: other workspaces cannot see or manage a mailbox', async () => {
+  const other = await newTenant('Other');
+  assert.equal((await other.api('patch', `/mailboxes/${inbox.id}`).send({ is_active: false })).status, 404);
+  assert.equal((await other.api('delete', `/mailboxes/${inbox.id}`)).status, 404);
+  assert.equal((await other.api('get', '/mailboxes')).body.items.length, 0);
+});

@@ -14,7 +14,9 @@ const r = Router();
 
 r.get('/config', async (_req, res) => {
   res.json({ platform_name: await getSetting('platform_name'), currencies: await getSetting('currencies'), google_enabled: !!config.google.clientId,
-    signup_enabled: await getSetting('signup_enabled'), affiliate_enabled: (await getSetting('affiliate')).enabled });
+    signup_enabled: config.personalMode ? false : await getSetting('signup_enabled'), affiliate_enabled: !config.personalMode && (await getSetting('affiliate')).enabled,
+    personal_mode: config.personalMode,
+    web_push_public_key: config.webPush.publicKey || null });
 });
 
 r.get('/plans', async (_req, res) => {

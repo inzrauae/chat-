@@ -9,7 +9,7 @@ import { getSetting, setSetting } from '../lib/settings.js';
  * changes made in the Super Admin. Customer organisations are never seeded; the platform
  * owner's own businesses are created through the product like any other customer.
  */
-export async function seedDefaults({ withDemo = true } = {}) {
+export async function seedDefaults({ withDemo = config.seedDemo } = {}) {
   for (const p of SEED_PLANS) {
     if (await db('plans').where({ code: p.code }).first()) continue;
     const id = uuid();
@@ -37,8 +37,9 @@ export async function seedDefaults({ withDemo = true } = {}) {
     for (const c of SEED_CONTENT) await db('content_items').insert({ id: uuid(), ...c, is_published: true, published_at: now(), created_at: now() });
   }
 
+  if (config.personalMode) await seedPersonalOwner();
   // First platform super admin comes from the environment — never hardcoded.
-  if (config.platformAdmin.email && config.platformAdmin.password) {
+  else if (config.platformAdmin.email && config.platformAdmin.password) {
     const email = config.platformAdmin.email.toLowerCase();
     const u = await db('users').where({ email }).first();
     if (!u) await db('users').insert({ id: uuid(), email, name: config.platformAdmin.name, password_hash: await hashPassword(config.platformAdmin.password), email_verified_at: now(), platform_role: 'super_admin', created_at: now() });
@@ -46,6 +47,34 @@ export async function seedDefaults({ withDemo = true } = {}) {
   }
 
   if (withDemo && !(await getSetting('demo_widget_key'))) await seedDemo();
+}
+
+/**
+ * Personal mode: make sure the owner account exists and owns one private workspace on the
+ * Internal plan (every feature, no payments). Safe to run on every start.
+ */
+async function seedPersonalOwner() {
+  const { email: rawEmail, password, name, workspace } = config.owner;
+  if (!rawEmail || !password) { console.warn('[personal] Set OWNER_EMAIL and OWNER_PASSWORD in .env to create your login.'); return; }
+  const email = rawEmail.toLowerCase();
+  let user = await db('users').where({ email }).first();
+  if (!user) {
+    await db('users').insert({ id: uuid(), email, name, password_hash: await hashPassword(password), email_verified_at: now(), created_at: now() });
+    user = await db('users').where({ email }).first();
+    console.log(`[personal] Created owner login ${email}`);
+  }
+  // The owner works in the chat dashboard, not the platform admin panel.
+  if (user.platform_role || !user.email_verified_at || user.disabled) {
+    await db('users').where({ id: user.id }).update({ platform_role: null, email_verified_at: user.email_verified_at || now(), disabled: false });
+  }
+  const owned = await db('organizations').where({ owner_user_id: user.id }).where((q) => q.whereNull('is_demo').orWhere('is_demo', false)).first();
+  if (owned) return;
+  const { createOrganization } = await import('../services/orgs.js');
+  const { adminAssignPlan } = await import('../services/billing.js');
+  const org = await createOrganization({ ...user, email_verified_at: user.email_verified_at || now() }, { name: workspace }, { isInternal: true });
+  await adminAssignPlan(org.id, { plan_code: 'internal' }, { id: user.id, platform_role: 'super_admin' });
+  await db('organizations').where({ id: org.id }).update({ onboarding: toJson({ step: 3, completed: ['registration', 'organization', 'subscription'] }) });
+  console.log(`[personal] Created workspace "${workspace}" for ${email}`);
 }
 
 /** Demonstration workspace powering the public "live demo". Flagged is_demo → excluded from revenue. */

@@ -9,6 +9,8 @@ import * as presence from './presence.js';
 import { botReply } from './ai.js';
 import { runAutomations } from './automation.js';
 import { notifyOrgAdmins } from './notifications.js';
+import { sendVisitorPush } from './webpush.js';
+import { config } from '../config.js';
 
 export const DEFAULT_WIDGET = {
   brand_color: '#2563eb', position: 'right', welcome_message: 'Hi there! 👋 How can we help you today?',
@@ -17,7 +19,10 @@ export const DEFAULT_WIDGET = {
   require_email_offline: true, show_agent_avatars: true, launcher_text: '', mobile_enabled: true,
   color_mode: 'auto', // 'auto' = match the colours of the website the widget is on; 'custom' = always brand_color
   prechat_form: true,
-  online_badge: '24/7', online_text: "We're online 24/7", show_teaser: true, // launcher chip + teaser card // first-time visitors give their name and an email or WhatsApp number before chatting
+  online_badge: '24/7', online_text: "We're online 24/7", show_teaser: true,
+  // Instant welcome after the visitor's first message, with the WhatsApp hotline. {name} and {website} are filled in.
+  whatsapp_fallback: true, whatsapp_number: config.whatsapp.hotline,
+  whatsapp_message: 'Please hold on, or connect with us on WhatsApp 👇', // launcher chip + teaser card // first-time visitors give their name and an email or WhatsApp number before chatting
 };
 
 // ------------------------------------------------------------------ website / widget
@@ -178,6 +183,8 @@ export async function visitorMessage(website, visitor, { body, attachments, emai
     }
   }
   bus.emit('message.created', { orgId: website.org_id, conversation: conv, message: publicMessage(msg) });
+  if (created) await sendWelcomeWithWhatsApp(conv, website, visitor).catch((e) => console.error('[welcome]', e.message));
+  sendVisitorPush({ conversation: conv, message: msg, visitor, website }).catch((e) => console.error('[webpush] delivery failed:', e.message));
   await runAutomations(website.org_id, 'message.received', { conversation: conv, message: msg, visitor, website });
 
   // AI bot answers when no human is handling the conversation.
@@ -192,6 +199,31 @@ export async function visitorMessage(website, visitor, { body, attachments, emai
     }
   }
   return { conversation: fresh, message: publicMessage(msg) };
+}
+
+// ------------------------------------------------------------------ welcome message + WhatsApp hotline
+
+/** wa.me link for a phone number; local numbers (0XXXXXXXXX) get the default country code. */
+export function whatsappLink(number, text) {
+  let d = String(number || '').replace(/\D/g, '');
+  if (d.startsWith('00')) d = d.slice(2);
+  else if (d.startsWith('0')) d = config.whatsapp.countryCode + d.slice(1);
+  if (d.length < 8 || d.length > 15) return null;
+  return `https://wa.me/${d}${text ? `?text=${encodeURIComponent(text)}` : ''}`;
+}
+
+/** Fill {name} and {website} in the welcome text. */
+export const welcomeText = (template, { name, website }) => String(template || DEFAULT_WIDGET.whatsapp_message)
+  .replace(/\{name\}/g, name || 'there').replace(/\{website\}/g, website || 'our website');
+
+/** Right after a conversation's first visitor message: greet them by name and give the WhatsApp hotline. */
+async function sendWelcomeWithWhatsApp(conv, website, visitor) {
+  const cfg = { ...DEFAULT_WIDGET, ...fromJson(website.widget_config, {}) };
+  if (!cfg.whatsapp_fallback || conv.mailbox_id) return;
+  const name = String(visitor?.name || '').trim();
+  const link = whatsappLink(cfg.whatsapp_number, `Hi ${website.name}! I came from your website chat.${name ? ` My name is ${name}.` : ''}`);
+  const text = welcomeText(cfg.whatsapp_message, { name, website: website.name });
+  await postMessage(conv, { sender_type: 'bot', sender_name: cfg.agent_name || 'Support team', body: link ? `${text}\n${link}` : text });
 }
 
 /** Internal helper: append a message from agent/bot/system and broadcast it. */

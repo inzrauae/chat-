@@ -106,3 +106,27 @@ The suite also covers:
 
 - set `NODE_ENV=production`, a strong `JWT_SECRET`, `APP_URL` and real payment and SMTP credentials;
 - run the server behind a TLS-terminating proxy that supports WebSockets.
+
+## Browser Web Push
+
+Browser push notifications use Web Push/VAPID and a root service worker. They require HTTPS (localhost is allowed for development).
+
+1. Generate keys:
+   ```sh
+   npx web-push generate-vapid-keys
+   ```
+2. Set `WEB_PUSH_PUBLIC_KEY`, `WEB_PUSH_PRIVATE_KEY`, and `WEB_PUSH_SUBJECT` in `.env`. Keep the private key secret.
+3. Run `npm run migrate`.
+4. Deploy and keep `/push-sw.js` at the dashboard origin root.
+5. Open Dashboard → Settings, click **Enable notifications**, grant browser permission, and optionally send a test notification.
+
+Each authenticated agent may subscribe multiple devices. The dashboard stores subscriptions, preferences and delivery logs in MySQL/PostgreSQL/SQLite. Expired push subscriptions (HTTP 404/410) are removed automatically. Visitor messages notify the assigned agent or available agents in the conversation department when unassigned. Telegram delivery is independent and remains active.
+
+### cPanel deployment
+
+- Host the Node.js app in cPanel's Application Manager or run the existing Passenger/Node process under HTTPS.
+- Set `NODE_ENV=production`, `APP_URL=https://your-domain.example`, `JWT_SECRET`, database variables, and both VAPID keys.
+- Build/deploy dependencies with `npm install --omit=dev`, then run `npm run migrate`.
+- Start/restart the application through cPanel. Web Push delivery is direct HTTP from the Node process; no Redis or permanent separate worker is required.
+- Configure an SSL certificate and force HTTPS. The root service worker will not register over insecure public HTTP.
+- On shared hosting, leave the existing Node process running via cPanel Application Manager. Cron is optional: direct delivery happens when a customer message arrives.

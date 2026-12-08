@@ -18,11 +18,27 @@ import { postMessage } from './chat.js';
 const SECRET_KEYS = ['bot_token', 'webhook_secret', 'password_enc'];
 export const maskConfig = (cfg) => Object.fromEntries(Object.entries(cfg || {}).map(([k, v]) => [k, SECRET_KEYS.includes(k) && v ? '••••••' : v]));
 
-export async function tg(token, method, body = {}) {
+export async function tg(token, method, body = {}, retried = false) {
   const r = await fetch(`${config.telegram.apiBase}/bot${token}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
   const j = await r.json().catch(() => ({ ok: false, description: `HTTP ${r.status}` }));
+  const moved = j.parameters?.migrate_to_chat_id;
+  if (!j.ok && moved && body.chat_id !== undefined && !retried) {
+    // The group was upgraded to a supergroup and got a new id: follow it, then retry.
+    await migrateChat(String(body.chat_id), String(moved));
+    return tg(token, method, { ...body, chat_id: moved }, true);
+  }
   if (!j.ok) throw Object.assign(new Error(j.description || 'Telegram request failed'), { telegram: j });
   return j.result;
+}
+
+/** A Telegram group became a supergroup (new chat id): update the linked desk and stored message links. */
+async function migrateChat(oldId, newId) {
+  for (const i of await telegramIntegrations()) {
+    if (String(i.cfg.chat_id) !== oldId) continue;
+    await saveConfig(i.id, { chat_id: newId, chat_type: 'supergroup' });
+    console.log(`[telegram] group ${oldId} was upgraded to supergroup ${newId} — following it`);
+  }
+  await db('telegram_links').where({ chat_id: oldId }).update({ chat_id: newId });
 }
 
 export const usePolling = () => config.telegram.polling === 'true' || (config.telegram.polling === 'auto' && !config.appUrl.startsWith('https://'));
@@ -117,11 +133,57 @@ async function statusLine(integration, conv) {
 function cardKeyboard(ref, conv) {
   const resolved = conv.status === 'closed';
   return { inline_keyboard: [
-    [{ text: '🙋 Take Chat', callback_data: `t:${ref}` }, { text: '👤 Assign Agent', callback_data: `as:${ref}` }],
-    [{ text: '💬 Reply', callback_data: `r:${ref}` }, resolved ? { text: '♻️ Reopen', callback_data: `ro:${ref}` } : { text: '✅ Resolve', callback_data: `rs:${ref}` }],
-    [{ text: '⏳ Pending', callback_data: `p:${ref}` }, { text: '📝 Note', callback_data: `n:${ref}` }, { text: '🕘 History', callback_data: `h:${ref}` }],
+    [{ text: '💬 Reply', callback_data: `r:${ref}` }, { text: '👤 Assign Agent', callback_data: `as:${ref}` }],
+    [resolved ? { text: '♻️ Reopen', callback_data: `ro:${ref}` } : { text: '✅ Resolve', callback_data: `rs:${ref}` }, { text: '⏳ Pending', callback_data: `p:${ref}` }],
+    [{ text: '📝 Note', callback_data: `n:${ref}` }, { text: '🕘 History', callback_data: `h:${ref}` }],
   ] };
 }
+/** Buttons in an agent's private chat with the bot, for the chat they are handling. */
+const privateKeyboard = (ref) => ({ inline_keyboard: [
+  [{ text: '🔁 Transfer', callback_data: `as:${ref}` }, { text: '✅ Resolve', callback_data: `rs:${ref}` }],
+  [{ text: '🕘 History', callback_data: `h:${ref}` }, { text: '↩️ Release', callback_data: `rl:${ref}` }],
+] });
+const startLink = (cfg, ref) => `https://t.me/${cfg.bot_username}?start=c${ref}`;
+const plainBody = (s) => String(s ?? '').replace(/https:\/\/wa\.me\/\S+/g, '[💬 WhatsApp button]').trim();
+
+/** Open (or re-open) a private one-to-one session with the agent handling a chat. Returns false if Telegram will not let the bot message them yet. */
+async function openPrivateSession(integration, cfg, member, conv, ref, { intro = '🔒 You are now handling this chat' } = {}) {
+  if (!member?.tg_user_id) return false;
+  const [visitor, website, msgs] = await Promise.all([
+    conv.visitor_id ? db('visitors').where({ id: conv.visitor_id, org_id: conv.org_id }).first() : null,
+    db('websites').where({ id: conv.website_id, org_id: conv.org_id }).select('name').first(),
+    db('messages as m').leftJoin('users as u', 'u.id', 'm.sender_id').where({ 'm.conversation_id': conv.id, 'm.is_internal_note': false })
+      .orderBy('m.created_at', 'desc').limit(8).select('m.*', 'u.name as user_name'),
+  ]);
+  const who = visitor?.name || visitorLabel(visitor);
+  const label = (m) => (m.sender_type === 'visitor' ? `👤 ${who}` : m.sender_type === 'bot' ? '🤖 Assistant' : `🧑‍💼 ${m.sender_name || m.user_name || 'Agent'}`);
+  const lines = [`<b>${intro}</b> — chat #${ref}`, '', `<b>Customer:</b> ${h(who)}`, `<b>Website:</b> ${h(website?.name || '—')}`];
+  if (visitor?.email) lines.push(`<b>Email:</b> ${h(visitor.email)}`);
+  if (visitor?.phone) lines.push(`<b>WhatsApp:</b> ${h(visitor.phone)}`);
+  if (msgs.length) lines.push('', '<b>Conversation so far:</b>', ...msgs.reverse().map((m) => `${label(m)}: ${h(plainBody(m.body).slice(0, 300))}`));
+  lines.push('', '✍️ <b>Type here to reply.</b> Only you can answer this customer. Use 🔁 Transfer to hand it to a teammate.');
+  try {
+    const sent = await tg(cfg.bot_token, 'sendMessage', { chat_id: member.tg_user_id, text: lines.join('\n').slice(0, 4000), parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: privateKeyboard(ref) });
+    await db('telegram_links').insert({ id: uuid(), org_id: integration.org_id, integration_id: integration.id, chat_id: String(member.tg_user_id), tg_message_id: sent.message_id, conversation_id: conv.id, ref, kind: 'session', created_at: now() });
+    return true;
+  } catch { return false; } // the agent has not pressed START in a private chat with the bot yet
+}
+
+/** Send one message to the private chat of the agent handling a conversation. */
+async function sendPrivate(integration, cfg, tgUserId, conv, ref, text, { kind = 'pmessage', messageId = null, html = false, reply_markup } = {}) {
+  try {
+    const sent = await tg(cfg.bot_token, 'sendMessage', { chat_id: tgUserId, text: text.slice(0, 4000), disable_web_page_preview: true, ...(html ? { parse_mode: 'HTML' } : {}), ...(reply_markup ? { reply_markup } : {}) });
+    await db('telegram_links').insert({ id: uuid(), org_id: integration.org_id, integration_id: integration.id, chat_id: String(tgUserId), tg_message_id: sent.message_id, conversation_id: conv.id, ref, kind, message_id: messageId, created_at: now() });
+    return true;
+  } catch { return false; }
+}
+
+/** Is this chat handled privately by an agent (so updates go to them, not the group)? */
+const privateOwner = async (integration, conv) => {
+  if (integration.cfg?.chat_type === 'private') return null; // the support desk itself is a private chat
+  const a = await assignmentFor(integration.id, conv.id);
+  return a?.tg_user_id ? a : null;
+};
 
 /** The formatted notification card for one customer message. */
 async function buildCard(integration, conv, ref, message, { first = false } = {}) {
@@ -149,7 +211,24 @@ export async function forwardToTelegram(orgId, conversation, message) {
   if (!list.length) return;
   const visitorMsgs = Number((await db('messages').where({ conversation_id: conversation.id, sender_type: 'visitor' }).count({ c: '*' }).first()).c);
   const conv = await db('conversations').where({ id: conversation.id }).first();
-  await sendToChats(list, orgId, conv, async (i, ref) => buildCard(i, conv, ref, message, { first: visitorMsgs <= 1 }), { kind: 'message', messageId: message.id });
+  const toGroup = await deliverPrivately(list, conv, async (i, owner, ref) => {
+    const site = await db('websites').where({ id: conv.website_id }).select('name').first();
+    const v = conv.visitor_id ? await db('visitors').where({ id: conv.visitor_id }).first() : null;
+    return sendPrivate(i, i.cfg, owner.tg_user_id, conv, ref, `💬 <b>${h(v?.name || visitorLabel(v))}</b> · ${h(site?.name || '')} · #${ref}\n${h(String(message.body ?? '').slice(0, 3500))}`,
+      { html: true, messageId: message.id, reply_markup: privateKeyboard(ref) });
+  });
+  await sendToChats(toGroup, orgId, conv, async (i, ref) => buildCard(i, conv, ref, message, { first: visitorMsgs <= 1 }), { kind: 'message', messageId: message.id });
+}
+
+/** Chats handled privately go to the agent's private chat; returns the integrations that should still post in the group. */
+async function deliverPrivately(list, conv, sendFn) {
+  const toGroup = [];
+  for (const i of list) {
+    const owner = await privateOwner(i, conv);
+    if (owner && await sendFn(i, owner, await chatRef(i.id, conv.id))) continue;
+    toGroup.push(i); // not handled privately, or the agent's private chat is not reachable → keep the group informed
+  }
+  return toGroup;
 }
 
 /** Stable per-chat number (#1, #2, …) within one Telegram connection, so /take 12 always means the same visitor. */
@@ -190,7 +269,12 @@ export async function echoToTelegram(orgId, conversation, message) {
   if (!list.length) return;
   let who = '🤖 Assistant';
   if (message.sender_type === 'agent') who = `👤 ${(await db('users').where({ id: message.sender_id }).select('name').first())?.name || 'Agent'} (dashboard)`;
-  await sendToChats(list, orgId, conversation, `${who} → #{ref}:\n${message.body}`, { kind: 'echo' });
+  // WhatsApp links are shown as a tappable button instead of a long URL.
+  const wa = String(message.body || '').match(/https:\/\/wa\.me\/\S+/g) || [];
+  const text = String(message.body || '').replace(/https:\/\/wa\.me\/\S+/g, '').trim();
+  const reply_markup = wa.length ? { inline_keyboard: wa.map((url) => [{ text: '💬 WhatsApp', url }]) } : undefined;
+  const toGroup = await deliverPrivately(list, conversation, (i, owner, ref) => sendPrivate(i, i.cfg, owner.tg_user_id, conversation, ref, `${who} → #${ref}:\n${text}`, { kind: 'echo', reply_markup }));
+  await sendToChats(toGroup, orgId, conversation, async (_i, ref) => ({ text: `${who} → #${ref}:\n${text}`, plain: true, reply_markup }), { kind: 'echo' });
 }
 
 /** Keeps Telegram output in the same order as the chat (visitor message before the assistant's answer). */
@@ -206,16 +290,13 @@ export const telegramIdle = () => Promise.all([...chains.values()]);
 
 // ------------------------------------------------------------------ inbound: Telegram → visitor
 
-const HELP = 'How to answer visitors:\n'
-  + '• Just type here — your message goes to the chat you are handling, or to the visitor who wrote last.\n'
-  + '• Use Reply on a visitor\'s message to answer that exact person.\n'
-  + '• /take — you handle this chat (others are stopped from answering it by accident)\n'
-  + '• /assign @username — give the chat to a team member (they get notified)\n'
-  + '• /release — unassign the chat\n'
-  + '• /chats — list open chats. Every chat has a number (#12): /take 12, /assign 12 @username, /close 12\n'
-  + '• /close — close the chat\n'
-  + '• Start a message with // to talk to your team only.\n'
-  + 'Commands act on the message you Reply to, otherwise on the latest chat.';
+const HELP = 'How to answer website chats:\n'
+  + '• Press 💬 Reply on a customer card — the chat moves to your private chat with this bot, and only you can answer it.\n'
+  + '• In your private chat just type to reply. 🔁 Transfer gives it to a teammate, ↩️ Release puts it back here, ✅ Resolve closes it.\n'
+  + '• 🕘 History on a card shows the conversation to anyone in the group.\n'
+  + '• Everyone: open this bot in a private chat once and press START, so chats can be sent to you.\n'
+  + '• /chats — open chats with their numbers · /take 12 · /assign 12 @username · /close 12\n'
+  + '• Start a message with // to talk to your team only.';
 const say = (cfg, chatId, text, replyTo) => tg(cfg.bot_token, 'sendMessage', { chat_id: chatId, text, ...(replyTo ? { reply_to_message_id: replyTo } : {}) }).catch((e) => console.error('[telegram]', e.message));
 const memberName = (from) => [from?.first_name, from?.last_name].filter(Boolean).join(' ') || from?.username || 'Someone';
 const assigneeLabel = (a) => (a?.tg_username ? `@${a.tg_username}` : a?.tg_name || 'someone');
@@ -248,7 +329,18 @@ export async function handleUpdate(integration, update) {
   const text = String(msg.text || '').trim();
   const from = msg.from || {};
 
+  // Group upgraded to a supergroup: Telegram tells us the new id in a service message.
+  if (msg.migrate_to_chat_id && chatId === String(cfg.chat_id)) return migrateChat(chatId, String(msg.migrate_to_chat_id));
+  if (msg.migrate_from_chat_id && String(msg.migrate_from_chat_id) === String(cfg.chat_id)) return migrateChat(String(msg.migrate_from_chat_id), chatId);
+
+  // An agent's private chat with the bot (one-to-one handling of the chats they took).
+  if (msg.chat.type === 'private' && cfg.chat_id && chatId !== String(cfg.chat_id) && !/^\/connect\b/i.test(text)) return handlePrivate(integration, cfg, msg);
+
   const connect = text.match(/^\/(connect|start)(?:@\w+)?(?:\s+(\S+))?/i);
+  if (connect && !connect[2] && String(cfg.chat_id || '') !== chatId) {
+    // "/connect" without the code (e.g. tapping the command link) — explain instead of staying silent. Never reveal the code here.
+    return say(cfg, chatId, '👋 To link this chat, send the full command including the code, for example:\n/connect ABCD1234\n\nYou can find your code in the dashboard: Integrations → Telegram.');
+  }
   if (connect && connect[2]) {
     if (connect[2].toUpperCase() !== cfg.connect_code) return say(cfg, chatId, '❌ That code is not valid. Copy the command from Dashboard → Integrations → Telegram.');
     const title = msg.chat.title || [msg.chat.first_name, msg.chat.last_name].filter(Boolean).join(' ') || 'this chat';
@@ -329,17 +421,24 @@ export async function handleUpdate(integration, update) {
 
   // ---- assignment commands
   if (name === 'take') {
-    await setAssignment(integration, conv.id, { tg_user_id: String(from.id), tg_username: from.username || null, tg_name: memberName(from) });
-    await setFocus(integration, from, conv.id, 'reply');
-    return say(cfg, chatId, `🙋 ${memberName(from)} is now handling ${who}.${current && !isMine(current, from) ? ` (was ${assigneeLabel(current)})` : ''} Messages you type go to this visitor.`, msg.message_id);
+    if (current && !isMine(current, from)) return say(cfg, chatId, `🔒 ${who} is being handled by ${assigneeLabel(current)}. Ask them to transfer it to you.`, msg.message_id);
+    const ref = await chatRef(integration.id, conv.id);
+    const inPrivate = await claimChat(integration, cfg, from, conv, ref, { announce: false });
+    return say(cfg, chatId, `🙋 ${memberName(from)} is now handling ${who} (#${ref})${inPrivate ? ' in a private chat with the bot' : ''}.`, msg.message_id);
   }
   if (name === 'assign') {
     const mention = (msg.entities || []).find((e) => e.type === 'text_mention' && e.user); // member without @username, picked from Telegram's mention list
     const username = (arg.match(/@(\w{3,})/) || [])[1];
     if (!mention && !username) return say(cfg, chatId, 'Who should handle it? Use /assign @username (or /take to handle it yourself).', msg.message_id);
     const target = mention ? { tg_user_id: String(mention.user.id), tg_username: mention.user.username || null, tg_name: memberName(mention.user) } : { tg_username: username, tg_name: `@${username}` };
+    if (!target.tg_user_id && target.tg_username) { // known member by @username → use their id so the chat can go to their private chat
+      const known = await db('telegram_members').where({ integration_id: integration.id }).whereRaw('lower(tg_username) = ?', [target.tg_username.toLowerCase()]).first();
+      if (known) Object.assign(target, { tg_user_id: known.tg_user_id, tg_name: known.tg_name });
+    }
     await setAssignment(integration, conv.id, target);
-    return say(cfg, chatId, `👉 ${who} is assigned to ${target.tg_username ? `@${target.tg_username}` : target.tg_name}. Just type to answer — your messages go to this visitor.`, msg.message_id);
+    const ref = await chatRef(integration.id, conv.id);
+    const dm = await openPrivateSession(integration, cfg, target, conv, ref, { intro: `👉 ${memberName(from)} assigned this chat to you` });
+    return say(cfg, chatId, `👉 ${who} (#${ref}) is assigned to ${target.tg_username ? `@${target.tg_username}` : target.tg_name}.${dm ? ' It continues in their private chat with the bot.' : ` They should open ${startLink(cfg, ref)} to answer it privately.`}`, msg.message_id);
   }
   if (name === 'release' || name === 'unassign') {
     await db('telegram_assignments').where({ integration_id: integration.id, conversation_id: conv.id }).delete();
@@ -360,9 +459,13 @@ export async function handleUpdate(integration, update) {
   }
   // ---- a normal message → the visitor
   if (!text) return say(cfg, chatId, 'Only text replies can be sent to website visitors.', msg.message_id);
-  if (implicit && current && !isMine(current, from)) {
-    // Someone else owns the latest chat: don't answer it by accident.
-    return say(cfg, chatId, `🔒 ${who} is being handled by ${assigneeLabel(current)} — your message was NOT sent.\nUse Reply on the visitor's message to answer anyway, or /take to take over.`, msg.message_id);
+  if (current && !isMine(current, from)) {
+    // Someone else is handling this chat: only they can answer it, until they transfer or release it.
+    return say(cfg, chatId, `🔒 ${who} is being handled by ${assigneeLabel(current)} — your message was NOT sent.\nAsk them to transfer the chat to you (🔁 Transfer), or tap 🕘 History to read it.`, msg.message_id);
+  }
+  if (!current && cfg.chat_type !== 'private') {
+    // First agent to answer owns the chat; it continues in their private chat with the bot.
+    await claimChat(integration, cfg, from, conv, await chatRef(integration.id, conv.id), { announce: true });
   }
   if ((await getEntitlements(conv.org_id)).restricted) return say(cfg, chatId, '⚠️ This workspace is restricted. Update billing to continue replying.', msg.message_id);
   if (conv.status !== 'open') await db('conversations').where({ id: conv.id }).update({ status: 'open', updated_at: now() });
@@ -392,6 +495,118 @@ async function focusFor(integration, from) {
   return { conv, kind: m.focus_kind };
 }
 
+// ------------------------------------------------------------------ private one-to-one handling
+
+/** An agent takes a chat: they own it, and it continues in their private chat with the bot. Returns true if the private chat was reached. */
+async function claimChat(integration, cfg, from, conv, ref, { announce = true } = {}) {
+  const me = { tg_user_id: String(from.id), tg_username: from.username || null, tg_name: memberName(from) };
+  await setAssignment(integration, conv.id, me);
+  await setFocus(integration, from, conv.id, 'reply');
+  const inPrivate = cfg.chat_type === 'private' ? false : await openPrivateSession(integration, cfg, me, conv, ref);
+  await redrawGroupCard(integration, cfg, conv.id);
+  if (announce) {
+    const v = conv.visitor_id ? await db('visitors').where({ id: conv.visitor_id }).first() : null;
+    await tg(cfg.bot_token, 'sendMessage', { chat_id: cfg.chat_id, parse_mode: 'HTML', text: `🔒 ${mention(me)} is now handling chat #${ref} (${h(visitorLabel(v))})${inPrivate ? ' in a private chat' : ''}. Tap 🕘 History on the card to read the conversation.` })
+      .catch((e) => console.error('[telegram]', e.message));
+  }
+  return inPrivate;
+}
+
+/** Give a chat back to the group: nobody owns it, anyone can press Reply. */
+async function releaseChat(integration, cfg, conv, ref, byName) {
+  await db('telegram_assignments').where({ integration_id: integration.id, conversation_id: conv.id }).delete();
+  await db('telegram_members').where({ integration_id: integration.id, focus_conversation_id: conv.id }).update({ focus_conversation_id: null, focus_kind: null, focus_at: null });
+  await redrawGroupCard(integration, cfg, conv.id);
+  const v = conv.visitor_id ? await db('visitors').where({ id: conv.visitor_id }).first() : null;
+  await tg(cfg.bot_token, 'sendMessage', { chat_id: cfg.chat_id, text: `🔓 ${byName} released chat #${ref} (${visitorLabel(v)}). Anyone can press 💬 Reply to take it.`,
+    reply_markup: { inline_keyboard: [[{ text: '💬 Reply', callback_data: `r:${ref}` }, { text: '🕘 History', callback_data: `h:${ref}` }]] } })
+    .then((sent) => db('telegram_links').insert({ id: uuid(), org_id: integration.org_id, integration_id: integration.id, chat_id: String(cfg.chat_id), tg_message_id: sent.message_id, conversation_id: conv.id, ref, kind: 'notice', created_at: now() }))
+    .catch((e) => console.error('[telegram]', e.message));
+}
+
+/** Open chats this member is handling, most recently active first. */
+async function myChats(integration, from) {
+  return db('telegram_assignments as a').join('conversations as c', 'c.id', 'a.conversation_id')
+    .where({ 'a.integration_id': integration.id }).whereNot('c.status', 'closed')
+    .where((q) => { q.where('a.tg_user_id', String(from.id)); if (from.username) q.orWhereRaw('lower(a.tg_username) = ?', [from.username.toLowerCase()]); })
+    .orderBy('c.last_message_at', 'desc').select('c.*');
+}
+
+const PRIVATE_HELP = 'This is your private support chat.\n'
+  + '• Press 💬 Reply on a customer card in the team group — the chat moves here and only you can answer it.\n'
+  + '• Just type to reply to the customer you are handling.\n'
+  + '• Buttons: 🔁 Transfer (give it to a teammate), ✅ Resolve, ↩️ Release (back to the group), 🕘 History.\n'
+  + '• /chats — your open chats (tap one to switch).';
+
+async function handlePrivate(integration, cfg, msg) {
+  const from = msg.from || {};
+  const chatId = String(msg.chat.id);
+  const text = String(msg.text || '').trim();
+  const start = text.match(/^\/start(?:@\w+)?(?:\s+c(\d{1,6}))?\s*$/i);
+  const isMember = !!(await db('telegram_members').where({ integration_id: integration.id, tg_user_id: String(from.id) }).first());
+  if (!isMember && !start?.[1]) return say(cfg, chatId, '👋 This bot is used by our support team. Join the team group to answer website chats.');
+  const convByRef = async (ref) => {
+    const link = await db('telegram_links').where({ integration_id: integration.id, ref: Number(ref) }).first();
+    return link ? db('conversations').where({ id: link.conversation_id, org_id: integration.org_id }).first() : null;
+  };
+
+  if (start) {
+    if (!start[1]) return say(cfg, chatId, PRIVATE_HELP);
+    const conv = await convByRef(start[1]);
+    if (!conv) return say(cfg, chatId, `There is no chat #${start[1]}.`);
+    const a = await assignmentFor(integration.id, conv.id);
+    if (!isMine(a, from)) return say(cfg, chatId, a ? `🔒 Chat #${start[1]} is handled by ${assigneeLabel(a)}.` : `Chat #${start[1]} is not assigned to you. Press 💬 Reply on its card in the group to take it.`);
+    await setFocus(integration, from, conv.id, 'reply');
+    const recent = await db('telegram_links').where({ integration_id: integration.id, chat_id: chatId, conversation_id: conv.id, kind: 'session' })
+      .where('created_at', '>=', new Date(Date.now() - 120000).toISOString()).first();
+    if (recent) return say(cfg, chatId, `✅ You are in chat #${start[1]} — just type to reply.`);
+    if (!await openPrivateSession(integration, cfg, { tg_user_id: String(from.id) }, conv, Number(start[1]))) return say(cfg, chatId, 'Could not open the chat. Please try again.');
+    return;
+  }
+
+  const command = text.match(/^\/([a-z_]+)(?:@\w+)?\s*$/i);
+  const name = command ? command[1].toLowerCase() : null;
+  if (name === 'help') return say(cfg, chatId, PRIVATE_HELP);
+  if (name === 'chats') {
+    const list = await myChats(integration, from);
+    if (!list.length) return say(cfg, chatId, 'You are not handling any chats. Press 💬 Reply on a customer card in the team group.');
+    const rows = [];
+    for (const c of list.slice(0, 20)) {
+      const v = c.visitor_id ? await db('visitors').where({ id: c.visitor_id }).first() : null;
+      const ref = await chatRef(integration.id, c.id);
+      rows.push([{ text: `#${ref} ${visitorLabel(v)}`.slice(0, 60), callback_data: `sw:${ref}` }]);
+    }
+    return tg(cfg.bot_token, 'sendMessage', { chat_id: chatId, text: 'Your open chats — tap one to switch to it:', reply_markup: { inline_keyboard: rows } }).catch(() => {});
+  }
+
+  // Which chat? The message they replied to, else the chat they are focused on, else their latest chat.
+  let conv = null;
+  if (msg.reply_to_message) {
+    const link = await db('telegram_links').where({ integration_id: integration.id, chat_id: chatId, tg_message_id: msg.reply_to_message.message_id }).first();
+    if (link) conv = await db('conversations').where({ id: link.conversation_id, org_id: integration.org_id }).first();
+  }
+  if (!conv) conv = (await focusFor(integration, from))?.conv || null;
+  if (!conv) conv = (await myChats(integration, from))[0] || null;
+  if (!conv) return say(cfg, chatId, 'You are not handling any chat right now. Press 💬 Reply on a customer card in the team group.');
+  const ref = await chatRef(integration.id, conv.id);
+  const a = await assignmentFor(integration.id, conv.id);
+  if (!isMine(a, from)) return say(cfg, chatId, `🔒 Chat #${ref} is ${a ? `now handled by ${assigneeLabel(a)}` : 'no longer assigned to you'} — your message was NOT sent.`, msg.message_id);
+  if (name === 'release') { await releaseChat(integration, cfg, conv, ref, memberName(from)); return say(cfg, chatId, `↩️ You released chat #${ref}. It is back in the team group.`); }
+  if (name === 'resolve' || name === 'close') {
+    await setStatus(conv, 'closed');
+    await db('telegram_assignments').where({ integration_id: integration.id, conversation_id: conv.id }).delete();
+    await redrawGroupCard(integration, cfg, conv.id);
+    return say(cfg, chatId, `✅ Chat #${ref} resolved.`);
+  }
+  if (command) return say(cfg, chatId, PRIVATE_HELP);
+  if (!text) return say(cfg, chatId, 'Only text replies can be sent to website visitors.', msg.message_id);
+  if ((await getEntitlements(conv.org_id)).restricted) return say(cfg, chatId, '⚠️ This workspace is restricted.', msg.message_id);
+  if (conv.status !== 'open') await db('conversations').where({ id: conv.id }).update({ status: 'open', updated_at: now() });
+  await postMessage({ ...conv, status: 'open' }, { sender_type: 'agent', sender_id: null, sender_name: memberName(from), body: text.slice(0, 5000), via: 'telegram' });
+  await setFocus(integration, from, conv.id, 'reply');
+  await tg(cfg.bot_token, 'setMessageReaction', { chat_id: chatId, message_id: msg.message_id, reaction: [{ type: 'emoji', emoji: '👍' }] }).catch(() => {});
+}
+
 // ------------------------------------------------------------------ buttons (callback queries) & update processing
 
 /** Remember who is in the group, so "Assign Agent" can offer them as choices. */
@@ -415,6 +630,14 @@ export async function processUpdate(integration, update) {
   return handleUpdate(integration, update);
 }
 
+/** Refresh the latest card of a conversation in the team group (status line: who is handling it). */
+async function redrawGroupCard(integration, cfg, conversationId) {
+  if (!cfg.chat_id) return;
+  const link = await db('telegram_links').where({ integration_id: integration.id, chat_id: String(cfg.chat_id), conversation_id: conversationId, kind: 'message' })
+    .orderBy('created_at', 'desc').orderBy('tg_message_id', 'desc').first();
+  if (link) await redrawCard(integration, cfg, link.chat_id, link.tg_message_id);
+}
+
 async function redrawCard(integration, cfg, chatId, tgMessageId) {
   const link = await db('telegram_links').where({ integration_id: integration.id, chat_id: chatId, tg_message_id: tgMessageId }).first();
   if (!link || link.kind !== 'message') return;
@@ -434,74 +657,109 @@ async function setStatus(conv, status) {
 
 export async function handleCallback(integration, cq) {
   const cfg = fromJson(integration.config, {});
-  const answer = (text, alert = false) => tg(cfg.bot_token, 'answerCallbackQuery', { callback_query_id: cq.id, text, show_alert: alert })
+  const answer = (text, alert = false, url) => tg(cfg.bot_token, 'answerCallbackQuery', { callback_query_id: cq.id, text, show_alert: alert, ...(url ? { url } : {}) })
     .catch((e) => console.error(`[telegram] button answer failed (${cq.data}):`, e.message));
   const send = (body) => tg(cfg.bot_token, 'sendMessage', { chat_id: String(cq.message?.chat?.id), ...body })
     .catch((e) => { console.error(`[telegram] button message failed (${cq.data}):`, e.message); return null; });
   const chatId = String(cq.message?.chat?.id ?? '');
-  if (!cq.message || chatId !== cfg.chat_id) return answer('This chat is not linked to the support desk.', true);
+  const from = cq.from || {};
+  // Buttons work in the linked team group, and in an agent's own private chat with the bot.
+  const inPrivate = !!cq.message && cq.message.chat?.type === 'private' && chatId === String(from.id) && chatId !== String(cfg.chat_id);
+  if (!cq.message || (chatId !== cfg.chat_id && !inPrivate)) return answer('This chat is not linked to the support desk.', true);
   const [action, refStr, arg] = String(cq.data || '').split(':');
   const ref = Number(refStr);
-  const link = await db('telegram_links').where({ integration_id: integration.id, chat_id: chatId, ref }).first();
+  const link = await db('telegram_links').where({ integration_id: integration.id, chat_id: chatId, ref }).first()
+    || (inPrivate ? await db('telegram_links').where({ integration_id: integration.id, ref }).first() : null);
   const conv = link ? await db('conversations').where({ id: link.conversation_id, org_id: integration.org_id }).first() : null;
   if (!conv) return answer('This conversation no longer exists.', true);
-  const from = cq.from || {};
   const me = { tg_user_id: String(from.id), tg_username: from.username || null, tg_name: memberName(from) };
   const v = conv.visitor_id ? await db('visitors').where({ id: conv.visitor_id }).first() : null;
   const who = visitorLabel(v);
   const current = await assignmentFor(integration.id, conv.id);
   const cardId = cq.message.message_id;
+  const ownedByOther = current && !isMine(current, from);
+  // In a private chat, only the agent handling the chat can use its buttons (History is always allowed).
+  if (inPrivate && action !== 'h' && ownedByOther) return answer(`Chat #${ref} is now handled by ${assigneeLabel(current)}.`, true);
+  const restoreKeyboard = () => (inPrivate
+    ? tg(cfg.bot_token, 'editMessageReplyMarkup', { chat_id: chatId, message_id: cardId, reply_markup: privateKeyboard(ref) }).catch(() => {})
+    : redrawCard(integration, cfg, chatId, cardId));
 
   switch (action) {
-    case 't': { // Take chat — refuse if someone else already has it (prevents two agents grabbing the same chat)
-      if (current && !isMine(current, from)) return answer(`Already taken by ${current.tg_name || current.tg_username}. Ask them, or use Assign Agent to transfer.`, true);
-      await setFocus(integration, from, conv.id, 'reply');
-      if (current) return answer(`You are handling #${ref} — just type to reply to ${who}.`);
-      await setAssignment(integration, conv.id, me);
-      await answer(`You are handling #${ref} — just type to reply to ${who}.`);
-      await redrawCard(integration, cfg, chatId, cardId);
-      return send({ parse_mode: 'HTML', text: `🙋 ${mention(me)} took chat #${ref} (${h(who)}). Messages they type now go to this customer.` });
+    case 't':
+    case 'r': { // Reply (Take) — the agent owns the chat and continues it in a private chat; nobody else can answer it
+      if (inPrivate) { await setFocus(integration, from, conv.id, 'reply'); return answer(`Type your reply to ${who}`); }
+      if (ownedByOther) return answer(`🔒 Chat #${ref} is being handled by ${current.tg_name || current.tg_username}. Ask them to transfer it to you, or tap 🕘 History to read it.`, true);
+      if (cfg.chat_type === 'private') { // the desk itself is a private chat: just aim typed messages at this chat
+        await setFocus(integration, from, conv.id, 'reply');
+        return answer(`Type your message — it goes to ${who} (#${ref})`);
+      }
+      const reached = current
+        ? (await setFocus(integration, from, conv.id, 'reply'), await openPrivateSession(integration, cfg, me, conv, ref, { intro: '🔒 You are handling this chat' }))
+        : await claimChat(integration, cfg, from, conv, ref, { announce: true });
+      // Open the private chat with the bot (Telegram lets a button jump to t.me/bot?start=…). If the agent never pressed START, this is how they do it.
+      return answer(reached ? `Chat #${ref} is now in your private chat with @${cfg.bot_username}` : `Press START in the bot chat to answer #${ref}`, false, startLink(cfg, ref));
     }
     case 'as': { // Assign / transfer — show the list of group members
-      const members = await db('telegram_members').where({ integration_id: integration.id }).orderBy('tg_name').limit(24);
-      if (!members.length) return answer('No team members known yet. Members appear here after they send any message in this group.', true);
+      if (!inPrivate && ownedByOther) return answer(`Chat #${ref} is being handled by ${current.tg_name || current.tg_username}. Only they can transfer it.`, true);
+      const members = (await db('telegram_members').where({ integration_id: integration.id }).orderBy('tg_name').limit(25)).filter((m) => !(inPrivate && m.tg_user_id === me.tg_user_id));
+      if (!members.length) return answer('No other team members known yet. Members appear here after they send any message in the team group.', true);
       const rows = []; for (let k = 0; k < members.length; k += 2) rows.push(members.slice(k, k + 2).map((m) => ({ text: `${current && current.tg_user_id === m.tg_user_id ? '✔️ ' : ''}${m.tg_name || m.tg_username}`, callback_data: `au:${ref}:${m.tg_user_id}` })));
       rows.push([{ text: '« Back', callback_data: `bk:${ref}` }]);
       await answer(current ? 'Transfer to…' : 'Assign to…');
       return tg(cfg.bot_token, 'editMessageReplyMarkup', { chat_id: chatId, message_id: cardId, reply_markup: { inline_keyboard: rows } })
         .catch((e) => console.error('[telegram] member picker failed:', e.message));
     }
-    case 'au': { // chosen member
+    case 'au': { // chosen member → they own the chat, in their private chat
+      if (!inPrivate && ownedByOther) return answer(`Chat #${ref} is being handled by ${current.tg_name || current.tg_username}. Only they can transfer it.`, true);
       const m = await db('telegram_members').where({ integration_id: integration.id, tg_user_id: String(arg) }).first();
       if (!m) return answer('That member is not known any more.', true);
       await setAssignment(integration, conv.id, { tg_user_id: m.tg_user_id, tg_username: m.tg_username, tg_name: m.tg_name });
-      await answer(`Assigned to ${m.tg_name || m.tg_username}`);
-      await redrawCard(integration, cfg, chatId, cardId);
-      return send({ parse_mode: 'HTML', text: `👉 Chat #${ref} (${h(who)}) ${current ? 'transferred' : 'assigned'} to ${mention(m)} by ${h(me.tg_name)}.` });
+      await db('telegram_members').where({ integration_id: integration.id, focus_conversation_id: conv.id }).whereNot({ tg_user_id: m.tg_user_id })
+        .update({ focus_conversation_id: null, focus_kind: null, focus_at: null });
+      const dm = await openPrivateSession(integration, cfg, m, conv, ref, { intro: `👉 ${me.tg_name} ${current ? 'transferred' : 'assigned'} this chat to you` });
+      await answer(`${current ? 'Transferred' : 'Assigned'} to ${m.tg_name || m.tg_username}`);
+      if (inPrivate) {
+        await tg(cfg.bot_token, 'editMessageReplyMarkup', { chat_id: chatId, message_id: cardId, reply_markup: { inline_keyboard: [] } }).catch(() => {});
+        await send({ text: `👉 Chat #${ref} (${who}) is now handled by ${m.tg_name || m.tg_username}. You can no longer reply to it.` });
+      }
+      await redrawGroupCard(integration, cfg, conv.id);
+      return tg(cfg.bot_token, 'sendMessage', { chat_id: cfg.chat_id, parse_mode: 'HTML',
+        text: `👉 Chat #${ref} (${h(who)}) ${current ? 'transferred' : 'assigned'} to ${mention(m)} by ${h(me.tg_name)}.${dm ? '' : `\n${mention(m)}, tap the button to answer it in your private chat.`}`,
+        ...(dm ? {} : { reply_markup: { inline_keyboard: [[{ text: `💬 Open chat #${ref}`, url: startLink(cfg, ref) }]] } }) }).catch((e) => console.error('[telegram]', e.message));
     }
-    case 'bk': await answer(''); return redrawCard(integration, cfg, chatId, cardId);
-    case 'r':
-    case 'n': { // Reply / Note — ask for the text with a reply prompt aimed at the person who pressed
-      const isNote = action === 'n';
-      // From now on this member's typed messages go to this chat (whether or not they use Telegram's reply box).
-      await setFocus(integration, from, conv.id, isNote ? 'note' : 'reply');
-      await answer(isNote ? `Type the note for #${ref}` : `Type your message — it goes to ${who} (#${ref})`);
+    case 'bk': await answer(''); return restoreKeyboard();
+    case 'sw': await setFocus(integration, from, conv.id, 'reply'); return answer(`Now replying to ${who} (#${ref})`); // switch chat (private /chats list)
+    case 'rl': { // Release — back to the group
+      if (!current || ownedByOther) return answer('You are not handling this chat.', true);
+      await releaseChat(integration, cfg, conv, ref, me.tg_name);
+      await answer(`Chat #${ref} released`);
+      if (inPrivate) await tg(cfg.bot_token, 'editMessageReplyMarkup', { chat_id: chatId, message_id: cardId, reply_markup: { inline_keyboard: [] } }).catch(() => {});
+      return inPrivate ? send({ text: `↩️ You released chat #${ref}. It is back in the team group.` }) : null;
+    }
+    case 'n': { // Note — internal note prompt (never sent to the customer)
+      await setFocus(integration, from, conv.id, 'note');
+      await answer(`Type the note for #${ref}`);
       const prompt = await send({ parse_mode: 'HTML', reply_to_message_id: cardId,
-        text: isNote ? `📝 ${mention(me)}, type an <b>internal note</b> for chat #${ref} (the customer will not see it):`
-          : `✍️ ${mention(me)}, type your reply to <b>${h(who)}</b> (chat #${ref}). Everything you type now goes to this customer.`,
-        reply_markup: { force_reply: true, selective: true, input_field_placeholder: isNote ? `Note for #${ref}` : `Message to ${who}`.slice(0, 64) } });
-      if (prompt) await db('telegram_links').insert({ id: uuid(), org_id: integration.org_id, integration_id: integration.id, chat_id: chatId, tg_message_id: prompt.message_id, conversation_id: conv.id, ref, kind: isNote ? 'note_prompt' : 'reply_prompt', created_at: now() });
+        text: `📝 ${mention(me)}, type an <b>internal note</b> for chat #${ref} (the customer will not see it):`,
+        reply_markup: { force_reply: true, selective: true, input_field_placeholder: `Note for #${ref}` } });
+      if (prompt) await db('telegram_links').insert({ id: uuid(), org_id: integration.org_id, integration_id: integration.id, chat_id: chatId, tg_message_id: prompt.message_id, conversation_id: conv.id, ref, kind: 'note_prompt', created_at: now() });
       return;
     }
     case 'rs': await setStatus(conv, 'closed'); await db('telegram_assignments').where({ integration_id: integration.id, conversation_id: conv.id }).delete();
-      await answer(`Chat #${ref} resolved`); return redrawCard(integration, cfg, chatId, cardId);
+      await answer(`Chat #${ref} resolved`);
+      if (inPrivate) {
+        await tg(cfg.bot_token, 'editMessageReplyMarkup', { chat_id: chatId, message_id: cardId, reply_markup: { inline_keyboard: [] } }).catch(() => {});
+        await send({ text: `✅ Chat #${ref} (${who}) resolved.` });
+        return redrawGroupCard(integration, cfg, conv.id);
+      }
+      return redrawCard(integration, cfg, chatId, cardId);
     case 'ro': await setStatus(conv, 'open'); await answer(`Chat #${ref} reopened`); return redrawCard(integration, cfg, chatId, cardId);
     case 'p': await setStatus(conv, 'pending'); await answer(`Chat #${ref} marked pending`); return redrawCard(integration, cfg, chatId, cardId);
     case 'h': { // customer history
-      const msgs = await db('messages').where({ conversation_id: conv.id }).orderBy('created_at', 'desc').limit(15);
+      const msgs = await db('messages as m').leftJoin('users as u', 'u.id', 'm.sender_id').where({ 'm.conversation_id': conv.id }).orderBy('m.created_at', 'desc').limit(15).select('m.*', 'u.name as user_name');
       const prev = v ? Number((await db('conversations').where({ visitor_id: v.id }).whereNot('id', conv.id).count({ c: '*' }).first()).c) : 0;
       const label = { visitor: `👤 ${who}`, agent: '🧑‍💼 Agent', bot: '🤖 Assistant', system: 'ℹ️' };
-      const lines = msgs.reverse().map((m) => `${m.is_internal_note ? '📝 Note' : label[m.sender_type] || m.sender_type} <i>${h(String(m.created_at).slice(11, 16))}</i>\n${h(String(m.body).slice(0, 300))}`);
+      const lines = msgs.reverse().map((m) => `${m.is_internal_note ? '📝 Note' : m.sender_type === 'agent' ? `🧑‍💼 ${m.sender_name || m.user_name || 'Agent'}` : label[m.sender_type] || m.sender_type} <i>${h(String(m.created_at).slice(11, 16))}</i>\n${h(plainBody(m.body).slice(0, 300))}`);
       await answer('');
       return send({ parse_mode: 'HTML', reply_to_message_id: cardId, disable_web_page_preview: true,
         text: `🕘 <b>History of chat #${ref}</b> — ${h(who)}${v?.email ? ` (${h(v.email)})` : ''}\nVisits: ${v?.visits ?? 1} · Previous chats: ${prev}\n\n${lines.join('\n\n')}`.slice(0, 4000) });

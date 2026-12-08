@@ -12,6 +12,11 @@ process.env.PLATFORM_ADMIN_EMAIL = 'root@platform.test';
 process.env.PLATFORM_ADMIN_PASSWORD = 'Root-password-123';
 process.env.PLATFORM_ADMIN_NAME = 'Platform Root';
 process.env.RUN_JOBS_IN_WEB = 'false';
+process.env.PERSONAL_MODE ??= 'false'; // most suites test the full multi-tenant platform
+process.env.OWNER_EMAIL ??= '';
+process.env.OWNER_PASSWORD ??= '';
+process.env.WEB_PUSH_PUBLIC_KEY = '';
+process.env.WEB_PUSH_PRIVATE_KEY = '';
 
 let ctx = null;
 let seq = 0;
