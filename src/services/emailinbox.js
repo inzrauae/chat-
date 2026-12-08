@@ -55,7 +55,7 @@ async function websiteForDomain(orgId, domain) {
   return id;
 }
 
-async function imapClient(c) {
+async function imapClient(c, extra = {}) {
   const { ImapFlow } = await import('imapflow');
   const port = Number(c.imap_port);
   const { address } = await resolveHost(c.imap_host, port);
@@ -64,6 +64,7 @@ async function imapClient(c) {
     auth: { user: c.username, pass: decryptSecret(c.password_enc) || '' },
     tls: { servername: c.imap_host, rejectUnauthorized: !c.allow_invalid_cert },
     connectionTimeout: 20000, greetingTimeout: 15000, socketTimeout: 60000,
+    ...extra,
   });
 }
 async function smtpTransport(c) {
@@ -129,17 +130,20 @@ export async function saveMailbox(orgId, input, actor, id = null) {
   else { id = uuid(); await db('integrations').insert({ id, org_id: orgId, type: TYPE, ...row, created_at: now() }); }
   await audit({ orgId, actorId: actor.id, action: 'integration.email_inbox_saved', targetType: 'integration', targetId: id, meta: { email } });
   if (!config.isTest) pollMailbox(id).catch(() => {});
+  resync();
   return publicMailbox(await db('integrations').where({ id }).first());
 }
 export async function setMailboxActive(orgId, id, active) {
   await mailboxRow(orgId, id);
   await db('integrations').where({ id }).update({ is_active: !!active, updated_at: now() });
+  resync();
   return publicMailbox(await db('integrations').where({ id }).first());
 }
 export async function deleteMailbox(orgId, id, actor) {
   await mailboxRow(orgId, id);
   await db('integrations').where({ id }).delete();
   await db('conversations').where({ org_id: orgId, mailbox_id: id }).update({ mailbox_id: null });
+  resync();
   await audit({ orgId, actorId: actor.id, action: 'integration.email_inbox_removed', targetType: 'integration', targetId: id });
 }
 async function saveConfig(id, patch) {
@@ -233,8 +237,9 @@ export async function ingestEmail(mailbox, parsed) {
 
 const running = new Set();
 /** Fetch new mail for one mailbox. */
+const again = new Set(); // a new-mail signal arrived while a check was running → check once more
 export async function pollMailbox(id) {
-  if (running.has(id)) return 0;
+  if (running.has(id)) { again.add(id); return 0; }
   running.add(id);
   let client; let imported = 0;
   try {
@@ -265,9 +270,73 @@ export async function pollMailbox(id) {
   } finally {
     running.delete(id);
     if (client) await client.logout().catch(() => {});
+    if (again.delete(id)) setImmediate(() => pollMailbox(id).catch(() => {}));
   }
   return imported;
 }
+
+// ------------------------------------------------------------------ instant delivery (IMAP IDLE)
+// One open connection per mailbox; the mail server tells us the moment a new email arrives,
+// and we fetch it right away. The periodic check stays as a safety net.
+const watchers = new Map(); // integration id → { key, stopped, client, retry, fails }
+const watchKey = (c) => [c.email, c.username, c.imap_host, c.imap_port, c.password_enc, c.allow_invalid_cert].join('|');
+
+function stopWatcher(id) {
+  const w = watchers.get(id); if (!w) return;
+  w.stopped = true; clearTimeout(w.retry); clearTimeout(w.debounce);
+  if (w.client) w.client.logout().catch(() => {});
+  watchers.delete(id);
+}
+function startWatcher(id, c) {
+  const w = { key: watchKey(c), stopped: false, client: null, retry: null, debounce: null, fails: 0 };
+  watchers.set(id, w);
+  const retryLater = () => {
+    if (w.stopped) return;
+    clearTimeout(w.retry);
+    w.fails += 1;
+    w.retry = setTimeout(connect, Math.min(300000, 5000 * 2 ** Math.min(w.fails, 6))); // 10s … 5 min
+    w.retry.unref?.();
+  };
+  async function connect() {
+    if (w.stopped) return;
+    let client;
+    try {
+      client = await imapClient(c, { socketTimeout: 10 * 60000, maxIdleTime: 4 * 60000 }); // re-IDLE every 4 min keeps the line alive
+      w.client = client;
+      client.on('error', () => {});
+      client.on('exists', () => { clearTimeout(w.debounce); w.debounce = setTimeout(() => pollMailbox(id).catch(() => {}), 1000); });
+      client.on('close', () => { if (w.client === client) { w.client = null; retryLater(); } });
+      await client.connect();
+      await client.mailboxOpen('INBOX', { readOnly: true }); // imapflow then waits in IDLE by itself
+      w.fails = 0;
+      pollMailbox(id).catch(() => {}); // catch anything that arrived while we were disconnected
+    } catch (e) {
+      if (w.client === client) w.client = null;
+      try { client?.close(); } catch {}
+      const m = String(e?.responseText || e?.message || e);
+      // Wrong password: stop here (the periodic check reports it) instead of risking a brute-force block.
+      // Saving a new password changes the key, which starts a fresh watcher.
+      if (/auth|login|credentials/i.test(m)) { w.stopped = true; return; }
+      retryLater();
+    }
+  }
+  connect();
+}
+/** Start watchers for active mailboxes, stop them for removed/paused ones, restart them when settings change. */
+async function syncWatchers() {
+  if (process.env.MAIL_IDLE === 'false') return;
+  const rows = await db('integrations').where({ type: TYPE, is_active: true }).select('id', 'config');
+  const live = new Set();
+  for (const r of rows) {
+    const c = fromJson(r.config, {}); live.add(r.id);
+    const w = watchers.get(r.id);
+    if (w && w.key === watchKey(c)) continue;
+    if (w) stopWatcher(r.id);
+    startWatcher(r.id, c);
+  }
+  for (const id of [...watchers.keys()]) if (!live.has(id)) stopWatcher(id);
+}
+const resync = () => { if (timer) syncWatchers().catch((e) => console.error('[mail]', e.message)); };
 export async function checkMailboxNow(orgId, id) {
   await mailboxRow(orgId, id);
   const imported = await pollMailbox(id);
@@ -339,6 +408,7 @@ export function startEmailPolling() {
   if (config.isTest || process.env.MAIL_POLLING === 'false' || timer) return;
   const tick = async () => {
     try {
+      await syncWatchers(); // picks up mailboxes added from the dashboard or scripts/setup-mailboxes.js
       const rows = await db('integrations').where({ type: TYPE, is_active: true }).select('id');
       for (const r of rows) await pollMailbox(r.id); // one at a time: kind to shared mail servers
     } catch (e) { console.error('[mail]', e.message); }
@@ -346,5 +416,6 @@ export function startEmailPolling() {
   setTimeout(tick, 5000);
   timer = setInterval(tick, POLL_MS);
   timer.unref();
-  console.log(`[mail] checking connected mailboxes every ${POLL_MS / 1000}s`);
+  const idle = process.env.MAIL_IDLE !== 'false';
+  console.log(`[mail] ${idle ? 'new emails arrive instantly (IMAP IDLE); full check' : 'checking connected mailboxes'} every ${POLL_MS / 1000}s`);
 }
