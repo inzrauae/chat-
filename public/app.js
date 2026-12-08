@@ -106,12 +106,17 @@
   const NAV = [
     ['Conversations', [['overview', '🏠 Overview'], ['inbox', '💬 Inbox'], ['email', '📧 Email'], ['visitors', '👀 Visitors'], ['contacts', '👥 Contacts (CRM)'], ['analytics', '📈 Analytics']]],
     ['Engage', [['campaigns', '🎯 Campaigns'], ['automations', '⚙️ Automation'], ['canned', '⚡ Canned responses'], ['ai', '🤖 AI chatbot']]],
-    ['Workspace', [['websites', '🌐 Websites & widget'], ['businesses', '🏢 Businesses'], ['team', '🧑‍💼 Team & departments'], ['integrations', '🔌 Integrations'], ['developers', '🧩 API & webhooks'], ['branding', '🎨 Branding'], ['clients', '🏬 Agency clients']]],
     ['Account', [['billing', '💳 Billing & plan'], ['support', '🛟 Help & support'], ['affiliate', '🤝 Affiliate'], ['settings', '⚙️ Settings']]],
   ];
   // Personal mode hides everything about plans, payments, platform support and affiliates.
   const HIDDEN_PERSONAL = new Set(['billing', 'support', 'affiliate', 'clients']);
   const navVisible = (k) => (S.personal ? !HIDDEN_PERSONAL.has(k) : k !== 'clients' || S.org.is_agency);
+  // Workspace pages live under ⚙️ Settings as tabs (the sidebar stays short).
+  const SETTINGS_TABS = [['settings', '⚙️ General'], ['websites', '🌐 Websites & widget'], ['businesses', '🏢 Businesses'], ['team', '🧑‍💼 Team & departments'],
+    ['integrations', '🔌 Integrations'], ['developers', '🧩 API & webhooks'], ['branding', '🎨 Branding'], ['clients', '🏬 Agency clients']];
+  const inSettings = () => SETTINGS_TABS.some(([k]) => k === S.view);
+  const settingsTabs = () => (inSettings()
+    ? `<nav class="stabs">${SETTINGS_TABS.filter(([k]) => navVisible(k) && views[k]).map(([k, l]) => `<a href="#/${k}" class="${S.view === k ? 'on' : ''}">${l}</a>`).join('')}</nav>` : '');
   function shell(content, { flush = false } = {}) {
     const ob = S.org.onboarding || {};
     const sub = S.ent.subscription;
@@ -125,7 +130,7 @@
     if (S.usageWarn && !S.personal) banners.push(['warn', esc(S.usageWarn.body), '<a class="btn sm" href="#/billing">Upgrade</a>']);
     root.innerHTML = `<div class="shell"><aside class="side" id="side"><div class="brand"><i></i>${esc(S.org.branding?.dashboard_title || 'Applantics LiveChat')}</div>
 ${(ob.step || 0) < 10 && can('admin') ? '<a href="#/onboarding" class="' + (S.view === 'onboarding' ? 'on' : '') + '">🚀 Setup guide</a>' : ''}
-${NAV.map(([h, items]) => `<h6>${h}</h6>${items.filter(([k]) => navVisible(k)).map(([k, l]) => `<a href="#/${k}" class="${S.view === k ? 'on' : ''}">${l}<span class="cnt" id="cnt-${k}" style="display:none"></span></a>`).join('')}`).join('')}
+${NAV.map(([h, items]) => `<h6>${h}</h6>${items.filter(([k]) => navVisible(k)).map(([k, l]) => `<a href="#/${k}" class="${S.view === k || (k === 'settings' && inSettings()) ? 'on' : ''}">${l}<span class="cnt" id="cnt-${k}" style="display:none"></span></a>`).join('')}`).join('')}
 </aside><div class="main"><div class="top"><button class="btn ghost sm mobile-nav" id="menu">☰</button>
 <div class="dropdown"><button class="btn ghost" id="orgsw">🏢 ${esc(S.org.name)} ▾</button><div class="menu" id="orgmenu" style="display:none">${S.orgs.map((o) => `<a href="#" data-org="${o.id}">${o.id === S.org.id ? '✓ ' : ''}${esc(o.name)} <span class="muted small">${esc(o.role)}${o.via_agency ? ' · client' : ''}</span></a>`).join('')}${S.personal ? '' : '<a href="#" id="neworg">＋ New workspace</a>'}</div></div>
 ${S.personal ? '' : `<span class="tag info">${esc(S.ent.plan?.name || 'Free')}</span>`}<div class="sp"></div>
@@ -135,7 +140,7 @@ ${S.personal ? '' : `<span class="tag info">${esc(S.ent.plan?.name || 'Free')}</
 <div class="dropdown"><button class="btn ghost" id="bell">🔔<span id="bellc"></span></button><div class="menu" id="bellmenu" style="display:none"></div></div>
 <div class="dropdown"><button class="btn ghost" id="usr">${esc(S.me.name)} ▾</button><div class="menu" id="usrmenu" style="display:none"><a href="#/settings">Account settings</a>${S.me.platform_role && !S.personal ? '<a href="/admin">Platform admin</a>' : ''}<a href="#" id="logout">Log out</a></div></div></div>
 ${banners.map(([k, t, a]) => `<div class="banner ${k}"><span>${t}</span>${a}</div>`).join('')}
-<div class="content ${flush ? 'flush' : ''}" id="content">${content}</div></div></div>`;
+${settingsTabs()}<div class="content ${flush ? 'flush' : ''}" id="content">${content}</div></div></div>`;
     const dd = (btn, menu) => { document.getElementById(btn).onclick = (e) => { e.stopPropagation(); const m = document.getElementById(menu); m.style.display = m.style.display === 'none' ? 'block' : 'none'; }; };
     dd('orgsw', 'orgmenu'); dd('usr', 'usrmenu'); dd('bell', 'bellmenu');
     document.getElementById('theme').onclick = (e) => {

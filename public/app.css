@@ -135,3 +135,10 @@ details summary{cursor:pointer}
   .inbox{grid-template-columns:1fr}.inbox.has-conv>.clist-wrap{display:none}.inbox:not(.has-conv)>.chat{display:none}.g2,.g3,.g4{grid-template-columns:1fr}.content{padding:16px}.top{padding:0 12px}}
 @media(max-width:640px){.top>.tag,#usr{display:none}.top{gap:6px}.top select{padding:6px 6px;max-width:96px}#orgsw{max-width:108px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block}.top .btn{padding:6px 9px}.top .icon-btn{width:34px;height:34px}.hello .right{margin-left:0}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+/* Settings tabs (workspace pages under ⚙️ Settings) */
+.stabs{display:flex;gap:2px;overflow-x:auto;padding:8px 28px 0;border-bottom:1px solid var(--line);background:var(--surface);flex-shrink:0;scrollbar-width:none}
+.stabs::-webkit-scrollbar{display:none}
+.stabs a{padding:10px 12px 9px;font-size:13px;font-weight:600;color:var(--ink-2);border-bottom:2px solid transparent;white-space:nowrap;text-decoration:none;margin-bottom:-1px}
+.stabs a:hover{color:var(--ink)}
+.stabs a.on{color:var(--brand);border-bottom-color:var(--brand)}
+@media (max-width:900px){.stabs{padding:6px 12px 0}}
