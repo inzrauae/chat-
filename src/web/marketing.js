@@ -48,7 +48,8 @@ async function authLayout(title, page) {
   const name = await getSetting('platform_name');
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${e(title)} · ${e(name)}</title><meta name="robots" content="noindex"><meta name="theme-color" content="#635bff">
-<link rel="stylesheet" href="/auth.css"><link rel="icon" href="/favicon.svg"></head><body class="auth-body">
+<link rel="stylesheet" href="/auth.css"><link rel="icon" href="/favicon.svg">
+<link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Applantics Chat"></head><body class="auth-body">
 <div class="auth-shell">
 <aside class="auth-brand" aria-hidden="true">
   <a class="brand-logo" href="/login" tabindex="-1"><span class="mark">${LOGO_SVG}</span>${e(name)}</a>

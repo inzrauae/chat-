@@ -794,7 +794,10 @@ ${logs.length ? `<div class="card"><h3>Audit log</h3>${table([['When', (l) => dt
     const enablePush = document.getElementById('enablePush');
     if (enablePush) enablePush.onclick = async () => {
       try {
-        if (!('serviceWorker' in navigator) || !('PushManager' in window)) throw new Error('Browser push is not supported');
+        const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+        if (ios && !installed) throw new Error('On iPhone/iPad: tap Share → "Add to Home Screen", open Applantics Chat from the home screen, then press Enable notifications there.');
+        if (!('serviceWorker' in navigator) || !('PushManager' in window)) throw new Error('This browser does not support notifications. On Android use Chrome; on iPhone update to iOS 16.4 or newer.');
         if (location.protocol !== 'https:' && location.hostname !== 'localhost') throw new Error('HTTPS is required');
         const permission = await Notification.requestPermission();
         if (permission !== 'granted') throw new Error('Notification permission was not granted');
