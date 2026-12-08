@@ -477,17 +477,21 @@
   }
 
   function boot() {
+    // Settings and the visitor session are fetched at the same time (one round trip instead of two),
+    // so the chat button appears as soon as possible.
+    state.token = get(STORE);
+    var session = api('/session', 'POST', { token: state.token || undefined, url: location.href, title: document.title, referrer: document.referrer });
+    session.catch(function () {}); // handled below; avoids an "unhandled rejection" if the widget turns out to be disabled
     api('/config').then(function (cfg) {
       state.cfg = cfg;
       if (!cfg.enabled) return;
       if (!cfg.mobile_enabled && window.innerWidth < 600) return;
       state.agentsOnline = cfg.agents_online;
-      state.token = get(STORE);
       set(STORE + '_pv', String(Number(get(STORE + '_pv') || 0) + 1));
       var lastVisit = Number(get(STORE + '_last') || 0);
       if (Date.now() - lastVisit > 30 * 60000) set(STORE + '_visits', String(Number(get(STORE + '_visits') || 0) + 1));
       set(STORE + '_last', String(Date.now()));
-      return api('/session', 'POST', { token: state.token || undefined, url: location.href, title: document.title, referrer: document.referrer }).then(function (r) {
+      return session.then(function (r) {
         state.token = r.visitor_token; set(STORE, r.visitor_token);
         state.visitor = r.visitor || {};
         state.emailKnown = !!(r.visitor && (r.visitor.email || r.visitor.phone));
