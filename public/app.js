@@ -3,6 +3,7 @@
   const { esc, api, toast, fail, modal, formModal, table, money, num, date, dt, ago, tag, stat, meter, timeChart, hbars } = UI;
   const S = { me: null, orgs: [], org: null, ent: null, member: null, socket: null, view: null, convId: null, unreadConvs: new Set(), visitors: new Map(), typing: {} };
   const root = document.getElementById('root');
+  const inInbox = () => S.view === 'inbox' || S.view === 'email'; // 📧 Email is the inbox filtered to email
   // Light / dark mode: the user's choice, else the operating system setting.
   document.documentElement.dataset.theme = localStorage.getItem('al_theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
   // Avatar circle with initials, coloured consistently per name.
@@ -53,15 +54,15 @@
     S.socket = s;
     s.on('connect_error', (e) => { if (e.message === 'connection_quota_exceeded') toast('Too many dashboard connections for your plan. Close other tabs or upgrade.', true); });
     s.on('message', ({ conversation, message }) => {
-      if (S.view === 'inbox') inboxOnMessage(conversation, message);
+      if (inInbox()) inboxOnMessage(conversation, message);
       if (S.view === 'overview') { clearTimeout(S.ovT); S.ovT = setTimeout(() => views.overview().catch(() => {}), 800); }
-      if (message.sender_type === 'visitor' && (S.view !== 'inbox' || S.convId !== conversation.id)) {
+      if (message.sender_type === 'visitor' && (!inInbox() || S.convId !== conversation.id)) {
         S.unreadConvs.add(conversation.id); navCounts();
         notify(`New message${conversation.subject ? `: ${conversation.subject}` : ''}`, message.body);
       }
     });
-    s.on('conversation:new', (c) => { notify('New conversation', c.subject || 'A visitor started a chat'); if (S.view === 'inbox') refreshList(); });
-    s.on('conversation:updated', (c) => { if (S.view === 'inbox') { refreshList(); if (c.id === S.convId) openConversation(c.id, true); } });
+    s.on('conversation:new', (c) => { notify('New conversation', c.subject || 'A visitor started a chat'); if (inInbox()) refreshList(); });
+    s.on('conversation:updated', (c) => { if (inInbox()) { refreshList(); if (c.id === S.convId) openConversation(c.id, true); } });
     s.on('typing', (t) => { if (t.conversation_id === S.convId) { const el = document.getElementById('typing'); if (el) el.textContent = t.typing ? `Visitor is typing: ${t.preview || '…'}` : ''; } });
     s.on('visitor:online', (v) => { S.visitors.set(v.visitor_id, v); if (S.view === 'visitors') views.visitors(); navCounts(); });
     s.on('visitor:offline', (v) => { S.visitors.delete(v.visitor_id); if (S.view === 'visitors') views.visitors(); navCounts(); });
@@ -70,14 +71,14 @@
   }
 
   function notify(title, body) {
-    if (document.hasFocus() && S.view === 'inbox') return;
+    if (document.hasFocus() && inInbox()) return;
     if ('Notification' in window && Notification.permission === 'granted' && has('push_notifications')) new Notification(title, { body: String(body || '').slice(0, 120), icon: '/favicon.svg' });
     try { new Audio('data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=').play().catch(() => {}); } catch {}
   }
 
   // ------------------------------------------------------------------ shell
   const NAV = [
-    ['Conversations', [['overview', '🏠 Overview'], ['inbox', '💬 Inbox'], ['visitors', '👀 Visitors'], ['contacts', '👥 Contacts (CRM)'], ['analytics', '📈 Analytics']]],
+    ['Conversations', [['overview', '🏠 Overview'], ['inbox', '💬 Inbox'], ['email', '📧 Email'], ['visitors', '👀 Visitors'], ['contacts', '👥 Contacts (CRM)'], ['analytics', '📈 Analytics']]],
     ['Engage', [['campaigns', '🎯 Campaigns'], ['automations', '⚙️ Automation'], ['canned', '⚡ Canned responses'], ['ai', '🤖 AI chatbot']]],
     ['Workspace', [['websites', '🌐 Websites & widget'], ['businesses', '🏢 Businesses'], ['team', '🧑‍💼 Team & departments'], ['integrations', '🔌 Integrations'], ['developers', '🧩 API & webhooks'], ['branding', '🎨 Branding'], ['clients', '🏬 Agency clients']]],
     ['Account', [['billing', '💳 Billing & plan'], ['support', '🛟 Help & support'], ['affiliate', '🤝 Affiliate'], ['settings', '⚙️ Settings']]],
@@ -151,7 +152,7 @@ ${banners.map(([k, t, a]) => `<div class="banner ${k}"><span>${t}</span>${a}</di
   function route() {
     const [view = 'overview', param] = location.hash.replace(/^#\/?/, '').split('?')[0].split('/');
     S.view = views[view] && !(S.personal && HIDDEN_PERSONAL.has(view)) ? view : 'overview';
-    if (S.view !== 'inbox') S.convId = null;
+    if (!inInbox()) S.convId = null;
     Promise.resolve(views[S.view](param)).catch(fail);
   }
   const views = {};
@@ -249,9 +250,10 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
   };
 
   views.inbox = async (id) => {
+    if (S.view === 'inbox' && !id && listFilter === 'email') listFilter = 'open'; // sidebar Inbox after 📧 Email
     shell(`<div class="inbox ${id ? 'has-conv' : ''}" id="inbox"><div class="clist-wrap"><div class="clist-head">
 <input id="q" placeholder="🔍  Search name, email, WhatsApp…">
-<div class="chips" id="flt">${[['open', 'Open'], ['mine', 'Mine'], ['unassigned', 'Unassigned'], ['pending', 'Pending'], ['closed', 'Resolved'], ['', 'All']].map(([v, l]) => `<button type="button" data-v="${v}">${l}</button>`).join('')}</div></div>
+<div class="chips" id="flt">${[['open', 'Open'], ['mine', 'Mine'], ['unassigned', 'Unassigned'], ['pending', 'Pending'], ['closed', 'Resolved'], ['email', '📧 Email'], ['', 'All']].map(([v, l]) => `<button type="button" data-v="${v}">${l}</button>`).join('')}</div></div>
 <div class="clist" id="clist"></div></div>
 <div class="chat" id="chat"><div class="muted" style="margin:auto;padding:40px">Select a conversation</div></div><div class="panel-side" id="pside"></div></div>`, { flush: true });
     const chips = document.querySelectorAll('#flt button');
@@ -262,19 +264,24 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
     await refreshList();
     if (id) openConversation(id);
   };
+  // Sidebar "📧 Email": the inbox, filtered to email conversations.
+  views.email = (id) => { listFilter = 'email'; return views.inbox(id); };
   async function refreshList() {
     const el = document.getElementById('clist'); if (!el) return;
     const qs = new URLSearchParams();
     if (['open', 'pending', 'closed'].includes(listFilter)) qs.set('status', listFilter);
     if (listFilter === 'mine') { qs.set('assigned', 'me'); qs.set('status', 'open'); }
     if (listFilter === 'unassigned') { qs.set('assigned', 'unassigned'); qs.set('status', 'open'); }
-    const q = document.getElementById('q')?.value; if (q) qs.set('q', q);
+    if (listFilter === 'email') qs.set('channel', 'email');
+    const q =document.getElementById('q')?.value; if (q) qs.set('q', q);
     const { conversations } = await api(O(`/conversations?${qs}`));
     const statusTag = { open: ['info', 'Open'], pending: ['warn', 'Pending'], closed: ['ok', 'Resolved'] };
     el.innerHTML = conversations.map((c) => { const name = c.visitor_name || c.visitor_email || 'Visitor'; const [k, l] = statusTag[c.status] || ['', c.status];
-      return `<a href="#/inbox/${c.id}" class="${c.id === S.convId ? 'on' : ''}${S.unreadConvs.has(c.id) ? ' unread' : ''}">${avatar(name)}<div class="ct"><b><span>${esc(name)}</span><span class="muted small" style="font-weight:500">${ago(c.last_message_at)}</span></b>
+      return `<a href="#/${S.view === 'email' ? 'email' : 'inbox'}/${c.id}" class="${c.id === S.convId ? 'on' : ''}${S.unreadConvs.has(c.id) ? ' unread' : ''}">${avatar(name)}<div class="ct"><b><span>${esc(name)}</span><span class="muted small" style="font-weight:500">${ago(c.last_message_at)}</span></b>
 <div class="p">${esc(c.subject || 'New conversation')}</div><div class="meta"><span class="tag">🌐 ${esc(c.website_name || '')}</span>${c.status !== 'open' ? `<span class="tag ${k}">${l}</span>` : ''}<span class="tag ${c.assignee_name || c.tg_assignee ? '' : 'warn'}">${c.assignee_name ? `👤 ${esc(c.assignee_name)}` : c.tg_assignee ? `✈️ ${esc(c.tg_assignee)}` : 'Unassigned'}</span>${c.bot_active ? '<span class="tag">🤖 AI</span>' : ''}${c.channel === 'offline_form' ? '<span class="tag">✉️ Offline</span>' : ''}${c.channel === 'email' ? '<span class="tag info">📧 Email</span>' : ''}</div></div></a>`; }).join('')
-      || '<div class="empty"><b>📭</b>No conversations here. New chats from your websites appear instantly.</div>';
+      || (listFilter === 'email'
+        ? '<div class="empty"><b>📧</b>No emails yet. Customer emails to your connected mailboxes appear here within a minute.<br><a href="#/integrations">Manage mailboxes →</a></div>'
+        : '<div class="empty"><b>📭</b>No conversations here. New chats from your websites appear instantly.</div>');
   }
   async function openConversation(id, keepScroll) {
     S.convId = id; S.unreadConvs.delete(id); navCounts();

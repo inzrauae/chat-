@@ -306,6 +306,7 @@ r.get(`${base}/conversations`, async (req, res) => {
     .orderBy('c.last_message_at', 'desc').limit(Math.min(Number(req.query.limit) || 50, 200));
   if (req.query.status) q.where('c.status', req.query.status);
   if (req.query.website_id) q.where('c.website_id', req.query.website_id);
+  if (req.query.channel) q.where('c.channel', String(req.query.channel));
   if (req.query.assigned === 'me') q.where('c.assigned_user_id', req.user.id);
   if (req.query.assigned === 'unassigned') q.whereNull('c.assigned_user_id');
   if (req.query.q) q.where((x) => x.where('c.subject', 'like', `%${req.query.q}%`).orWhere('v.email', 'like', `%${req.query.q}%`).orWhere('v.name', 'like', `%${req.query.q}%`).orWhere('v.phone', 'like', `%${req.query.q}%`));
