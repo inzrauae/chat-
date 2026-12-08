@@ -133,6 +133,25 @@ export async function saveMailbox(orgId, input, actor, id = null) {
   resync();
   return publicMailbox(await db('integrations').where({ id }).first());
 }
+/**
+ * Re-read the last `days` of an already connected mailbox: moves its position back so the next check imports
+ * those emails. Already imported emails are skipped (matched by Message-ID). Returns how many emails are in range.
+ */
+export async function rewindMailbox(id, days) {
+  const row = await db('integrations').where({ id, type: TYPE }).first();
+  if (!row) throw badRequest('Mailbox not found');
+  const c = fromJson(row.config, {});
+  const client = await imapClient(c);
+  try {
+    await client.connect();
+    const box = await client.mailboxOpen('INBOX', { readOnly: true });
+    const uids = await client.search({ since: new Date(Date.now() - Number(days) * 86400000) }, { uid: true });
+    if (!uids?.length) return 0;
+    const start = Math.min(...uids) - 1;
+    await saveConfig(id, { uidvalidity: String(box.uidValidity), last_uid: Math.min(start, Number(c.last_uid ?? start)) });
+    return uids.length;
+  } finally { await client.logout().catch(() => {}); }
+}
 export async function setMailboxActive(orgId, id, active) {
   await mailboxRow(orgId, id);
   await db('integrations').where({ id }).update({ is_active: !!active, updated_at: now() });
@@ -172,8 +191,17 @@ export function newText(text) {
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+// Website contact forms (WordPress, Contact Form 7, custom PHP…) send "From: no-reply@site" with the customer in Reply-To.
+const FORM_SENDER = /^(no-?reply|do-?not-?reply|wordpress|wp|forms?|website|webmaster)@/i;
+/** The real person behind an email: the Reply-To customer for website form notifications, otherwise From. */
+function senderOf(p) {
+  const from = p.from?.value?.[0];
+  const reply = (p.replyTo?.value || []).find((x) => x?.address);
+  if (reply && FORM_SENDER.test(addr(from?.address)) && addr(reply.address) !== addr(from?.address)) return reply;
+  return from;
+}
 function isAutomated(p, mailboxEmail) {
-  const from = addr(p.from?.value?.[0]?.address);
+  const from = addr(senderOf(p)?.address);
   if (!from || from === mailboxEmail) return true;
   if (/^(mailer-daemon|postmaster|no-?reply|do-?not-?reply)@/i.test(from)) return true;
   const h = (k) => String(p.headers?.get?.(k) ?? '').toLowerCase();
@@ -187,7 +215,7 @@ function isAutomated(p, mailboxEmail) {
 export async function ingestEmail(mailbox, parsed) {
   const c = fromJson(mailbox.config, {});
   if (isAutomated(parsed, c.email)) return null;
-  const fromAddr = parsed.from.value[0];
+  const fromAddr = senderOf(parsed);
   const email = addr(fromAddr.address);
   const name = String(fromAddr.name || '').trim().slice(0, 200) || null;
   const messageId = String(parsed.messageId || `<${crypto.createHash('sha256').update(`${email}|${parsed.subject}|${parsed.date}`).digest('hex')}@generated>`).slice(0, 255);

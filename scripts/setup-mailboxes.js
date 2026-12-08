@@ -5,6 +5,8 @@
  * Usage (on the server, in the app folder):
  *   sudo -u chat node scripts/setup-mailboxes.js                      → the default company mailboxes
  *   sudo -u chat node scripts/setup-mailboxes.js admin@e-sms.lk ...   → only the addresses given
+ *   sudo -u chat node scripts/setup-mailboxes.js --import-days 3      → also bring in the last 3 days of emails
+ *                                                                      for mailboxes that are already connected
  *
  * Stops at the first failure so a wrong password can't trigger the mail server's brute-force block.
  */
@@ -29,11 +31,13 @@ function askHidden(question) {
   });
 }
 
+const di = process.argv.indexOf('--import-days');
+const importDays = di > 0 ? Math.max(0, Math.min(30, Number(process.argv[di + 1]) || 0)) : 0;
 const args = process.argv.slice(2).map((a) => a.trim().toLowerCase()).filter((a) => a.includes('@'));
 const list = args.length ? args.map((e) => [e, NAMES[e.split('@')[1]] || '']) : DEFAULTS;
 
 const db = initDb(); await migrate(db);
-const { saveMailbox } = await import('../src/services/emailinbox.js');
+const { saveMailbox, rewindMailbox } = await import('../src/services/emailinbox.js');
 
 const ownerEmail = String(config.owner.email || '').toLowerCase();
 const owner = ownerEmail && await db('users').where({ email: ownerEmail }).first();
@@ -41,11 +45,19 @@ if (!owner) { console.error(`Owner login ${ownerEmail || '(OWNER_EMAIL not set)'
 const org = await db('organizations').where({ owner_user_id: owner.id }).where((q) => q.whereNull('is_demo').orWhere('is_demo', false)).orderBy('created_at').first();
 if (!org) { console.error('No workspace found for the owner. Start the app once first.'); process.exit(1); }
 
-const existing = new Set((await db('integrations').where({ org_id: org.id, type: 'email_inbox' }).select('config'))
-  .map((r) => { try { return JSON.parse(r.config).email; } catch { return null; } }));
+const connected = (await db('integrations').where({ org_id: org.id, type: 'email_inbox' }).select('id', 'config'))
+  .map((r) => { try { return { id: r.id, email: JSON.parse(r.config).email }; } catch { return { id: r.id, email: null }; } });
+const existing = new Set(connected.map((m) => m.email));
 const todo = list.filter(([e]) => !existing.has(e));
-for (const [e] of list) if (existing.has(e)) console.log(`•  ${e} is already connected, skipped`);
-if (!todo.length) { console.log('Nothing to do.'); process.exit(0); }
+for (const [e] of list) {
+  if (!existing.has(e)) continue;
+  if (!importDays) { console.log(`•  ${e} is already connected, skipped`); continue; }
+  try {
+    const n = await rewindMailbox(connected.find((m) => m.email === e).id, importDays);
+    console.log(`📥 ${e}: ${n} email(s) from the last ${importDays} day(s) will be imported within a minute`);
+  } catch (err) { console.log(`❌ ${e}: ${err.message}`); }
+}
+if (!todo.length) { console.log(importDays ? '\nThe running app imports them on its next check (within 60s). Newsletters and automatic mail are skipped.' : 'Nothing to do.'); process.exit(0); }
 
 console.log(`Workspace: ${org.name}\nMailboxes to connect:\n${todo.map(([e]) => `   ${e}`).join('\n')}\n`);
 const same = (await askHidden('Password (the same for all of them; leave empty to be asked for each): ')).trim();
@@ -56,7 +68,7 @@ for (const [email, display_name] of todo) {
   if (!password) { console.log(`•  ${email}: no password, skipped`); continue; }
   process.stdout.write(`…  ${email}: checking SMTP + IMAP … `);
   try {
-    await saveMailbox(org.id, { email, password, display_name, import_days: 0 }, owner);
+    await saveMailbox(org.id, { email, password, display_name, import_days: importDays }, owner);
     console.log('✅ connected');
     ok += 1;
   } catch (e) {

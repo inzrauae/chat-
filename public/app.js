@@ -68,7 +68,15 @@
     s.on('visitor:online', (v) => { S.visitors.set(v.visitor_id, v); if (S.view === 'visitors') views.visitors(); navCounts(); });
     s.on('visitor:offline', (v) => { S.visitors.delete(v.visitor_id); if (S.view === 'visitors') views.visitors(); navCounts(); });
     s.on('visitor:page', (v) => { const x = S.visitors.get(v.visitor_id); if (x) Object.assign(x, v); if (S.view === 'visitors') views.visitors(); });
-    s.on('website:installed', () => { toast('🎉 Your chat widget is installed and connected!'); if (S.view === 'onboarding' || S.view === 'websites') route(); });
+    // 🔔 notifications (chat assigned to you, offline messages, account alerts…) arrive live with a sound.
+    s.on('notification', (n) => {
+      if (n.org_id && n.org_id !== S.org.id) return;
+      chime('alert');
+      toast(`🔔 ${n.title}`);
+      notify(n.title, n.body);
+      loadBell();
+    });
+    s.on('website:installed', () => { chime('alert'); toast('🎉 Your chat widget is installed and connected!'); if (S.view === 'onboarding' || S.view === 'websites') route(); });
   }
 
   function notify(title, body) {
@@ -89,7 +97,9 @@
     if (kind === 'in') lastChime = t0;
     try {
       const t = audioCtx.currentTime;
-      const notes = kind === 'out' ? [[660, 0, 0.08, 0.06]] : [[880, 0, 0.14, 0.12], [1320, 0.1, 0.22, 0.12]];
+      const notes = kind === 'out' ? [[660, 0, 0.08, 0.06]]
+        : kind === 'alert' ? [[784, 0, 0.12, 0.11], [988, 0.11, 0.12, 0.11], [1319, 0.22, 0.26, 0.11]] // 🔔 notification: three rising notes
+          : [[880, 0, 0.14, 0.12], [1320, 0.1, 0.22, 0.12]];
       for (const [freq, at, len, vol] of notes) {
         const o = audioCtx.createOscillator(); const g = audioCtx.createGain();
         o.type = 'sine'; o.frequency.value = freq;

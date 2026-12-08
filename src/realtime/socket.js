@@ -146,6 +146,7 @@ export async function attachRealtime(httpServer) {
     void orgId;
   });
   bus.on('website.installed', ({ orgId, websiteId }) => agent.to(`org:${orgId}`).emit('website:installed', { website_id: websiteId }));
+  bus.on('notification.created', ({ userId, orgId, notification }) => agent.to(`user:${userId}`).emit('notification', { ...notification, org_id: orgId || null }));
 
   return io;
 }

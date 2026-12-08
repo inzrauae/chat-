@@ -76,3 +76,25 @@ test('email inbox: other workspaces cannot see or manage a mailbox', async () =>
   assert.equal((await other.api('delete', `/mailboxes/${inbox.id}`)).status, 404);
   assert.equal((await other.api('get', '/mailboxes')).body.items.length, 0);
 });
+
+test('email inbox: website contact-form emails (from no-reply, customer in Reply-To) become a chat with the customer', async () => {
+  const t = await newTenant('Form');
+  await subscribe(t, 'business');
+  const add = await t.api('post', '/mailboxes').send({ email: 'contact@pos.example', password: 'secret-pass' });
+  assert.equal(add.status, 201, JSON.stringify(add.body));
+  const box = await c.db('integrations').where({ id: add.body.id }).first();
+  const form = (o) => ({ ...email(o), replyTo: o.replyTo ? { value: [o.replyTo] } : undefined });
+
+  const m = await mb.ingestEmail(box, form({ from: 'no-reply@pos.example', subject: 'New Website Inquiry - Sandaruwan', text: 'Name: Sandaruwan\nI need a POS for my shop',
+    messageId: '<f1@pos.example>', replyTo: { address: 'Sandaruwan@Gmail.example', name: 'Sandaruwan Basnayaka' } }));
+  assert.ok(m, 'the inquiry is imported');
+  const conv = await c.db('conversations').where({ id: m.conversation_id }).first();
+  const visitor = await c.db('visitors').where({ id: conv.visitor_id }).first();
+  assert.equal(visitor.email, 'sandaruwan@gmail.example', 'replies go to the customer, not to no-reply');
+  assert.equal(visitor.name, 'Sandaruwan Basnayaka');
+
+  assert.equal(await mb.ingestEmail(box, form({ from: 'no-reply@pos.example', subject: 'Password reset', text: 'x', messageId: '<f2@pos.example>' })), null,
+    'no-reply mail without a Reply-To is still skipped');
+  assert.equal(await mb.ingestEmail(box, form({ from: 'wordpress@pos.example', subject: 'Form', text: 'x', messageId: '<f3@pos.example>', replyTo: { address: 'bot@x.example' },
+    headers: { 'auto-submitted': 'auto-generated' } })), null, 'auto-generated mail is still skipped');
+});

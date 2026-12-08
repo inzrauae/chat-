@@ -3,6 +3,7 @@ import { uuid } from '../lib/crypto.js';
 import { sendMail } from '../lib/mailer.js';
 import { config } from '../config.js';
 import { orgMailEnabled, sendOrgMail } from './email.js';
+import { bus } from '../lib/bus.js';
 
 const ORG_MAIL_TYPES = new Set(['offline_message']);
 
@@ -23,6 +24,8 @@ export async function notifyUser(userId, orgId, type, payload, dedupeKey, { emai
       payload: toJson(payload), created_at: now(), sent_at: now(),
     });
   } catch { return false; } // dedupe race
+  // Live to the user's open dashboards: the 🔔 updates and a sound plays.
+  bus.emit('notification.created', { userId, orgId, notification: { type, title: payload.title, body: payload.body || '', action_url: payload.action_url || null } });
   if (email) {
     const link = payload.action_url ? `\n\n${payload.action_label || 'Open'}: ${config.appUrl}${payload.action_url}` : '';
     const text = `Hi ${user.name},\n\n${payload.body}${link}\n\n— ${await platformName()}`;
