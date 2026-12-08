@@ -25,7 +25,7 @@ export async function notifyUser(userId, orgId, type, payload, dedupeKey, { emai
     });
   } catch { return false; } // dedupe race
   // Live to the user's open dashboards: the 🔔 updates and a sound plays.
-  bus.emit('notification.created', { userId, orgId, notification: { type, title: payload.title, body: payload.body || '', action_url: payload.action_url || null } });
+  bus.emit('notification.created', { userId, orgId, notification: { type, title: payload.title, body: payload.body || '', action_url: payload.action_url || null, quiet: Boolean(payload.quiet) } });
   if (email) {
     const link = payload.action_url ? `\n\n${payload.action_label || 'Open'}: ${config.appUrl}${payload.action_url}` : '';
     const text = `Hi ${user.name},\n\n${payload.body}${link}\n\n— ${await platformName()}`;

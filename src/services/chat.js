@@ -285,7 +285,7 @@ export async function updateConversation(orgId, member, user, conversationId, pa
   if (upd.assigned_user_id && upd.assigned_user_id !== user.id && upd.assigned_user_id !== conv.assigned_user_id) {
     const v = conv.visitor_id ? await db('visitors').where({ id: conv.visitor_id }).select('name', 'email').first() : null;
     notifyUser(upd.assigned_user_id, orgId, 'chat_assigned', { title: `${user.name} assigned a chat to you`,
-      body: `${v?.name || v?.email || 'A visitor'}${conv.subject ? `: ${conv.subject}` : ''}`.slice(0, 200), action_url: `/app#/inbox/${conv.id}` }, null, { email: false })
+      body: `${v?.name || v?.email || 'A visitor'}${conv.subject ? `: ${conv.subject}` : ''}`.slice(0, 200), action_url: `/app#/${conv.channel === 'email' ? 'email' : 'inbox'}/${conv.id}`, quiet: conv.channel === 'email' }, null, { email: false })
       .catch((e) => console.error('[notify]', e.message));
   }
   return updated;

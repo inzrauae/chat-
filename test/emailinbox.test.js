@@ -98,3 +98,20 @@ test('email inbox: website contact-form emails (from no-reply, customer in Reply
   assert.equal(await mb.ingestEmail(box, form({ from: 'wordpress@pos.example', subject: 'Form', text: 'x', messageId: '<f3@pos.example>', replyTo: { address: 'bot@x.example' },
     headers: { 'auto-submitted': 'auto-generated' } })), null, 'auto-generated mail is still skipped');
 });
+
+test('email inbox: emails have their own list and never appear in the website-chat Inbox', async () => {
+  const t = await newTenant('Split');
+  await subscribe(t, 'business');
+  const add = await t.api('post', '/mailboxes').send({ email: 'hello@split.example', password: 'secret-pass' });
+  const box = await c.db('integrations').where({ id: add.body.id }).first();
+  const m = await mb.ingestEmail(box, email({ from: 'amal@customer.example', subject: 'Quote', text: 'Price?', messageId: '<s1@customer.example>' }));
+  const chat = await import('../src/services/chat.js');
+  const website = await c.db('websites').where({ id: box.website_id }).first();
+  const { visitor } = await chat.identifyVisitor(website, { name: 'Web Visitor' });
+  const { conversation: web } = await chat.visitorMessage(website, visitor, { body: 'Hi from the website' });
+
+  const inbox = (await t.api('get', '/conversations?exclude_channel=email')).body.conversations.map((x) => x.id);
+  const emails = (await t.api('get', '/conversations?channel=email')).body.conversations.map((x) => x.id);
+  assert.ok(inbox.includes(web.id) && !inbox.includes(m.conversation_id), 'Inbox: website chats only');
+  assert.deepEqual(emails, [m.conversation_id], 'Email tab: emails only');
+});

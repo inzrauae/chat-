@@ -7,7 +7,6 @@ import { audit } from '../lib/audit.js';
 import { bus } from '../lib/bus.js';
 import { encryptSecret, decryptSecret, resolveHost, friendly } from './email.js';
 import { publicMessage, postMessage, updateVisitorIdentity } from './chat.js';
-import { sendVisitorPush } from './webpush.js';
 import { assertCanAdd } from './entitlements.js';
 import { newWidgetKey } from './orgs.js';
 
@@ -259,7 +258,7 @@ export async function ingestEmail(mailbox, parsed) {
   const fresh = await db('conversations').where({ id: conv.id }).first();
   if (created) bus.emit('conversation.created', { orgId: mailbox.org_id, conversation: fresh });
   bus.emit('message.created', { orgId: mailbox.org_id, conversation: fresh, message: publicMessage(msg) });
-  sendVisitorPush({ conversation: fresh, message: msg, visitor, website: { ...website, name: c.email } }).catch((e) => console.error('[webpush]', e.message));
+  // No phone/browser push for emails: only website chats make a sound. Emails wait quietly in the 📧 Email tab.
   return msg;
 }
 
