@@ -322,10 +322,37 @@
     els.launch.classList.toggle('ping', !!state.unread && !state.open);
   }
 
-  function addMessage(m) {
+  // ------------------------------------------------------------------ message sounds
+  // Generated with Web Audio (no files): 'in' = chime when the team answers, 'out' = soft pop when the visitor sends.
+  // Browsers allow sound only after the visitor clicks or types on the page; that always happens before they chat.
+  var audioCtx = null;
+  function unlockAudio() {
+    try { var AC = window.AudioContext || window.webkitAudioContext; if (!AC) return; audioCtx = audioCtx || new AC(); if (audioCtx.state === 'suspended') audioCtx.resume(); } catch (e) {}
+  }
+  ['pointerdown', 'keydown', 'touchstart'].forEach(function (ev) { document.addEventListener(ev, unlockAudio, { capture: true, passive: true }); });
+  function chime(kind) {
+    if (!audioCtx || (state.cfg && state.cfg.sound === false)) return;
+    try {
+      var t = audioCtx.currentTime;
+      var notes = kind === 'out' ? [[660, 0, 0.08, 0.06]] : [[880, 0, 0.14, 0.12], [1320, 0.1, 0.22, 0.12]];
+      notes.forEach(function (n) {
+        var o = audioCtx.createOscillator(); var g = audioCtx.createGain();
+        o.type = 'sine'; o.frequency.value = n[0];
+        g.gain.setValueAtTime(0.0001, t + n[1]);
+        g.gain.exponentialRampToValueAtTime(n[3], t + n[1] + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + n[1] + n[2]);
+        o.connect(g); g.connect(audioCtx.destination);
+        o.start(t + n[1]); o.stop(t + n[1] + n[2] + 0.03);
+      });
+    } catch (e) {}
+  }
+
+  /** sound: true for messages arriving live (not history), so each new message plays one sound. */
+  function addMessage(m, sound) {
     if (state.messages.some(function (x) { return x.id === m.id; })) return;
     if (!m.created_at) m.created_at = new Date().toISOString();
     state.messages.push(m);
+    if (sound === true && m.sender_type !== 'system') chime(m.sender_type === 'visitor' ? 'out' : 'in');
     if (!state.open && m.sender_type !== 'visitor') state.unread++;
     if (m.sender_type !== 'visitor') showTyping(null);
     render(); status(); emit('message', m);
@@ -346,7 +373,7 @@
       if (!res || !res.ok && res.error) { addMessage({ id: 'err' + Date.now(), sender_type: 'system', body: res && res.error || 'Message could not be sent.' }); return; }
       if (email) { state.emailKnown = true; status(); }
       state.conv = { id: res.conversation_id || (res.conversation && res.conversation.id), status: 'open' };
-      addMessage(res.message);
+      addMessage(res.message, true);
     };
     if (state.socket && state.socket.connected) state.socket.emit('message', payload, done);
     else api('/messages', 'POST', payload).then(function (r) { done({ ok: true, message: r.message, conversation_id: r.conversation_id }); }, function (e) { done({ ok: false, error: e.message }); });
@@ -386,7 +413,7 @@
       state.socket = sock;
       sock.on('ready', function (d) { state.agentsOnline = d.agents_online; status(); });
       sock.on('agents', function (d) { state.agentsOnline = d.online; status(); });
-      sock.on('message', function (m) { addMessage(m); });
+      sock.on('message', function (m) { addMessage(m, true); });
       sock.on('typing', function (d) { showTyping(d.typing ? (d.name || state.cfg.agent_name || 'Agent') : null); });
       sock.on('conversation', function (c) { state.conv = c; render(); });
       sock.on('invite', function (d) { if (!state.open) { els.bubble.textContent = d.message; els.bubble.classList.add('on'); teaser(); } });
@@ -399,7 +426,7 @@
     document.head.appendChild(s);
   }
   function poll() { // fallback for networks that block WebSockets
-    setInterval(function () { api('/messages').then(function (r) { (r.messages || []).forEach(addMessage); if (r.conversation) state.conv = r.conversation; }, function () {}); }, 5000);
+    setInterval(function () { api('/messages').then(function (r) { (r.messages || []).forEach(function (m) { addMessage(m, true); }); if (r.conversation) state.conv = r.conversation; }, function () {}); }, 5000);
   }
 
   // ------------------------------------------------------------------ boot

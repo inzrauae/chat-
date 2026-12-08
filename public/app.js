@@ -54,6 +54,7 @@
     S.socket = s;
     s.on('connect_error', (e) => { if (e.message === 'connection_quota_exceeded') toast('Too many dashboard connections for your plan. Close other tabs or upgrade.', true); });
     s.on('message', ({ conversation, message }) => {
+      if (message.sender_type === 'visitor') chime('in');
       if (inInbox()) inboxOnMessage(conversation, message);
       if (S.view === 'overview') { clearTimeout(S.ovT); S.ovT = setTimeout(() => views.overview().catch(() => {}), 800); }
       if (message.sender_type === 'visitor' && (!inInbox() || S.convId !== conversation.id)) {
@@ -61,7 +62,7 @@
         notify(`New message${conversation.subject ? `: ${conversation.subject}` : ''}`, message.body);
       }
     });
-    s.on('conversation:new', (c) => { notify('New conversation', c.subject || 'A visitor started a chat'); if (inInbox()) refreshList(); });
+    s.on('conversation:new', (c) => { chime('in'); notify('New conversation', c.subject || 'A visitor started a chat'); if (inInbox()) refreshList(); });
     s.on('conversation:updated', (c) => { if (inInbox()) { refreshList(); if (c.id === S.convId) openConversation(c.id, true); } });
     s.on('typing', (t) => { if (t.conversation_id === S.convId) { const el = document.getElementById('typing'); if (el) el.textContent = t.typing ? `Visitor is typing: ${t.preview || '…'}` : ''; } });
     s.on('visitor:online', (v) => { S.visitors.set(v.visitor_id, v); if (S.view === 'visitors') views.visitors(); navCounts(); });
@@ -73,7 +74,32 @@
   function notify(title, body) {
     if (document.hasFocus() && inInbox()) return;
     if ('Notification' in window && Notification.permission === 'granted' && has('push_notifications')) new Notification(title, { body: String(body || '').slice(0, 120), icon: '/favicon.svg' });
-    try { new Audio('data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=').play().catch(() => {}); } catch {}
+  }
+
+  // ------------------------------------------------------------------ message sounds
+  // Generated with Web Audio (no sound files). 'in' = two-note chime for a customer message, 'out' = soft pop when you send.
+  // Browsers only allow sound after the first click/key press on the page, so the audio is unlocked then.
+  let audioCtx = null; let lastChime = 0;
+  const soundOn = () => localStorage.getItem('al_sound') !== 'off';
+  const unlockAudio = () => { try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state === 'suspended') audioCtx.resume(); } catch {} };
+  ['pointerdown', 'keydown'].forEach((ev) => document.addEventListener(ev, unlockAudio, { capture: true, passive: true }));
+  function chime(kind) {
+    if (!soundOn() || !audioCtx) return;
+    const t0 = Date.now(); if (kind === 'in' && t0 - lastChime < 400) return; // new chat + its first message → one chime
+    if (kind === 'in') lastChime = t0;
+    try {
+      const t = audioCtx.currentTime;
+      const notes = kind === 'out' ? [[660, 0, 0.08, 0.06]] : [[880, 0, 0.14, 0.12], [1320, 0.1, 0.22, 0.12]];
+      for (const [freq, at, len, vol] of notes) {
+        const o = audioCtx.createOscillator(); const g = audioCtx.createGain();
+        o.type = 'sine'; o.frequency.value = freq;
+        g.gain.setValueAtTime(0.0001, t + at);
+        g.gain.exponentialRampToValueAtTime(vol, t + at + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + at + len);
+        o.connect(g); g.connect(audioCtx.destination);
+        o.start(t + at); o.stop(t + at + len + 0.03);
+      }
+    } catch {}
   }
 
   // ------------------------------------------------------------------ shell
@@ -104,6 +130,7 @@ ${NAV.map(([h, items]) => `<h6>${h}</h6>${items.filter(([k]) => navVisible(k)).m
 <div class="dropdown"><button class="btn ghost" id="orgsw">🏢 ${esc(S.org.name)} ▾</button><div class="menu" id="orgmenu" style="display:none">${S.orgs.map((o) => `<a href="#" data-org="${o.id}">${o.id === S.org.id ? '✓ ' : ''}${esc(o.name)} <span class="muted small">${esc(o.role)}${o.via_agency ? ' · client' : ''}</span></a>`).join('')}${S.personal ? '' : '<a href="#" id="neworg">＋ New workspace</a>'}</div></div>
 ${S.personal ? '' : `<span class="tag info">${esc(S.ent.plan?.name || 'Free')}</span>`}<div class="sp"></div>
 <button class="btn ghost icon-btn" id="theme" title="Switch light / dark mode" aria-label="Switch light or dark mode">${document.documentElement.dataset.theme === 'dark' ? '☀️' : '🌙'}</button>
+<button class="btn ghost icon-btn" id="snd" title="Message sounds on / off" aria-label="Message sounds on or off">${soundOn() ? '🔊' : '🔇'}</button>
 <select id="avail" style="width:auto" title="Your availability"><option value="online">🟢 Online</option><option value="away">🟡 Away</option><option value="offline">⚫ Offline</option></select>
 <div class="dropdown"><button class="btn ghost" id="bell">🔔<span id="bellc"></span></button><div class="menu" id="bellmenu" style="display:none"></div></div>
 <div class="dropdown"><button class="btn ghost" id="usr">${esc(S.me.name)} ▾</button><div class="menu" id="usrmenu" style="display:none"><a href="#/settings">Account settings</a>${S.me.platform_role && !S.personal ? '<a href="/admin">Platform admin</a>' : ''}<a href="#" id="logout">Log out</a></div></div></div>
@@ -115,6 +142,11 @@ ${banners.map(([k, t, a]) => `<div class="banner ${k}"><span>${t}</span>${a}</di
       const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
       document.documentElement.dataset.theme = t; localStorage.setItem('al_theme', t);
       e.currentTarget.textContent = t === 'dark' ? '☀️' : '🌙';
+    };
+    document.getElementById('snd').onclick = (e) => {
+      const on = !soundOn(); localStorage.setItem('al_sound', on ? 'on' : 'off');
+      e.currentTarget.textContent = on ? '🔊' : '🔇';
+      if (on) chime('in');
     };
     document.addEventListener('click', () => ['orgmenu', 'usrmenu', 'bellmenu'].forEach((m) => { const el = document.getElementById(m); if (el) el.style.display = 'none'; }), { once: true });
     document.querySelectorAll('[data-org]').forEach((a) => a.onclick = async (e) => { e.preventDefault(); await loadOrg(a.dataset.org); location.hash = '#/inbox'; route(); });
@@ -306,7 +338,7 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
     const send = async () => {
       const body = reply.value.trim(); if (!body) return;
       reply.value = '';
-      try { await api(O(`/conversations/${id}/messages`), { method: 'POST', body: { body, is_internal_note: document.getElementById('note').checked } }); } catch (x) { reply.value = body; fail(x); }
+      try { await api(O(`/conversations/${id}/messages`), { method: 'POST', body: { body, is_internal_note: document.getElementById('note').checked } }); chime('out'); } catch (x) { reply.value = body; fail(x); }
     };
     document.getElementById('send').onclick = send;
     let tt;
