@@ -1,0 +1,52 @@
+# Local production-like stack: app (web + realtime), background worker, PostgreSQL, Redis.
+# Development does not need this — `npm run dev` uses SQLite with no external services.
+#   docker compose up --build
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: applantics
+      POSTGRES_USER: applantics
+      POSTGRES_PASSWORD: applantics
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U applantics"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+
+  web:
+    build: .
+    command: sh -c "node scripts/migrate.js && node scripts/seed.js && node src/server.js"
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      DB_CLIENT: pg
+      DATABASE_URL: postgres://applantics:applantics@postgres:5432/applantics
+      REDIS_URL: redis://redis:6379
+      RUN_JOBS_IN_WEB: "false"
+    ports: ["3000:3000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  worker:
+    build: .
+    command: node src/worker.js
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      DB_CLIENT: pg
+      DATABASE_URL: postgres://applantics:applantics@postgres:5432/applantics
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      web: { condition: service_started }
+
+volumes:
+  pgdata:

@@ -1,0 +1,60 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import knexFactory from 'knex';
+import { config } from '../config.js';
+import * as m001 from './migrations/001_core.js';
+import * as m002 from './migrations/002_telegram.js';
+import * as m003 from './migrations/003_telegram_assign.js';
+import * as m004 from './migrations/004_telegram_cards.js';
+import * as m005 from './migrations/005_telegram_focus.js';
+import * as m006 from './migrations/006_visitor_phone.js';
+import * as m007 from './migrations/007_message_sender_name.js';
+import * as m008 from './migrations/008_email_tracking.js';
+
+/** Live binding: every module imports `db` and sees the active connection. */
+export let db = null;
+
+export function createKnex(opts = {}) {
+  const client = opts.client || config.db.client;
+  if (client === 'pg') {
+    return knexFactory({ client: 'pg', connection: opts.url || config.db.url, pool: { min: 2, max: 20 } });
+  }
+  const filename = opts.filename || config.db.sqliteFile;
+  if (filename !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(filename)), { recursive: true });
+  return knexFactory({
+    client: 'better-sqlite3',
+    connection: { filename },
+    useNullAsDefault: true,
+    pool: {
+      min: 1, max: 1,
+      afterCreate: (conn, done) => { conn.pragma('foreign_keys = ON'); conn.pragma('journal_mode = WAL'); done(); },
+    },
+  });
+}
+
+export function initDb(opts) {
+  db = createKnex(opts);
+  return db;
+}
+
+const migrations = { '001_core': m001, '002_telegram': m002, '003_telegram_assign': m003, '004_telegram_cards': m004, '005_telegram_focus': m005, '006_visitor_phone': m006, '007_message_sender_name': m007, '008_email_tracking': m008 };
+const migrationSource = {
+  getMigrations: async () => Object.keys(migrations),
+  getMigrationName: (n) => n,
+  getMigration: async (n) => migrations[n],
+};
+
+export async function migrate(k = db) {
+  await k.migrate.latest({ migrationSource });
+}
+
+/** JSON helpers: JSON is stored as TEXT so the same schema runs on SQLite and PostgreSQL. */
+export const toJson = (v) => (v === undefined ? undefined : JSON.stringify(v ?? null));
+export const fromJson = (v, d = null) => {
+  if (v === null || v === undefined || v === '') return d;
+  if (typeof v !== 'string') return v;
+  try { return JSON.parse(v); } catch { return d; }
+};
+export { clock } from "../lib/clock.js";
+import { clock as _c } from "../lib/clock.js";
+export const now = () => _c.iso();

@@ -1,0 +1,29 @@
+import http from 'node:http';
+import { config } from './config.js';
+import { initDb, migrate } from './db/index.js';
+import { createApp } from './http/app.js';
+import { attachRealtime } from './realtime/socket.js';
+import { startWebhookDispatcher } from './services/webhooks.js';
+import { seedDefaults } from './db/seed.js';
+import { runLifecycleJobs } from './services/lifecycle.js';
+import { startTelegramPolling } from './services/telegram.js';
+
+const db = initDb();
+await migrate(db);
+await seedDefaults();
+const app = createApp();
+const server = http.createServer(app);
+await attachRealtime(server);
+startWebhookDispatcher();
+startTelegramPolling(); // only active in local development (no https APP_URL)
+
+// In a single-node setup the web process also runs lifecycle jobs. In production run
+// `npm run worker` separately and set RUN_JOBS_IN_WEB=false.
+if (process.env.RUN_JOBS_IN_WEB !== 'false') {
+  const tick = () => runLifecycleJobs().catch((e) => console.error('[jobs]', e));
+  setTimeout(tick, 10000); setInterval(tick, 15 * 60000).unref();
+}
+
+server.listen(config.port, () => console.log(`Applantics LiveChat listening on ${config.appUrl} (port ${config.port}, db=${config.db.client})`));
+const shutdown = () => { server.close(() => db.destroy().then(() => process.exit(0))); setTimeout(() => process.exit(1), 10000).unref(); };
+process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);

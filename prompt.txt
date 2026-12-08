@@ -1,1137 +1,361 @@
-You are a senior full-stack software engineer, SaaS architect,
-real-time communication specialist and professional UI/UX designer.
-
-Build a complete, working, production-oriented multi-business
-real-time live chat SaaS application called "Applantics LiveChat".
-
-I want you to BUILD the application directly inside the current
-project directory. Create all required source code, database
-migrations, interfaces, APIs, WebSocket services, installation
-scripts and deployment configurations.
-
-Do not simply explain how to develop it.
-Do not generate only a UI prototype.
-Start implementing the actual application.
+PROJECT NAME: APPLANTICS LIVECHAT
+PRODUCT TYPE: COMMERCIAL MULTI-TENANT SAAS PLATFORM
+BUSINESS MODEL: RECURRING SUBSCRIPTION SOFTWARE
+TARGET MARKET: GLOBAL B2B AND B2C BUSINESSES
 
 ============================================================
-1. PROJECT OBJECTIVE
+01. PRIMARY BUSINESS OBJECTIVE
 ============================================================
 
-We own five different businesses with five different websites,
-but all businesses are managed by the same customer support
-and sales team.
+Develop Applantics LiveChat as a fully commercial, scalable,
+multi-tenant SaaS product designed for selling subscriptions
+to independent businesses worldwide.
 
-We need one centralised live chat application where our team
-can log in once and receive real-time customer messages from
-all five websites simultaneously.
+This application is intended to compete commercially with
+products such as LiveChat, Tawk.to, Crisp and Intercom.
 
-Whenever a customer sends a message, the agent must immediately
-identify which website and business the customer came from.
+The application must support self-service registration,
+subscription purchasing, automatic workspace creation,
+website integration, team management and recurring billing.
 
-Each business has independent branding, customers, website
-settings, welcome messages and business information.
+Any customer must be able to visit our marketing website,
+register an account, create their organisation, select a
+subscription, integrate their website and start receiving
+customer conversations without manual developer assistance.
 
-Our support agents must be able to manage all businesses
-without switching accounts.
+Our own five businesses are only one internal organisation
+using the platform.
 
-Additionally, we want to sell this application as a commercial
-SaaS product to other businesses through monthly subscriptions.
+Do not hardcode our businesses, domains, company names,
+subscription limits or team members into the application.
 
-Build the architecture to support both requirements from the
-beginning.
+All customers, businesses and websites must be dynamically
+created and managed through the application.
 
-============================================================
-2. REQUIRED TECHNOLOGY STACK
-============================================================
-
-Backend:
-- Laravel using a compatible stable release
-- PHP 8.3 or higher
-- MySQL 8
-- Redis
-- Laravel Reverb
-- Laravel Echo
-- Laravel Sanctum
-- Laravel Horizon
-- Laravel Queues
-- Laravel Scheduler
-- REST API
-
-Frontend:
-- React
-- TypeScript
-- Inertia.js
-- Tailwind CSS
-- Shadcn UI
-- Lucide React Icons
-- Framer Motion
-- Recharts
-- TanStack Table
-
-Chat Widget:
-- Lightweight Vanilla JavaScript loader
-- Isolated iframe
-- WebSocket communication
-- Asynchronous loading
-- Responsive mobile interface
-
-Infrastructure:
-- Ubuntu VPS
-- Nginx
-- Supervisor
-- PHP-FPM
-- Docker Compose
-- SSL
-- Redis
-- S3-compatible storage
-
-Notifications:
-- Firebase Cloud Messaging
-- Web Push
-- Service Workers
-- Email
-- WhatsApp Cloud API
-
-Use self-hosted infrastructure for core messaging to minimise
-monthly operating costs.
+Design the entire system as a commercial SaaS platform
+from the beginning.
 
 ============================================================
-3. MULTI-TENANT ARCHITECTURE
+02. FOUR SEPARATE APPLICATION AREAS
 ============================================================
 
-Create the following hierarchy.
+Build four separate but connected application areas.
 
-Platform Super Admin
-    Organisation
-        Multiple Businesses
-            Multiple Websites
-                Visitors
-                Customers
-                Conversations
-                Messages
-                Campaigns
+APPLICATION 1 — PUBLIC MARKETING WEBSITE
 
-        Shared Team Members
-            Administrators
-            Managers
-            Supervisors
-            Sales Agents
-            Support Agents
+Purpose:
+Acquire new paying customers.
 
-Each organisation can have multiple businesses.
-
-Each business can have multiple websites.
-
-One agent can be assigned to multiple businesses.
-
-Every website must have a unique public widget identifier.
-
-Every conversation must be associated with its originating
-organisation, business, website and visitor.
-
-Implement strict server-side data isolation between
-organisations.
-
-Implement business-specific permissions within organisations.
-
-Our internal organisation must have a private subscription
-plan with all core features enabled and no subscription
-payment requirement.
-
-============================================================
-4. UI/UX DESIGN
-============================================================
-
-Create a premium modern SaaS dashboard inspired by the
-functionality of professional platforms such as LiveChat,
-Intercom, Crisp and Tawk.to.
-
-Use the attached screenshot as a reference for the real-time
-visitor monitoring interface.
-
-Create an original visual design.
-
-Design requirements:
-
-- Modern enterprise SaaS interface
-- Professional white and light grey backgrounds
-- Dark navy navigation
-- Electric blue primary buttons
-- Purple accent colours
-- Green online indicators
-- Orange waiting indicators
-- Red urgent notifications
-- Modern rounded cards
-- Subtle shadows
-- Smooth animations
-- Professional data tables
-- Interactive charts
-- Clean typography
-- Responsive layout
-- Dark and light modes
-- Collapsible navigation
-- Sliding information panels
-- Loading skeletons
-- Toast notifications
-- Empty states
-- Keyboard shortcuts
-
-Colour palette:
-
-Primary: #2563EB
-Secondary: #7C3AED
-Background: #F7F8FA
-Surface: #FFFFFF
-Sidebar: #101828
-Text: #101828
-Muted: #667085
-Border: #E4E7EC
-Success: #16A34A
-Warning: #F59E0B
-Danger: #EF4444
-
-Use Inter or Plus Jakarta Sans typography.
-
-The dashboard must look like a professionally designed
-commercial software product.
-
-============================================================
-5. APPLICATION NAVIGATION
-============================================================
-
-Create the following main navigation.
-
-DASHBOARD
-- Overview
-- Business overview
-- Live activity
-
-INBOX
-- All conversations
-- My conversations
-- Unassigned
-- Waiting for reply
-- Active chats
-- Missed chats
-- Resolved
-- Archived
-- Spam
-
-CUSTOMERS
-- Real-time visitors
-- Contacts
-- Leads
-- Customers
-- Segments
-- Blocked visitors
-
-CAMPAIGNS
-- All campaigns
-- Ongoing
-- Scheduled
-- Inactive
-- Completed
-
-AUTOMATION
-- Automation builder
-- Triggers
-- Automatic replies
-- AI chatbot
+Features:
+- Homepage
+- Product features
+- Interactive live demo
+- Pricing calculator
+- Subscription comparison
+- Industry solutions
+- Integration pages
+- Blog
 - Knowledge base
-
-BUSINESSES
-- All businesses
-- Business settings
-- Websites
-- Widget customisation
-- Installation code
-
-TEAM
-- Team members
-- Departments
-- Permissions
-- Availability
-- Working hours
-- Canned responses
-
-REPORTS
-- Overview
-- Visitor analytics
-- Chat analytics
-- Team performance
-- Chat topics
-- Sales reports
-- Campaign performance
-- Customer satisfaction
-
-INTEGRATIONS
-- WordPress
-- WooCommerce
-- Shopify
-- WhatsApp
-- Email
-- AI
-- Webhooks
-
-DEVELOPERS
-- API keys
-- API usage
 - Documentation
+- Contact sales
+- Free trial registration
+- Login
+- Partner programme
+- Affiliate programme
+- Privacy policy
+- Terms and conditions
 
-BILLING
-- Subscription
-- Packages
-- Invoices
-- Payments
-- Usage
+APPLICATION 2 — CUSTOMER SAAS DASHBOARD
 
-SETTINGS
-- Organisation
-- Profile
-- Notifications
-- Security
-- Privacy
+Purpose:
+Allow paying customers to manage their own organisations.
+
+Features:
+- Organisation management
+- Multiple businesses
+- Multiple websites
+- Shared team inbox
+- Real-time visitor monitoring
+- Live chat
+- Agent management
+- Campaigns
+- Automation
+- CRM
+- AI chatbot
+- Analytics
+- Integrations
+- Subscription management
+- Billing
+
+APPLICATION 3 — PLATFORM SUPER ADMIN
+
+Purpose:
+Allow Applantics to operate and manage the entire SaaS
+business.
+
+Features:
+- Customer organisation management
+- Subscription management
+- Revenue analytics
+- Package creation
+- Feature management
+- Payment management
+- Resource management
+- Server monitoring
+- Customer support
+- System configuration
+- Platform security
 - Audit logs
 
+APPLICATION 4 — EMBEDDABLE CUSTOMER CHAT WIDGET
+
+Purpose:
+Allow subscribers to install live chat on their websites.
+
+Features:
+- Unique website installation code
+- Independent business branding
+- Real-time communication
+- Visitor tracking
+- Customer identification
+- Custom widget design
+- Offline messages
+- Campaigns
+- AI chatbot
+- Mobile support
+
 ============================================================
-6. UNIFIED MULTI-BUSINESS INBOX
+03. TRUE MULTI-TENANT SAAS ARCHITECTURE
 ============================================================
 
-This is the most important feature.
+Implement the following hierarchy.
 
-Develop a shared inbox where conversations from all five
-businesses appear simultaneously in real time.
+PLATFORM
+    CUSTOMER ORGANISATION
+        SUBSCRIPTION
+        BUSINESS
+            WEBSITE
+                VISITORS
+                CONTACTS
+                CONVERSATIONS
+                MESSAGES
+                CAMPAIGNS
+                AUTOMATIONS
+                INTEGRATIONS
 
-Use a three-column chat interface.
+        TEAM MEMBERS
+        DEPARTMENTS
+        ROLES
+        BILLING
+        API KEYS
+        ANALYTICS
 
-LEFT COLUMN — CONVERSATIONS
+Every newly registered customer must receive an independent
+organisation workspace.
 
-Include:
+Each organisation must have:
 
-- All businesses filter
-- Individual business filters
-- Business logos
-- Business names
-- Website domains
-- Unique business colour badges
-- Customer avatars
-- Customer names
-- Latest messages
-- Message timestamps
-- Unread counters
-- Online indicators
-- Assigned agents
-- Search
-- Advanced filters
+- Unique organisation ID
+- Unique workspace slug
+- Organisation owner
+- Independent subscription
+- Independent settings
+- Independent businesses
+- Independent websites
+- Independent team members
+- Independent customer database
+- Independent chat history
+- Independent campaigns
+- Independent AI knowledge bases
+- Independent billing information
+- Independent API keys
 
-Example:
+Implement organisation-level data isolation throughout
+the entire system.
 
-All Businesses       28
-Applantics             8
-INZRA                  5
-Gaura Construction     7
-POS System             3
-Bluraye                5
+A user can belong to multiple organisations through
+authorised invitations.
 
-CENTRE COLUMN — ACTIVE CHAT
+Support organisation switching without requiring multiple
+login accounts.
 
-Display:
+Never allow information from one subscriber to become
+accessible to another subscriber.
+
+============================================================
+04. AUTOMATED CUSTOMER ONBOARDING
+============================================================
+
+Create a frictionless self-service onboarding experience.
+
+STEP 1 — Registration
+
+- Full name
+- Business email
+- Password
+- Google registration
+- Email verification
+
+STEP 2 — Organisation Details
+
+- Company name
+- Country
+- Industry
+- Company size
+- Time zone
+- Preferred language
+
+STEP 3 — Website Registration
+
+- Website name
+- Website URL
+- Website platform
+- Business category
+
+STEP 4 — Widget Customisation
 
 - Business logo
-- Business name
-- Website domain
-- Customer name
-- Online status
-- Current visitor page
-- Assigned agent
-- Complete conversation history
-- Typing indicators
-- Read receipts
-- Attachments
-- Internal notes
-- Message composer
-- Quick replies
-- Transfer button
-- Resolve button
+- Brand colour
+- Welcome message
+- Widget position
+- Agent profile
 
-Always display a prominent identification bar immediately
-above the message composer.
+STEP 5 — Installation
 
-Example:
+Provide installation options:
 
-Replying as: Gaura Construction
-Website: gauraconstruction.lk
+- JavaScript snippet
+- WordPress plugin
+- WooCommerce plugin
+- Shopify integration
+- Google Tag Manager instructions
+- Send installation instructions to developer
 
-Use the relevant business colour and logo.
+STEP 6 — Installation Verification
 
-Prevent agents from accidentally replying through another
-business identity.
+Automatically verify whether the widget is installed
+and communicating successfully.
 
-RIGHT COLUMN — CUSTOMER DETAILS
+STEP 7 — Team Invitations
 
-Display:
+Allow customers to invite support agents and managers.
 
-- Customer profile
-- Business name
-- Website domain
-- Email
-- Phone
-- Country
-- City
-- Local time
-- Device
-- Browser
-- Current page
-- Browsing history
-- Traffic source
-- Previous chats
-- Internal notes
-- Customer tags
-- Shopping cart
-- Recent orders
-- Customer lifetime value
+STEP 8 — Subscription
 
-Agents must be able to handle multiple simultaneous chats
-from different businesses without changing accounts.
+Allow customers to start a free trial or purchase a plan.
 
-Save unsent message drafts independently for each conversation.
+STEP 9 — First Conversation
+
+Provide an interactive test conversation to demonstrate
+the platform.
 
 ============================================================
-7. REAL-TIME VISITOR MONITORING
+05. COMMERCIAL SUBSCRIPTION ENGINE
 ============================================================
 
-Create a professional visitor monitoring dashboard similar
-in functionality to the attached reference image.
+Build a dynamic subscription and feature entitlement engine.
 
-Display website visitors in real time before they initiate
-a conversation where tracking is permitted.
+The Platform Super Admin must be able to create, edit,
+duplicate, activate and deactivate subscription plans.
 
-LEFT FILTER PANEL
+Never hardcode plan permissions inside controllers.
 
-Real-time:
+Create configurable limits for:
 
-- All visitors
-- Chatting
-- Supervised
-- Queued
-- Waiting for reply
-- Invited
-- Browsing
-- Returning visitors
-- High-intent visitors
+- Number of organisations
+- Number of businesses
+- Number of websites
+- Number of team members
+- Concurrent tracked visitors
+- Monthly conversations
+- Chat history retention
+- Proactive campaigns
+- Monthly API calls
+- AI conversations
+- AI token allowance
+- File storage
+- Automation executions
+- Monthly notifications
+- Department count
+- Webhook count
+- Custom branding
+- White-label access
+- WhatsApp integration
+- E-commerce integration
 
-Display live visitor counters beside each category.
-
-MAIN VISITOR TABLE
-
-Include columns:
-
-- Visitor name
-- Business logo
-- Business name
-- Website domain
-- Email
-- Activity
-- Current website page
-- Actions
-- Orders
-- Country flag
-- Country
-- Device
-- Traffic source
-- Time on current page
-- Total time on website
-- Number of pages visited
-- Assigned agent
-
-Available actions:
-
-- Start chat
-- View chat
-- Supervise chat
-- Take over chat
-- Pick from queue
-- Send invitation
-- Assign agent
-- Add note
-- Create lead
-- Block visitor
-
-When clicking a visitor, open a detailed sliding panel
-on the right side.
-
-Include advanced visitor filters, search, sorting, saved
-filters and real-time updates without page refresh.
-
-Allow agents to initiate a conversation with any authorised
-active visitor.
-
-============================================================
-8. VISITOR TRACKING ENGINE
-============================================================
-
-Track permitted website activity.
-
-- Website entry
-- Website exit detection through presence expiry
-- Current URL
-- Landing page
-- Previous pages
-- Time spent on each page
-- Total session duration
-- Visitor active status
-- Idle status
-- Returning visitor
-- Country
-- Approximate city
-- Device
-- Browser
-- Operating system
-- Referrer
-- Google organic traffic
-- Google Ads traffic
-- Social media traffic
-- UTM parameters
-- Product views
-- Shopping cart events
-- Checkout events
-- Purchase events
-
-Use anonymous visitor identifiers until customers provide
-their identity.
-
-Implement Redis-based live visitor tracking.
-
-Include:
-
-- Heartbeat intervals
-- Connection expiry
-- Automatic reconnection
-- Multiple browser tab handling
-- Duplicate prevention
-- Visitor session recovery
-- Single-page application navigation support
-- Batched database updates
-
-Avoid storing every heartbeat in MySQL.
-
-Never record passwords, card details, sensitive keystrokes
-or private form contents.
-
-Support configurable tracking consent and retention controls.
-
-============================================================
-9. REAL-TIME CHAT FEATURES
-============================================================
+Support feature-based restrictions and numerical usage quotas.
 
 Implement:
 
-- Instant two-way messages
-- Typing indicators
-- Sent status
-- Delivered status
-- Read receipts
-- Online and offline status
-- Message timestamps
-- Emoji support
-- Image sharing
-- Document sharing
-- Audio message attachments
-- File preview
-- Message replies
-- Message editing
-- Message deletion with audit controls
-- Conversation search
-- Chat history
-- Internal notes
-- Agent mentions
-- Chat tags
-- Priority levels
-- Chat transfer
-- Chat supervision
-- Chat takeover
-- Agent assignment
-- Customer ratings
-- Conversation transcripts
-- Offline messages
-- Automatic reconnection
+- Free plan
+- Free trial
+- Monthly subscriptions
+- Annual subscriptions
+- Recurring payments
+- Per-agent pricing options
+- Organisation-based pricing
+- Usage-based add-ons
+- Additional agent purchases
+- Additional website purchases
+- AI credit purchases
+- Subscription upgrades
+- Subscription downgrades
+- Prorated billing where supported
+- Subscription cancellation
+- Grace periods
+- Failed payment recovery
+- Payment reminders
+- Coupon codes
+- Promotional discounts
+- Lifetime plans where configured
+- Enterprise negotiated contracts
 
-Persist messages before delivery confirmation.
+Support multiple currencies.
 
-Prevent duplicate messages using unique message IDs.
+Include USD and LKR initially.
 
-Recover missed messages after internet reconnection.
+Integrate payment providers through independent adapters.
 
-Ensure private team notes are never delivered to customers.
+Support PayHere for Sri Lanka and international payment
+providers where merchant eligibility permits.
 
 ============================================================
-10. WEBSITE CHAT WIDGET
+06. DEFAULT COMMERCIAL PACKAGES
 ============================================================
 
-Create a universal embeddable chat widget compatible with
-websites that support custom JavaScript.
+Create the following editable demonstration subscription
+packages.
 
-Support:
-
-- WordPress
-- WooCommerce
-- Shopify storefronts
-- Laravel
-- PHP
-- HTML
-- React
-- Next.js
-- Vue.js
-- Angular
-- Custom websites
-
-Each website must receive a unique installation snippet.
-
-Example:
-
-<script
-  src="https://chat.applantics.com/widget.js"
-  data-website-id="UNIQUE_PUBLIC_WEBSITE_ID"
-  async>
-</script>
-
-Automatically identify the correct business and website
-using the registered widget configuration.
-
-Widget features:
-
-- Floating chat button
-- Custom launcher icon
-- Unread message badge
-- Welcome popup
-- Business logo
-- Business name
-- Agent profile pictures
-- Online status
-- Waiting time
-- Pre-chat form
-- Department selection
-- Chat messages
-- File uploads
-- Emoji picker
-- Offline contact form
-- Previous conversations
-- Customer feedback
-- Minimise and maximise
-- Mobile full-screen mode
-- Dark and light mode
-- Custom colours
-- Left or right positioning
-- Multilingual support
-- Optional branding removal
-
-Create a live visual widget customisation editor.
-
-Allow administrators to preview desktop and mobile widgets
-before publishing changes.
-
-Create a JavaScript SDK supporting:
-
-ApplanticsChat.open()
-ApplanticsChat.close()
-ApplanticsChat.toggle()
-ApplanticsChat.identify()
-ApplanticsChat.logout()
-ApplanticsChat.track()
-ApplanticsChat.setLanguage()
-ApplanticsChat.setConsent()
-
-Use iframe isolation to prevent website styling conflicts.
-
-Validate allowed website origins and signed customer
-identification.
-
-============================================================
-11. TEAM MANAGEMENT
-============================================================
-
-Create the following roles:
-
-- Platform Super Admin
-- Organisation Owner
-- Administrator
-- Business Manager
-- Supervisor
-- Support Agent
-- Sales Agent
-- Marketing Manager
-- Analyst
-- Viewer
-
-Allow custom roles and granular permissions.
-
-Support:
-
-- Multiple administrators
-- Shared agents across businesses
-- Business-specific permissions
-- Departments
-- Agent invitations
-- Agent availability
-- Agent workload
-- Working hours
-- Break schedules
-- Maximum concurrent conversations
-- Round-robin distribution
-- Least-busy agent routing
-- Manual assignment
-- Automatic reassignment
-- Waiting queues
-- Escalation rules
-
-Agent capacity must be calculated across all businesses.
-
-Allow agents to select:
-
-- Available for all businesses
-- Available for selected businesses
-- Busy
-- Away
-- Offline
-
-Prevent multiple agents from simultaneously claiming the
-same conversation.
-
-============================================================
-12. MOBILE PUSH NOTIFICATIONS
-============================================================
-
-Develop a mobile-friendly Progressive Web Application.
-
-Allow agents to install the application on supported
-mobile devices.
-
-Implement real push notifications using Firebase Cloud
-Messaging and Web Push.
-
-Agents should receive notifications when the dashboard is
-closed where supported and permission has been granted.
-
-Every notification must include:
-
-- Business name
-- Website domain
-- Customer name
-- Message preview
-- Conversation reference
-
-Example:
-
-Gaura Construction — New Message
-Kasun: I need a quotation for a house.
-gauraconstruction.lk
-
-Clicking the notification should open the exact conversation.
-
-Include notification preferences, quiet hours, business
-filters and active device management.
-
-============================================================
-13. WHATSAPP INTEGRATION
-============================================================
-
-Use the official Meta WhatsApp Cloud API.
-
-The customer must remain on the website chat widget.
-
-The business owner or agent should receive website customer
-messages through WhatsApp where configured.
-
-Implement the following workflow.
-
-1. Customer sends website message.
-2. Backend stores the message.
-3. Backend identifies the originating business.
-4. Assigned agent receives a WhatsApp notification.
-5. Agent responds using an authorised reply workflow.
-6. Webhook receives and verifies the response.
-7. Backend identifies the correct conversation.
-8. Website customer receives the reply in real time.
-
-Include:
-
-- Business name in notifications
-- Website domain
-- Conversation reference
-- Agent phone verification
-- Reply context mapping
-- Multiple simultaneous conversations
-- Webhook verification
-- Duplicate prevention
-- Approved templates where required
-- Delivery tracking
-- Failed message handling
-- Usage reporting
-
-Never route ambiguous WhatsApp replies to customers.
-
-Provide a mobile dashboard link as a fallback.
-
-Follow current Meta API requirements and messaging policies.
-
-============================================================
-14. CANNED RESPONSES
-============================================================
-
-Create reusable message templates.
-
-Support:
-
-- Organisation-wide responses
-- Business-specific responses
-- Personal responses
-- Categories
-- Keyboard shortcuts
-- Search
-- Dynamic variables
-- Usage statistics
-
-Example shortcuts:
-
-/welcome
-/pricing
-/contact
-/quotation
-/thankyou
-/shipping
-
-Dynamic variables:
-
-{{customer_name}}
-{{agent_name}}
-{{business_name}}
-{{website_domain}}
-{{business_phone}}
-{{business_email}}
-
-Automatically load the correct business-specific responses
-when an agent opens a conversation.
-
-============================================================
-15. CONVERSION RADAR
-============================================================
-
-Create a conversion radar section above the live visitor
-monitoring table.
-
-Automatically identify behavioural signals such as:
-
-- Comparing products
-- High purchase intent
-- Seeking assistance
-- Stuck before purchasing
-- Returning customer
-- Pricing page visitor
-- High-value shopping cart
-- Checkout inactivity
-- Potential cart abandonment
-- Google Ads visitor
-
-Implement a configurable scoring system from 0 to 100.
-
-Allow administrators to configure scoring rules, thresholds,
-automatic invitations and agent notifications.
-
-Display why each visitor received their score.
-
-============================================================
-16. PROACTIVE CAMPAIGN BUILDER
-============================================================
-
-Create a visual campaign builder.
-
-Campaign types:
-
-- Welcome message
-- Promotional message
-- Discount offer
-- Lead generation
-- Product recommendation
-- Checkout assistance
-- Returning visitor greeting
-- Appointment invitation
-- Exit-intent message
-- Feedback request
-
-Trigger conditions:
-
-- Business
-- Website
-- Current URL
-- Time on page
-- Total time on website
-- Country
-- Device
-- Traffic source
-- UTM campaign
-- Number of visits
-- New visitor
-- Returning visitor
-- Cart value
-- Product category
-- Business hours
-- Agent availability
-- Conversion score
-
-Actions:
-
-- Send message
-- Open chat widget
-- Display lead form
-- Assign agent
-- Create lead
-- Add tag
-- Notify sales team
-- Trigger webhook
-
-Include scheduling, frequency limits, campaign duplication,
-A/B testing and performance reports.
-
-============================================================
-17. AUTOMATION WORKFLOW BUILDER
-============================================================
-
-Build a visual drag-and-drop automation builder.
-
-Support:
-
-- Triggers
-- Conditions
-- Branches
-- Delays
-- Automatic messages
-- Agent assignment
-- Email notifications
-- Tag management
-- Lead creation
-- Webhooks
-- AI response
-- Human handover
-
-Example:
-
-Customer visits pricing page.
-Wait 30 seconds.
-Check agent availability.
-Display personalised greeting.
-Collect customer details.
-Create CRM lead.
-Assign sales agent.
-
-Include workflow execution history, retry handling and
-protection against infinite loops.
-
-============================================================
-18. CRM AND CUSTOMER MANAGEMENT
-============================================================
-
-Create a built-in CRM.
-
-Features:
-
-- Customer database
-- Contact profiles
-- Lead management
-- Customer tags
-- Custom fields
-- Internal notes
-- Conversation history
-- Order history
-- Customer segmentation
-- Lead source
-- Lead status
-- Assigned salesperson
-- Follow-up reminders
-- Activity timeline
-- CSV import
-- CSV export
-
-Create table and Kanban pipeline views.
-
-Lead stages:
-
-- New
-- Contacted
-- Qualified
-- Appointment scheduled
-- Proposal sent
-- Negotiation
-- Won
-- Lost
-
-Keep customer records separate for each business by default.
-
-============================================================
-19. E-COMMERCE INTEGRATION
-============================================================
-
-Develop WooCommerce and Shopify integrations.
-
-Display authorised customer information including:
-
-- Current shopping cart
-- Product thumbnails
-- Product names
-- Quantities
-- Cart total
-- Previous orders
-- Recent orders
-- Order status
-- Total amount spent
-- Customer lifetime value
-
-Allow agents to send product cards, product links and
-authorised discount codes.
-
-Create a separate installable WordPress plugin.
-
-Plugin features:
-
-- Connect website
-- Enter website identifier
-- Automatically install widget
-- Identify logged-in customers securely
-- WooCommerce integration
-- Shopping cart tracking
-- Order integration
-- Connection testing
-- Enable and disable widget
-
-Generate an installable WordPress plugin ZIP.
-
-============================================================
-20. AI CHATBOT
-============================================================
-
-Develop an optional AI chatbot using a configurable AI
-provider adapter.
-
-Features:
-
-- Business-specific knowledge base
-- FAQ management
-- PDF document upload
-- Authorised website content import
-- Product information
-- Service information
-- AI-generated response suggestions
-- Conversation summaries
-- Chat topic classification
-- Multilingual assistance
-- Human agent handover
-- AI usage limits
-- Cost tracking
-
-Each business must have an independent knowledge base.
-
-Never mix information between businesses.
-
-Implement retrieval-augmented generation.
-
-Allow configuration of:
-
-- Agent assistance only
-- After-hours AI
-- Automatic first response
-- Automated customer support
-- Human-only support
-
-The AI must escalate uncertain questions instead of
-inventing business information.
-
-============================================================
-21. REPORTS AND ANALYTICS
-============================================================
-
-Create real-time and historical reports.
-
-Dashboard metrics:
-
-- Total online visitors
-- Active conversations
-- Waiting customers
-- Unread messages
-- Online agents
-- New leads
-- Missed chats
-- Average response time
-- Resolution time
-- Customer satisfaction
-- Conversion rate
-
-Team performance:
-
-- Conversations per agent
-- Agent online time
-- Response time
-- Resolved chats
-- Missed chats
-- Customer ratings
-- Leads generated
-- Attributed revenue
-
-Visitor reports:
-
-- Unique visitors
-- Returning visitors
-- Countries
-- Devices
-- Landing pages
-- Traffic sources
-- Popular pages
-
-Chat topic insights:
-
-- Pricing enquiries
-- Product enquiries
-- Support requests
-- Complaints
-- Common questions
-- Topic trends
-
-Business comparison reports:
-
-- Visitors per business
-- Chats per business
-- Leads per business
-- Revenue per business
-- Conversion rates
-- Response times
-- Customer satisfaction
-
-Include date filters, business filters, website filters,
-agent filters, comparison charts, PDF, Excel and CSV exports.
-
-============================================================
-22. SUBSCRIPTION MANAGEMENT
-============================================================
-
-Create editable commercial subscription packages.
-
-ESSENTIAL — LKR 1,990/month
+FREE
 
 - 1 website
-- 3 team members
+- 1 agent
+- 20 concurrent tracked visitors
+- 100 conversations per month
+- 14 days chat history
+- Basic widget
+- Applantics branding
+
+ESSENTIAL
+
+- 1 website
+- 3 agents
 - 100 concurrent tracked visitors
-- Unlimited chats
+- Unlimited conversations
 - 90 days chat history
 - 5 proactive campaigns
 - 5,000 monthly API calls
 - Basic reports
 - Push notifications
 
-PROFESSIONAL — LKR 4,990/month
+PROFESSIONAL
 
 Everything in Essential, plus:
 
 - 3 websites
-- 10 team members
-- Chat supervision and takeover
+- 10 agents
+- Chat supervision
+- Chat takeover
 - Shared canned responses
 - Unlimited chat history
 - 400 concurrent tracked visitors
@@ -1140,466 +364,316 @@ Everything in Essential, plus:
 - Chat topic insights
 - 20,000 monthly API calls
 - Conversion radar
-- E-commerce integrations
-- Branding removal
+- E-commerce integration
+- Remove platform branding
 
-BUSINESS — LKR 9,990/month
+BUSINESS
 
 Everything in Professional, plus:
 
 - 5 businesses
 - 10 websites
-- 25 team members
+- 25 agents
 - 1,000 concurrent tracked visitors
 - 100 proactive campaigns
 - 100,000 monthly API calls
-- Advanced analytics
-- WhatsApp integration
 - Advanced automation
+- WhatsApp integration
+- Advanced reporting
 - Custom branding
 
-ENTERPRISE — LKR 24,990/month
+ENTERPRISE
 
 Everything in Business, plus:
 
-- 15 businesses
-- 30 websites
-- Unlimited registered team members
-- 5,000 concurrent tracked visitors
-- Unlimited proactive campaigns
-- 500,000 monthly API calls
+- Custom business limits
+- Custom website limits
+- Custom agent limits
+- Custom visitor capacity
+- Custom API limits
+- Dedicated infrastructure options
 - White-label options
-- Custom domain
-- Advanced APIs
+- Custom domains
+- Advanced integrations
 - Configurable AI allowance
+- Priority support
 
-INTERNAL COMPANY PLAN
+INTERNAL
 
-- Free private internal subscription
-- Five businesses initially
-- Multiple websites
-- Unlimited registered team members
-- All core features
+Private subscription for Applantics-owned businesses.
+
+- No subscription payments
+- All core features enabled
+- Multiple businesses
 - Shared support team
-- Unified inbox
 - Configurable resource limits
+
+Only authorised Platform Super Admin users can assign
+internal subscriptions.
+
+============================================================
+07. SAAS REVENUE AND BUSINESS INTELLIGENCE
+============================================================
+
+Create an advanced SaaS business analytics dashboard
+for the Platform Super Admin.
+
+Display:
+
+- Monthly recurring revenue (MRR)
+- Annual recurring revenue (ARR)
+- Total revenue
+- New subscriptions
+- Active subscriptions
+- Cancelled subscriptions
+- Expired subscriptions
+- Free trial customers
+- Free-to-paid conversion rate
+- Trial-to-paid conversion rate
+- Customer churn rate
+- Revenue churn rate
+- Average revenue per customer
+- Customer lifetime value estimates
+- Revenue by subscription plan
+- Revenue by country
+- Revenue by payment provider
+- Failed payments
+- Outstanding payments
+- Refunds
+- Infrastructure expenditure
+- AI provider expenditure
+- WhatsApp expenditure
+- Estimated gross margin
+
+Create interactive charts with daily, weekly, monthly
+and annual filters.
+
+Calculate metrics using actual subscription and payment data.
+
+Exclude internal and demonstration accounts from commercial
+revenue calculations.
+
+============================================================
+08. CUSTOMER LIFECYCLE MANAGEMENT
+============================================================
+
+Implement customer lifecycle statuses.
+
+- Registered
+- Email verification pending
+- Onboarding
+- Trial active
+- Subscription active
+- Payment overdue
+- Grace period
+- Suspended
+- Cancelled
+- Expired
+- Scheduled for deletion
+- Deleted
+
+Automate lifecycle notifications.
+
+- Welcome email
+- Installation reminder
+- Incomplete onboarding reminder
+- Trial expiry reminder
+- Subscription confirmation
+- Payment confirmation
+- Invoice delivery
+- Payment failure
+- Subscription renewal
+- Subscription cancellation
+- Usage limit warning
+- Storage limit warning
+- Account suspension warning
+
+Allow customers to export their data before account
+deletion according to the configured retention policy.
+
+============================================================
+09. PLATFORM RESOURCE PROTECTION
+============================================================
+
+Ensure one subscriber cannot consume excessive resources
+and negatively affect other subscribers.
 
 Implement:
 
-- Free trials
-- Monthly billing
-- Annual billing
-- Upgrades
-- Downgrades
-- Cancellation
-- Coupons
-- Invoice generation
+- Per-organisation API rate limits
+- Per-website visitor limits
+- WebSocket connection quotas
+- Message rate limits
+- File storage quotas
+- Attachment size limits
+- AI usage limits
+- Automation execution limits
+- Email sending limits
+- Webhook limits
+- Background job limits
+- Abuse detection
+- Spam protection
+- Resource consumption monitoring
+
+Provide automatic usage warnings at configurable thresholds.
+
+Example:
+
+- 75% usage
+- 90% usage
+- 100% usage
+
+Allow customers to upgrade directly from usage warnings.
+
+============================================================
+10. WHITE-LABEL AND AGENCY SUPPORT
+============================================================
+
+Build an expandable agency and reseller architecture.
+
+Allow eligible agencies to:
+
+- Create client workspaces
+- Manage multiple client businesses
+- Assign agents to individual clients
+- Use custom branding
+- Configure custom domains
+- Add their own logo
+- Customise widget branding
+- Access combined reporting
+- Manage client permissions
+
+Ensure individual agency clients remain isolated from
+one another.
+
+Allow the Platform Super Admin to control reseller
+permissions and package availability.
+
+============================================================
+11. AFFILIATE AND REFERRAL SYSTEM
+============================================================
+
+Create an optional affiliate programme.
+
+Features:
+
+- Affiliate registration
+- Affiliate approval
+- Unique referral links
+- Referral tracking
+- Coupon-based attribution
+- Configurable commission percentages
+- Recurring commission options
+- Commission approval
+- Affiliate dashboard
+- Payout requests
 - Payment history
-- PayHere integration
-- Manual payment verification
-- Usage counters
-- Feature restrictions
-- Configurable fair-use policies
+- Fraud prevention
 
-Enforce subscription limits on the backend.
+All commission rules must be configurable by the
+Platform Super Admin.
 
 ============================================================
-23. PLATFORM SUPER ADMIN
+12. CUSTOMER SUPPORT CENTRE
 ============================================================
 
-Build a separate Super Admin panel.
+Create a customer support system for SaaS subscribers.
 
 Include:
 
-- Total organisations
-- Total businesses
-- Total websites
-- Total users
-- Active subscriptions
-- Trial accounts
-- Expired subscriptions
-- Monthly recurring revenue
-- Annual recurring revenue
-- Active connections
-- Live visitors
-- Total conversations
-- Storage consumption
-- API usage
-- AI usage
-- WhatsApp usage
-- Server health
-- Queue monitoring
-- Failed jobs
-- Error logs
+- Support tickets
+- Ticket categories
+- Priority
+- Attachments
+- Ticket assignment
+- Ticket replies
+- Ticket history
+- Ticket status
+- Knowledge base
+- Frequently asked questions
+- Product announcements
+- Feature requests
+- Bug reports
+- Service status page
 
-Management:
-
-- Organisations
-- Businesses
-- Websites
-- Users
-- Packages
-- Feature limits
-- Payments
-- Invoices
-- Coupons
-- Integrations
-- System settings
-- Email templates
-- Platform announcements
-- Maintenance mode
-- Audit logs
+Keep subscriber support tickets separate from the live
+chat conversations handled by subscriber businesses.
 
 ============================================================
-24. DATABASE DESIGN
+13. COMMERCIAL PRODUCTION REQUIREMENTS
 ============================================================
 
-Create properly normalised database migrations, models,
-relationships, indexes, factories and seeders.
+Design the system for scalable commercial operation.
 
-Include tables for:
+Support future expansion to:
 
-organisations
-businesses
-websites
-website_domains
-users
-organisation_members
-business_members
-departments
-department_members
-roles
-permissions
-agent_availability
-visitors
-visitor_sessions
-visitor_page_views
-visitor_events
-contacts
-conversations
-conversation_participants
-conversation_assignments
-conversation_transfers
-messages
-message_receipts
-attachments
-internal_notes
-canned_responses
-tags
-campaigns
-campaign_conditions
-campaign_actions
-campaign_events
-conversion_rules
-workflows
-workflow_executions
-leads
-lead_stages
-orders
-shopping_carts
-integrations
-widget_settings
-business_settings
-business_branding
-business_hours
-notification_preferences
-push_subscriptions
-plans
-plan_features
-subscriptions
-payments
-invoices
-coupons
-usage_counters
-api_keys
-api_usage
-webhooks
-webhook_deliveries
-ai_knowledge_bases
-ai_documents
-ai_usage
-customer_ratings
-audit_logs
-system_settings
+- Thousands of registered organisations
+- Thousands of registered websites
+- Thousands of team members
+- Large numbers of concurrent visitors
+- High-volume messaging
+- Multiple application servers
+- Multiple WebSocket servers
+- Distributed Redis infrastructure
+- Separate database infrastructure
+- Background worker scaling
+- External object storage
+- CDN delivery
 
-Add additional tables where required.
+Implement infrastructure that can expand gradually.
 
-Use foreign keys, composite indexes, tenant-scoped constraints,
-efficient message pagination and appropriate data retention.
+Do not purchase unnecessary infrastructure during initial
+development.
+
+Verify actual capacity through documented load testing.
+
+Build automated tests specifically verifying:
+
+- Registration creates isolated workspaces.
+- Customers cannot access other customers' records.
+- Subscription limits are enforced.
+- Payment webhooks cannot duplicate subscriptions.
+- Website identifiers route conversations correctly.
+- Multiple websites can share one support team.
+- Customer upgrades activate correct features.
+- Downgrades preserve existing data appropriately.
+- Internal subscriptions do not generate revenue.
+- Agency clients remain independently isolated.
 
 ============================================================
-25. SECURITY AND PERFORMANCE
+14. FINAL PRODUCT EXPECTATION
 ============================================================
 
-Implement:
-
-- Multi-tenant isolation
-- Role-based access
-- Secure authentication
-- Two-factor authentication
-- Private WebSocket channels
-- Website origin validation
-- Domain verification
-- Rate limiting
-- CSRF protection
-- XSS prevention
-- SQL injection prevention
-- Secure file uploads
-- Private attachment storage
-- Encrypted credentials
-- Signed webhooks
-- Audit logging
-- Spam protection
-- Data retention settings
-- Customer data deletion
-- Automated backups
-
-Optimise with:
-
-- Redis presence management
-- Background queues
-- Database indexing
-- Cached analytics
-- Batched tracking events
-- Lazy loading
-- Virtual scrolling
-- Efficient WebSocket subscriptions
-- Horizontal scaling support
-
-Create load tests for 400, 1,000, 5,000 and 10,000
-concurrent visitors.
-
-Report measured capacity and actual resource consumption.
-
-============================================================
-26. DEVELOPMENT DEMO DATA
-============================================================
-
-Create a development-only organisation named Applantics Group.
-
-Create five configurable demonstration businesses:
-
-1. Applantics — Blue
-2. INZRA — Green
-3. Gaura Construction — Orange
-4. POS System — Purple
-5. Bluraye — Red
-
-Create:
-
-- One organisation owner
-- One administrator
-- One supervisor
-- Three shared support agents
-- One restricted agent
-
-Create five separate local demonstration websites with
-the corresponding chat widgets installed.
-
-Use synthetic visitor and conversation data for development.
-
-Do not include demonstration records in production.
-
-============================================================
-27. MANDATORY FUNCTIONAL TESTS
-============================================================
-
-Verify these scenarios.
-
-1. Open five demonstration websites simultaneously.
-
-2. Send a customer message from each website.
-
-3. All five messages appear in one agent dashboard instantly.
-
-4. Each conversation shows the correct business name,
-   logo, colour and domain.
-
-5. One agent replies to all five conversations.
-
-6. Each customer receives only their correct response.
-
-7. Agents can filter conversations by business.
-
-8. Agents can monitor live visitors before chatting.
-
-9. Supervisors can take over conversations.
-
-10. Agents receive supported mobile notifications.
-
-11. Page refresh preserves conversation history.
-
-12. Network reconnection recovers missed messages.
-
-13. Restricted agents cannot access unauthorised businesses.
-
-14. Customer information cannot leak between organisations.
-
-15. Canned responses remain business-specific.
-
-16. Shared agent workload is correctly calculated.
-
-17. Website installation works through one JavaScript snippet.
-
-18. Subscription limits are enforced.
-
-19. Multiple agents cannot claim the same conversation.
-
-20. Customer-facing widgets never expose internal notes.
-
-============================================================
-28. DEVELOPMENT PROCESS
-============================================================
-
-Build the application in the following sequence.
-
-PHASE 1
-Project setup, database, authentication and multi-tenancy.
-
-PHASE 2
-Business management, shared team accounts and permissions.
-
-PHASE 3
-Laravel Reverb, WebSockets and real-time messaging.
-
-PHASE 4
-Universal embeddable website chat widget.
-
-PHASE 5
-Unified multi-business inbox.
-
-PHASE 6
-Real-time visitor monitoring and customer details.
-
-PHASE 7
-Chat supervision, transfer and team management.
-
-PHASE 8
-Mobile PWA and push notifications.
-
-PHASE 9
-CRM, conversion radar and proactive campaigns.
-
-PHASE 10
-Automation workflow builder and reporting.
-
-PHASE 11
-Subscriptions, billing and Super Admin dashboard.
-
-PHASE 12
-WhatsApp, WordPress, WooCommerce and Shopify integrations.
-
-PHASE 13
-AI chatbot and knowledge base.
-
-PHASE 14
-Public SaaS marketing website and documentation.
-
-PHASE 15
-Testing, security, performance optimisation and deployment.
-
-============================================================
-29. REQUIRED DELIVERABLES
-============================================================
-
-Create:
-
-- Complete Laravel backend
-- Complete React frontend
-- Database migrations
-- Real-time WebSocket server
-- Embeddable JavaScript widget
-- Multi-business shared inbox
-- Real-time visitor dashboard
-- Mobile PWA
-- WordPress plugin ZIP
-- Subscription system
-- Super Admin panel
-- Public marketing website
-- REST API
-- Automated tests
-- Docker configuration
-- Nginx configuration
-- Supervisor configuration
-- Deployment scripts
-- Installation documentation
-
-Create and maintain:
-
-README.md
-ARCHITECTURE.md
-DATABASE.md
-API.md
-DEPLOYMENT.md
-SECURITY.md
-TESTING.md
-WIDGET-INSTALLATION.md
-DEVELOPMENT_PROGRESS.md
-.env.example
-docker-compose.yml
-
-============================================================
-30. FINAL EXECUTION INSTRUCTIONS
-============================================================
-
-Start by inspecting the current project directory.
-
-If the directory is empty, initialise the full project.
-
-Create DEVELOPMENT_PROGRESS.md with a detailed checklist
-of every required feature.
-
-Immediately begin implementing Phase 1.
-
-For every development phase:
-
-- Create the actual source code.
-- Create database migrations.
-- Implement backend functionality.
-- Implement frontend functionality.
-- Connect frontend to backend.
-- Implement permissions.
-- Write automated tests.
-- Run migrations.
-- Run tests.
-- Run frontend build.
-- Fix all discovered errors.
-- Update DEVELOPMENT_PROGRESS.md.
-- Continue to the next phase.
-
-Do not stop after creating the project structure.
-
-Do not stop after building the frontend.
-
-Do not use fake production statistics.
-
-Do not create buttons that have no functionality.
-
-Do not replace real-time communication with simulated timers.
-
-Do not claim external integrations are operational until
-they are correctly configured and tested.
-
-When API credentials are unavailable, implement the integration
-adapter and configuration interface, document the missing
-credentials and continue other development.
-
-Make reasonable technical decisions independently.
-
-Preserve working functionality throughout development.
-
-The primary goal is a fully functional multi-website live chat
-system where one shared team can manage five independent
-businesses through one central dashboard.
-
-The agent must always know exactly which website every
-customer is contacting.
-
-START BUILDING THE APPLICATION NOW.
-
-Create the actual project files, install the required
-dependencies, configure the development environment and
-begin implementation immediately.
-
-Continue until the application is complete and all possible
-functional tests have passed.
+The completed product must allow an independent customer
+anywhere in an eligible market to:
+
+1. Visit the Applantics LiveChat marketing website.
+2. Register an account.
+3. Create an organisation.
+4. Start a free trial.
+5. Register their website.
+6. Customise the chat widget.
+7. Copy and install a JavaScript snippet.
+8. Invite their support team.
+9. Monitor website visitors.
+10. Receive customer messages.
+11. Reply through desktop or mobile.
+12. Purchase a subscription.
+13. Manage invoices and payments.
+14. Upgrade their subscription.
+15. Add additional businesses and websites.
+
+The entire customer journey must work through self-service
+interfaces.
+
+Applantics must be able to manage all subscribers,
+subscriptions, payments, revenue and infrastructure from
+a separate Platform Super Admin dashboard.
+
+Treat our own five businesses as one internal customer
+organisation of the commercial SaaS platform.
+
+Build every other module from the main development prompt
+using this commercial architecture.
+
+BEGIN ACTUAL IMPLEMENTATION.

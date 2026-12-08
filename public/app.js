@@ -1,0 +1,733 @@
+/* Application 2 — Customer SaaS dashboard (single-page, hash routed). */
+(function () {
+  const { esc, api, toast, fail, modal, formModal, table, money, num, date, dt, ago, tag, stat, meter, timeChart, hbars } = UI;
+  const S = { me: null, orgs: [], org: null, ent: null, member: null, socket: null, view: null, convId: null, unreadConvs: new Set(), visitors: new Map(), typing: {} };
+  const root = document.getElementById('root');
+  // Light / dark mode: the user's choice, else the operating system setting.
+  document.documentElement.dataset.theme = localStorage.getItem('al_theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  // Avatar circle with initials, coloured consistently per name.
+  const AV_COLORS = ['#6366f1', '#0ea5e9', '#14b8a6', '#f59e0b', '#ec4899', '#8b5cf6', '#22c55e', '#ef4444', '#06b6d4', '#a855f7'];
+  const avatar = (name, { img, online, cls = '' } = {}) => {
+    const n = String(name || '?'); let hsh = 0; for (const ch of n) hsh = (hsh * 31 + ch.charCodeAt(0)) >>> 0;
+    const ini = n.trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || '?';
+    const dot = online === true ? '<i class="on"></i>' : online === false ? '<i class="off"></i>' : '';
+    return `<span class="av ${cls}" style="background:${AV_COLORS[hsh % AV_COLORS.length]}">${img ? `<img alt="" src="${esc(img)}">` : esc(ini)}${dot}</span>`;
+  };
+  const O = (p = '') => `/api/orgs/${S.org.id}${p}`;
+  const can = (role) => ({ agent: 1, manager: 2, admin: 3, owner: 4 }[S.member.role] >= { agent: 1, manager: 2, admin: 3, owner: 4 }[role]);
+  const has = (f) => S.ent.features.includes(f);
+
+  UI.onUpgrade = (e) => modal('Upgrade required', `<p>${esc(e.message)}</p><p class="muted">Upgrade your plan to unlock this instantly. Your data is always kept.</p><a class="btn" href="#/billing">View plans</a>`, (b, close) => b.querySelector('a').onclick = close);
+
+  // ------------------------------------------------------------------ boot
+  async function boot() {
+    try {
+      const me = await api('/api/auth/me');
+      S.me = me.user; S.orgs = me.organizations;
+      if (!S.orgs.length) {
+        if (S.me.platform_role) { location.href = '/admin'; return; }
+        root.innerHTML = '<div class="boot">You do not belong to any workspace. <a href="#" id="mk">Create a workspace</a></div>';
+        document.getElementById('mk').onclick = (e) => { e.preventDefault(); newWorkspace(); };
+        return;
+      }
+      const want = S.orgs.find((o) => o.id === localStorage.getItem('al_org')) || S.orgs.find((o) => o.id === S.me.last_org_id) || S.orgs[0];
+      await loadOrg(want.id);
+      window.addEventListener('hashchange', route);
+      route();
+    } catch (e) { if (e.status !== 401) root.innerHTML = `<div class="boot">Failed to load: ${esc(e.message)}</div>`; }
+  }
+
+  async function loadOrg(id) {
+    const d = await api(`/api/orgs/${id}`);
+    S.org = d.organization; S.ent = d.entitlements; S.member = d.membership;
+    localStorage.setItem('al_org', id);
+    api(`/api/orgs/${id}/switch`, { method: 'POST' }).catch(() => {});
+    connectSocket();
+  }
+
+  function connectSocket() {
+    if (S.socket) S.socket.disconnect();
+    if (!window.io) return;
+    S.visitors.clear();
+    const s = window.io('/agent', { auth: { org_id: S.org.id }, withCredentials: true });
+    S.socket = s;
+    s.on('connect_error', (e) => { if (e.message === 'connection_quota_exceeded') toast('Too many dashboard connections for your plan. Close other tabs or upgrade.', true); });
+    s.on('message', ({ conversation, message }) => {
+      if (S.view === 'inbox') inboxOnMessage(conversation, message);
+      if (S.view === 'overview') { clearTimeout(S.ovT); S.ovT = setTimeout(() => views.overview().catch(() => {}), 800); }
+      if (message.sender_type === 'visitor' && (S.view !== 'inbox' || S.convId !== conversation.id)) {
+        S.unreadConvs.add(conversation.id); navCounts();
+        notify(`New message${conversation.subject ? `: ${conversation.subject}` : ''}`, message.body);
+      }
+    });
+    s.on('conversation:new', (c) => { notify('New conversation', c.subject || 'A visitor started a chat'); if (S.view === 'inbox') refreshList(); });
+    s.on('conversation:updated', (c) => { if (S.view === 'inbox') { refreshList(); if (c.id === S.convId) openConversation(c.id, true); } });
+    s.on('typing', (t) => { if (t.conversation_id === S.convId) { const el = document.getElementById('typing'); if (el) el.textContent = t.typing ? `Visitor is typing: ${t.preview || '…'}` : ''; } });
+    s.on('visitor:online', (v) => { S.visitors.set(v.visitor_id, v); if (S.view === 'visitors') views.visitors(); navCounts(); });
+    s.on('visitor:offline', (v) => { S.visitors.delete(v.visitor_id); if (S.view === 'visitors') views.visitors(); navCounts(); });
+    s.on('visitor:page', (v) => { const x = S.visitors.get(v.visitor_id); if (x) Object.assign(x, v); if (S.view === 'visitors') views.visitors(); });
+    s.on('website:installed', () => { toast('🎉 Your chat widget is installed and connected!'); if (S.view === 'onboarding' || S.view === 'websites') route(); });
+  }
+
+  function notify(title, body) {
+    if (document.hasFocus() && S.view === 'inbox') return;
+    if ('Notification' in window && Notification.permission === 'granted' && has('push_notifications')) new Notification(title, { body: String(body || '').slice(0, 120), icon: '/favicon.svg' });
+    try { new Audio('data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=').play().catch(() => {}); } catch {}
+  }
+
+  // ------------------------------------------------------------------ shell
+  const NAV = [
+    ['Conversations', [['overview', '🏠 Overview'], ['inbox', '💬 Inbox'], ['visitors', '👀 Visitors'], ['contacts', '👥 Contacts (CRM)'], ['analytics', '📈 Analytics']]],
+    ['Engage', [['campaigns', '🎯 Campaigns'], ['automations', '⚙️ Automation'], ['canned', '⚡ Canned responses'], ['ai', '🤖 AI chatbot']]],
+    ['Workspace', [['websites', '🌐 Websites & widget'], ['businesses', '🏢 Businesses'], ['team', '🧑‍💼 Team & departments'], ['integrations', '🔌 Integrations'], ['developers', '🧩 API & webhooks'], ['branding', '🎨 Branding'], ['clients', '🏬 Agency clients']]],
+    ['Account', [['billing', '💳 Billing & plan'], ['support', '🛟 Help & support'], ['affiliate', '🤝 Affiliate'], ['settings', '⚙️ Settings']]],
+  ];
+  function shell(content, { flush = false } = {}) {
+    const ob = S.org.onboarding || {};
+    const sub = S.ent.subscription;
+    const banners = [];
+    if (!S.me.email_verified) banners.push(['warn', `Please verify your email address (${esc(S.me.email)}) to invite your team and purchase plans.`, '<button class="btn sm ghost" id="resend">Resend email</button>']);
+    if (S.ent.restricted) banners.push(['bad', `Your workspace is <b>${esc((sub?.status || S.org.lifecycle_status).replace(/_/g, ' '))}</b>. Live chat is paused until billing is resolved.`, '<a class="btn sm" href="#/billing">Resolve now</a>']);
+    else if (sub && ['past_due', 'grace'].includes(sub.status)) banners.push(['warn', 'Your last payment is overdue. Pay the open invoice to avoid suspension.', '<a class="btn sm" href="#/billing">Pay invoice</a>']);
+    if (sub?.status === 'trialing') { const d = Math.max(0, Math.ceil((new Date(sub.trial_ends_at) - Date.now()) / 86400000)); banners.push(['info', `${esc(S.ent.plan.name)} trial — ${d} day${d === 1 ? '' : 's'} left.`, '<a class="btn sm" href="#/billing">Choose a plan</a>']); }
+    if (S.org.scheduled_deletion_at) banners.push(['bad', `This workspace will be deleted on ${date(S.org.scheduled_deletion_at)}.`, '<a class="btn sm" href="#/settings">Manage</a>']);
+    if (S.usageWarn) banners.push(['warn', esc(S.usageWarn.body), '<a class="btn sm" href="#/billing">Upgrade</a>']);
+    root.innerHTML = `<div class="shell"><aside class="side" id="side"><div class="brand"><i></i>${esc(S.org.branding?.dashboard_title || 'Applantics LiveChat')}</div>
+${(ob.step || 0) < 10 && can('admin') ? '<a href="#/onboarding" class="' + (S.view === 'onboarding' ? 'on' : '') + '">🚀 Setup guide</a>' : ''}
+${NAV.map(([h, items]) => `<h6>${h}</h6>${items.filter(([k]) => k !== 'clients' || S.org.is_agency).map(([k, l]) => `<a href="#/${k}" class="${S.view === k ? 'on' : ''}">${l}<span class="cnt" id="cnt-${k}" style="display:none"></span></a>`).join('')}`).join('')}
+</aside><div class="main"><div class="top"><button class="btn ghost sm mobile-nav" id="menu">☰</button>
+<div class="dropdown"><button class="btn ghost" id="orgsw">🏢 ${esc(S.org.name)} ▾</button><div class="menu" id="orgmenu" style="display:none">${S.orgs.map((o) => `<a href="#" data-org="${o.id}">${o.id === S.org.id ? '✓ ' : ''}${esc(o.name)} <span class="muted small">${esc(o.role)}${o.via_agency ? ' · client' : ''}</span></a>`).join('')}<a href="#" id="neworg">＋ New workspace</a></div></div>
+<span class="tag info">${esc(S.ent.plan?.name || 'Free')}</span><div class="sp"></div>
+<button class="btn ghost icon-btn" id="theme" title="Switch light / dark mode" aria-label="Switch light or dark mode">${document.documentElement.dataset.theme === 'dark' ? '☀️' : '🌙'}</button>
+<select id="avail" style="width:auto" title="Your availability"><option value="online">🟢 Online</option><option value="away">🟡 Away</option><option value="offline">⚫ Offline</option></select>
+<div class="dropdown"><button class="btn ghost" id="bell">🔔<span id="bellc"></span></button><div class="menu" id="bellmenu" style="display:none"></div></div>
+<div class="dropdown"><button class="btn ghost" id="usr">${esc(S.me.name)} ▾</button><div class="menu" id="usrmenu" style="display:none"><a href="#/settings">Account settings</a>${S.me.platform_role ? '<a href="/admin">Platform admin</a>' : ''}<a href="#" id="logout">Log out</a></div></div></div>
+${banners.map(([k, t, a]) => `<div class="banner ${k}"><span>${t}</span>${a}</div>`).join('')}
+<div class="content ${flush ? 'flush' : ''}" id="content">${content}</div></div></div>`;
+    const dd = (btn, menu) => { document.getElementById(btn).onclick = (e) => { e.stopPropagation(); const m = document.getElementById(menu); m.style.display = m.style.display === 'none' ? 'block' : 'none'; }; };
+    dd('orgsw', 'orgmenu'); dd('usr', 'usrmenu'); dd('bell', 'bellmenu');
+    document.getElementById('theme').onclick = (e) => {
+      const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+      document.documentElement.dataset.theme = t; localStorage.setItem('al_theme', t);
+      e.currentTarget.textContent = t === 'dark' ? '☀️' : '🌙';
+    };
+    document.addEventListener('click', () => ['orgmenu', 'usrmenu', 'bellmenu'].forEach((m) => { const el = document.getElementById(m); if (el) el.style.display = 'none'; }), { once: true });
+    document.querySelectorAll('[data-org]').forEach((a) => a.onclick = async (e) => { e.preventDefault(); await loadOrg(a.dataset.org); location.hash = '#/inbox'; route(); });
+    document.getElementById('neworg').onclick = (e) => { e.preventDefault(); newWorkspace(); };
+    document.getElementById('logout').onclick = async (e) => { e.preventDefault(); await api('/api/auth/logout', { method: 'POST' }); localStorage.removeItem('al_org'); location.href = '/login'; };
+    document.getElementById('menu').onclick = () => document.getElementById('side').classList.toggle('open');
+    const av = document.getElementById('avail'); av.value = S.member.availability || 'online';
+    av.onchange = async () => { const t = await api(O('/team')); const me = t.members.find((m) => m.user_id === S.me.id); if (me) await api(O(`/team/${me.id}`), { method: 'PATCH', body: { availability: av.value } }).catch(fail); S.member.availability = av.value; };
+    const rs = document.getElementById('resend'); if (rs) rs.onclick = async () => { await api('/api/auth/resend-verification', { method: 'POST' }); toast('Verification email sent.'); };
+    loadBell(); navCounts();
+  }
+  function navCounts() {
+    const set = (k, n) => { const el = document.getElementById(`cnt-${k}`); if (el) { el.textContent = n; el.style.display = n ? '' : 'none'; } };
+    set('inbox', S.unreadConvs.size); set('visitors', S.visitors.size);
+  }
+  async function loadBell() {
+    try {
+      const { notifications } = await api(O('/notifications'));
+      const unread = notifications.filter((n) => !n.read_at);
+      document.getElementById('bellc').textContent = unread.length ? ` ${unread.length}` : '';
+      const warn = unread.find((n) => ['usage_limit_warning', 'usage_limit_reached', 'storage_limit_warning'].includes(n.type));
+      if (warn && !S.usageWarn) { S.usageWarn = warn; route(); return; }
+      document.getElementById('bellmenu').innerHTML = (notifications.slice(0, 15).map((n) => `<a href="${esc(n.action_url || '#')}"><b>${esc(n.title)}</b><br><span class="muted small">${esc(n.body || '')} · ${ago(n.created_at)}</span></a>`).join('') || '<a class="muted">No notifications</a>') + (unread.length ? '<a href="#" id="markread">Mark all as read</a>' : '');
+      const mr = document.getElementById('markread'); if (mr) mr.onclick = async (e) => { e.preventDefault(); await api(O('/notifications/read'), { method: 'POST' }); S.usageWarn = null; route(); };
+    } catch {}
+  }
+  function newWorkspace() {
+    formModal('Create a new workspace', [{ name: 'name', label: 'Workspace / company name', required: true }], async (b) => {
+      const r = await api('/api/orgs', { method: 'POST', body: b });
+      S.orgs = (await api('/api/auth/me')).organizations; await loadOrg(r.organization.id); location.hash = '#/onboarding'; route();
+    }, 'Create');
+  }
+
+  // ------------------------------------------------------------------ router
+  function route() {
+    const [view = 'overview', param] = location.hash.replace(/^#\/?/, '').split('?')[0].split('/');
+    S.view = views[view] ? view : 'overview';
+    if (S.view !== 'inbox') S.convId = null;
+    Promise.resolve(views[S.view](param)).catch(fail);
+  }
+  const views = {};
+
+  // ------------------------------------------------------------------ onboarding (steps 2-9)
+  views.onboarding = async () => {
+    const ob = S.org.onboarding || {}; const done = new Set(ob.completed || []);
+    const sites = (await api(O('/websites'))).websites; const site = sites[0];
+    const steps = [['organization', 'Organisation'], ['website', 'Website'], ['widget', 'Widget'], ['installation', 'Install'], ['team', 'Team'], ['subscription', 'Plan'], ['first_conversation', 'Test chat']];
+    const current = steps.find(([k]) => !done.has(k))?.[0] || 'first_conversation';
+    const q = new URLSearchParams(location.hash.split('?')[1] || '');
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const bodies = {
+      organization: `<h3>Tell us about your organisation</h3><form id="f">${[{ name: 'name', label: 'Company name', value: S.org.name, required: true },
+        { name: 'country', label: 'Country (2-letter code)', value: S.org.country || (navigator.language.split('-')[1] || ''), placeholder: 'LK' },
+        { name: 'industry', label: 'Industry', type: 'select', value: S.org.industry, options: [['', 'Select…'], ...['E-commerce', 'SaaS', 'Education', 'Travel', 'Real estate', 'Healthcare', 'Finance', 'Agency', 'Other'].map((x) => [x, x])] },
+        { name: 'company_size', label: 'Company size', type: 'select', value: S.org.company_size, options: [['', 'Select…'], ['1', 'Just me'], ['2-10', '2–10'], ['11-50', '11–50'], ['51-200', '51–200'], ['201+', '201+']] },
+        { name: 'timezone', label: 'Time zone', value: S.org.timezone !== 'UTC' ? S.org.timezone : tz },
+        { name: 'language', label: 'Preferred language', type: 'select', value: S.org.language, options: [['en', 'English'], ['si', 'සිංහල'], ['ta', 'தமிழ்'], ['es', 'Español'], ['fr', 'Français'], ['de', 'Deutsch'], ['ar', 'العربية']] }].map(UI.fieldHtml).join('')}<button class="btn">Continue</button></form>`,
+      website: `<h3>Register your website</h3><form id="f">${[{ name: 'name', label: 'Website name', required: true, placeholder: 'My Store' }, { name: 'url', label: 'Website URL', type: 'url', placeholder: 'https://example.com' },
+        { name: 'platform', label: 'Website platform', type: 'select', options: [['custom', 'Custom / HTML'], ['wordpress', 'WordPress'], ['woocommerce', 'WooCommerce'], ['shopify', 'Shopify'], ['wix', 'Wix'], ['squarespace', 'Squarespace'], ['webflow', 'Webflow'], ['gtm', 'Google Tag Manager'], ['other', 'Other']] },
+        { name: 'category', label: 'Business category', placeholder: 'e.g. Fashion retail' }].map(UI.fieldHtml).join('')}<button class="btn">Continue</button></form>`,
+      widget: site ? `<h3>Customise your widget</h3>${widgetForm(site)}` : '',
+      installation: site ? `<h3>Install the widget on ${esc(site.name)}</h3><div id="inst"></div>` : '',
+      team: `<h3>Invite your team</h3><p class="muted">Invite support agents and managers. You can skip this and do it later.</p><form id="f">${[{ name: 'email', label: 'Email', type: 'email', required: true }, { name: 'role', label: 'Role', type: 'select', options: [['agent', 'Agent'], ['manager', 'Manager'], ['admin', 'Admin']] }].map(UI.fieldHtml).join('')}<div class="row"><button class="btn">Send invitation</button><button type="button" class="btn ghost" id="skip">Skip for now</button></div></form>`,
+      subscription: `<h3>Choose how to start</h3><p class="muted">Start a free ${S.org.trial_used ? '' : '14-day '}trial of a paid plan, stay on Free, or subscribe now.</p><div class="row">${S.org.trial_used ? '' : `<button class="btn" id="trial">Start free trial${q.get('plan') ? ` (${esc(q.get('plan'))})` : ' of Professional'}</button>`}<a class="btn ghost" href="#/billing">See all plans</a><button class="btn ghost" id="free">Continue on Free</button></div>`,
+      first_conversation: site ? `<h3>Your first conversation</h3><p>Open the preview below and send a message as a visitor. It will appear in your <a href="#/inbox">Inbox</a> in real time — reply from there.</p><p><a class="btn" target="_blank" href="/demo-preview?key=${esc(site.widget_key)}">Open test page ↗</a> <a class="btn ghost" href="#/inbox" id="finish">Go to inbox</a></p>` : '<p>Add a website first.</p>',
+    };
+    shell(`<h1>Set up your live chat</h1><div class="steps">${steps.map(([k, l], i) => `<span class="${done.has(k) ? 'done' : k === current ? 'on' : ''}">${i + 2}. ${l}</span>`).join('')}</div><div class="card">${bodies[current] || ''}</div>`);
+    const f = document.getElementById('f');
+    const next = async (step, n) => { await api(O('/onboarding'), { method: 'POST', body: { step, next: n } }); await loadOrg(S.org.id); route(); };
+    if (current === 'organization') f.onsubmit = async (e) => { e.preventDefault(); const b = Object.fromEntries(new FormData(f)); for (const k in b) if (!b[k]) delete b[k]; if (b.country) b.country = b.country.toUpperCase(); try { await api(O(), { method: 'PATCH', body: b }); await next('organization', 3); } catch (x) { fail(x); } };
+    if (current === 'website') f.onsubmit = async (e) => { e.preventDefault(); const b = Object.fromEntries(new FormData(f)); if (!b.url) delete b.url; try { await api(O('/websites'), { method: 'POST', body: b }); await loadOrg(S.org.id); route(); } catch (x) { fail(x); } };
+    if (current === 'widget') bindWidgetForm(site, async () => { await loadOrg(S.org.id); route(); });
+    if (current === 'installation') renderInstall(site, document.getElementById('inst'), true);
+    if (current === 'team') { f.onsubmit = async (e) => { e.preventDefault(); try { await api(O('/invitations'), { method: 'POST', body: Object.fromEntries(new FormData(f)) }); toast('Invitation sent'); await loadOrg(S.org.id); route(); } catch (x) { fail(x); } }; document.getElementById('skip').onclick = () => next('team', 8); }
+    if (current === 'subscription') {
+      const t = document.getElementById('trial'); if (t) t.onclick = async () => { try { await api(O('/billing/trial'), { method: 'POST', body: { plan_code: q.get('plan') || undefined } }); await loadOrg(S.org.id); route(); } catch (x) { fail(x); } };
+      document.getElementById('free').onclick = () => next('subscription', 9);
+    }
+    if (current === 'first_conversation') { const fin = document.getElementById('finish'); if (fin) fin.onclick = () => api(O('/onboarding'), { method: 'POST', body: { step: 'first_conversation', next: 10 } }).then(() => loadOrg(S.org.id)); }
+  };
+
+  // ------------------------------------------------------------------ inbox
+  let listFilter = 'open';
+  // ------------------------------------------------------------------ overview (home)
+  const dur = (s) => (s === null || s === undefined ? '—' : s < 60 ? `${s}s` : s < 3600 ? `${Math.round(s / 60)}m` : `${Math.floor(s / 3600)}h ${Math.round((s % 3600) / 60)}m`);
+  let ovTimer = null;
+  views.overview = async () => {
+    const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
+    const d = await api(O(`/overview?since=${encodeURIComponent(midnight.toISOString())}`));
+    if (S.view !== 'overview') return;
+    const st = d.stats; const h = new Date().getHours();
+    const hello = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
+    const kpi = (icon, label, value, sub, { href, alert, live } = {}) => `<${href ? `a href="${href}"` : 'div'} class="kpi${alert ? ' alert' : ''}${live ? ' live' : ''}"><div class="ki">${icon}</div><div class="kl">${esc(label)}</div><div class="kv">${value}</div>${sub ? `<div class="ks">${sub}</div>` : ''}</${href ? 'a' : 'div'}>`;
+    const waitCls = (since) => { const m = (Date.now() - new Date(since)) / 60000; return m >= 15 ? 'b' : m >= 5 ? 'w' : ''; };
+    const days = d.trend.map((t) => ({ label: new Date(t.from).toLocaleDateString([], { weekday: 'short' }), value: t.value }));
+    const weekTotal = d.trend.reduce((a, t) => a + t.value, 0);
+
+    shell(`<div class="hello"><div><h1>${hello}, ${esc((S.me.name || '').split(' ')[0])} 👋</h1><p>Here's what's happening across your ${d.websites.length} website${d.websites.length === 1 ? '' : 's'} right now.</p></div>
+<div class="right row"><span class="muted small" id="ovUpd">Live · updated just now</span><a class="btn" href="#/inbox">💬 Open inbox</a></div></div>
+<div class="kpis">
+${kpi('💬', 'Open chats', num(st.open), `${num(st.pending)} pending`, { href: '#/inbox' })}
+${kpi('⏳', 'Waiting for an agent', num(st.unassigned), st.unassigned ? 'Unassigned — take them now' : 'Everyone is being helped ✓', { href: '#/inbox', alert: st.unassigned > 0 })}
+${kpi('🆕', 'New today', num(st.new_today), `${num(st.resolved_today)} resolved today`)}
+${kpi('⚡', 'Avg. first reply today', dur(st.avg_first_response_secs), st.avg_first_response_secs === null ? 'No replies yet today' : 'From first message to first answer')}
+${kpi('👀', 'Visitors on your sites', num(st.visitors_online), 'Right now', { href: '#/visitors', live: st.visitors_online > 0 })}
+${kpi('🧑‍💼', 'Agents online', num(st.agents_online), `${d.team.filter((t) => t.channel === 'telegram').length} handling chats on Telegram`, { href: '#/team' })}
+</div>
+<div class="ov"><div>
+<div class="card"><h3>🔥 Needs a reply <span class="tag ${d.waiting.length ? 'warn' : 'ok'}">${d.waiting.length}</span><a class="right small" href="#/inbox">View all →</a></h3>
+${d.waiting.length ? `<div class="list">${d.waiting.map((w) => `<a href="#/inbox/${w.id}">${avatar(w.visitor_name || w.visitor_email || 'Visitor')}<div class="grow"><b>${esc(w.visitor_name || w.visitor_email || w.visitor_phone || 'Visitor')}</b><span>${esc(w.preview)}</span>
+<span>🌐 ${esc(w.website_name || '')} · ${w.assignee_name ? `👤 ${esc(w.assignee_name)}` : w.tg_assignee ? `✈️ ${esc(w.tg_assignee)} (Telegram)` : '<b style="display:inline;color:var(--warn)">Unassigned</b>'}</span></div>
+<span class="wait ${waitCls(w.since)}" title="Waiting since ${esc(new Date(w.since).toLocaleTimeString())}">⏱ ${ago(w.since)}</span></a>`).join('')}</div>`
+    : '<div class="empty"><b>🎉</b>All caught up — every customer has an answer.</div>'}</div>
+<div class="card"><h3>📈 Chats this week <span class="muted small" style="font-weight:500">${num(weekTotal)} in the last 7 days</span><a class="right small" href="#/analytics">Analytics →</a></h3>${timeChart(days, { labelHead: 'Day', valueHead: 'New chats', height: 200 })}</div>
+</div><div>
+<div class="card"><h3>🌐 Websites<a class="right small" href="#/websites">Manage →</a></h3>
+${d.websites.length ? d.websites.map((w) => `<div class="site"><div class="fav">${w.installed_at ? '🌐' : '⚠️'}</div><div class="grow" style="flex:1;min-width:0"><b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(w.name)}</b>
+<span class="small muted">${w.installed_at ? (w.visitors_online ? `<span style="color:var(--ok)">● ${w.visitors_online} online now</span>` : 'No visitors right now') : 'Widget not installed yet'}</span></div>
+<div class="nums"><div><b>${num(w.open)}</b><span>open</span></div><div><b>${num(w.today)}</b><span>today</span></div></div></div>`).join('') : '<div class="empty">No websites yet. <a href="#/websites">Add your first website</a></div>'}</div>
+<div class="card"><h3>🧑‍💼 Team<a class="right small" href="#/team">Manage →</a></h3><div class="list">
+${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channel === 'dashboard' ? t.online : undefined, cls: 'sm' })}<div class="grow"><b>${esc(t.name)}</b><span>${t.channel === 'telegram' ? '✈️ Telegram' : `${esc(t.role)} · ${t.online ? 'online' : esc(t.availability || 'offline')}`}</span></div>
+<span class="tag ${t.open_chats ? 'info' : ''}">${num(t.open_chats)} open</span></div>`).join('') || '<div class="empty">No team members yet.</div>'}</div></div>
+</div></div>`);
+
+    // Keep it live: refresh every 30 s while the page is visible, and on new chats/messages.
+    clearInterval(ovTimer);
+    const started = Date.now();
+    ovTimer = setInterval(() => {
+      if (S.view !== 'overview') return clearInterval(ovTimer);
+      const el = document.getElementById('ovUpd'); if (el) el.textContent = `Live · updated ${ago(new Date(started))} ago`.replace('just now ago', 'just now');
+      if (Date.now() - started > 30000 && document.visibilityState === 'visible') views.overview().catch(() => {});
+    }, 10000);
+  };
+
+  views.inbox = async (id) => {
+    shell(`<div class="inbox ${id ? 'has-conv' : ''}" id="inbox"><div class="clist-wrap"><div class="clist-head">
+<input id="q" placeholder="🔍  Search name, email, WhatsApp…">
+<div class="chips" id="flt">${[['open', 'Open'], ['mine', 'Mine'], ['unassigned', 'Unassigned'], ['pending', 'Pending'], ['closed', 'Resolved'], ['', 'All']].map(([v, l]) => `<button type="button" data-v="${v}">${l}</button>`).join('')}</div></div>
+<div class="clist" id="clist"></div></div>
+<div class="chat" id="chat"><div class="muted" style="margin:auto;padding:40px">Select a conversation</div></div><div class="panel-side" id="pside"></div></div>`, { flush: true });
+    const chips = document.querySelectorAll('#flt button');
+    const markChips = () => chips.forEach((b) => b.classList.toggle('on', b.dataset.v === listFilter));
+    chips.forEach((b) => { b.onclick = () => { listFilter = b.dataset.v; markChips(); refreshList(); }; });
+    markChips();
+    let qt; document.getElementById('q').oninput = () => { clearTimeout(qt); qt = setTimeout(refreshList, 300); };
+    if ('Notification' in window && Notification.permission === 'default' && has('push_notifications')) Notification.requestPermission();
+    await refreshList();
+    if (id) openConversation(id);
+  };
+  async function refreshList() {
+    const el = document.getElementById('clist'); if (!el) return;
+    const qs = new URLSearchParams();
+    if (['open', 'pending', 'closed'].includes(listFilter)) qs.set('status', listFilter);
+    if (listFilter === 'mine') { qs.set('assigned', 'me'); qs.set('status', 'open'); }
+    if (listFilter === 'unassigned') { qs.set('assigned', 'unassigned'); qs.set('status', 'open'); }
+    const q = document.getElementById('q')?.value; if (q) qs.set('q', q);
+    const { conversations } = await api(O(`/conversations?${qs}`));
+    const statusTag = { open: ['info', 'Open'], pending: ['warn', 'Pending'], closed: ['ok', 'Resolved'] };
+    el.innerHTML = conversations.map((c) => { const name = c.visitor_name || c.visitor_email || 'Visitor'; const [k, l] = statusTag[c.status] || ['', c.status];
+      return `<a href="#/inbox/${c.id}" class="${c.id === S.convId ? 'on' : ''}${S.unreadConvs.has(c.id) ? ' unread' : ''}">${avatar(name)}<div class="ct"><b><span>${esc(name)}</span><span class="muted small" style="font-weight:500">${ago(c.last_message_at)}</span></b>
+<div class="p">${esc(c.subject || 'New conversation')}</div><div class="meta"><span class="tag">🌐 ${esc(c.website_name || '')}</span>${c.status !== 'open' ? `<span class="tag ${k}">${l}</span>` : ''}<span class="tag ${c.assignee_name || c.tg_assignee ? '' : 'warn'}">${c.assignee_name ? `👤 ${esc(c.assignee_name)}` : c.tg_assignee ? `✈️ ${esc(c.tg_assignee)}` : 'Unassigned'}</span>${c.bot_active ? '<span class="tag">🤖 AI</span>' : ''}${c.channel === 'offline_form' ? '<span class="tag">✉️ Offline</span>' : ''}</div></div></a>`; }).join('')
+      || '<div class="empty"><b>📭</b>No conversations here. New chats from your websites appear instantly.</div>';
+  }
+  async function openConversation(id, keepScroll) {
+    S.convId = id; S.unreadConvs.delete(id); navCounts();
+    document.getElementById('inbox')?.classList.add('has-conv');
+    const d = await api(O(`/conversations/${id}`));
+    const team = (await api(O('/team'))).members;
+    S.memberNames = Object.fromEntries(team.map((m) => [m.user_id, m.name]));
+    const canned = await api(O('/canned-responses')).then((r) => r.items).catch(() => []);
+    const c = d.conversation; const v = d.visitor || {};
+    document.querySelectorAll('#clist a').forEach((a) => a.classList.toggle('on', a.getAttribute('href') === `#/inbox/${id}`));
+    document.getElementById('chat').innerHTML = `<div class="hd"><a href="#/inbox" class="btn ghost sm mobile-nav">←</a><b>${esc(v.name || v.email || 'Visitor')}</b>${tag(c.status)}<span class="muted small">${esc(d.website?.name || '')}</span><span class="right"></span>
+<select id="asg" style="width:auto"><option value="">Unassigned</option>${team.map((m) => `<option value="${m.user_id}" ${m.user_id === c.assigned_user_id ? 'selected' : ''}>${esc(m.name)}${m.online ? ' 🟢' : ''}</option>`).join('')}</select>
+${has('chat_takeover') && can('manager') && c.assigned_user_id && c.assigned_user_id !== S.me.id ? '<button class="btn ghost sm" id="take">Take over</button>' : ''}
+${c.status !== 'closed' ? '<button class="btn ghost sm" id="close">Close</button>' : '<button class="btn ghost sm" id="reopen">Reopen</button>'}</div>
+<div class="msgs" id="msgs">${d.messages.map(msgHtml).join('')}</div><div class="typing" id="typing"></div>
+<div class="composer"><textarea id="reply" placeholder="Type a reply… (Enter to send, Shift+Enter for new line, / for canned responses)"></textarea><div class="row"><label class="inline small" style="margin:0"><input type="checkbox" id="note"> Internal note</label><span class="muted small" id="cannedhint"></span><button class="btn right" id="send">Send</button></div></div>`;
+    document.getElementById('pside').innerHTML = `<h3>Visitor</h3><div class="kv">${[['Name', v.name], ['Email', v.email], ['WhatsApp', v.phone], ['Country', v.country], ['Online', d.visitor_online ? '🟢 yes' : 'no'], ['Current page', v.current_url], ['Referrer', v.referrer], ['Page views', v.page_views], ['Visits', v.visits], ['Browser', (v.user_agent || '').slice(0, 60)]].map(([k, val]) => `<div><span>${k}</span><b>${esc(val ?? '—')}</b></div>`).join('')}</div>
+<h3 style="margin-top:16px">Tags</h3><input id="tags" value="${esc((c.tags || []).join(', '))}" placeholder="billing, vip">${d.contact ? `<p><a href="#/contacts/${d.contact.id}">Open CRM contact →</a></p>` : ''}
+${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}</p>` : ''}${v.id && can('manager') ? `<p><button class="btn ghost sm" id="ban">${v.banned ? 'Unban' : 'Ban'} visitor</button></p>` : ''}`;
+    const msgs = document.getElementById('msgs'); msgs.scrollTop = msgs.scrollHeight;
+    const reply = document.getElementById('reply'); if (!keepScroll) reply.focus();
+    const send = async () => {
+      const body = reply.value.trim(); if (!body) return;
+      reply.value = '';
+      try { await api(O(`/conversations/${id}/messages`), { method: 'POST', body: { body, is_internal_note: document.getElementById('note').checked } }); } catch (x) { reply.value = body; fail(x); }
+    };
+    document.getElementById('send').onclick = send;
+    let tt;
+    reply.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
+    reply.oninput = () => {
+      const m = reply.value.match(/^\/(\S*)$/);
+      const hint = document.getElementById('cannedhint');
+      if (m) { const hit = canned.filter((x) => x.shortcut.startsWith(m[1])).slice(0, 3); hint.innerHTML = hit.map((x) => `<a href="#" data-c="${esc(x.id)}">/${esc(x.shortcut)}</a>`).join(' '); hint.querySelectorAll('a').forEach((a) => a.onclick = (e) => { e.preventDefault(); reply.value = canned.find((x) => x.id === a.dataset.c).body; hint.innerHTML = ''; reply.focus(); }); }
+      else hint.innerHTML = '';
+      S.socket?.emit('typing', { conversation_id: id, typing: true }); clearTimeout(tt); tt = setTimeout(() => S.socket?.emit('typing', { conversation_id: id, typing: false }), 1500);
+    };
+    const patch = (b) => api(O(`/conversations/${id}`), { method: 'PATCH', body: b }).catch(fail);
+    document.getElementById('asg').onchange = (e) => patch({ assigned_user_id: e.target.value || null });
+    const cl = document.getElementById('close'); if (cl) cl.onclick = () => patch({ status: 'closed' });
+    const ro = document.getElementById('reopen'); if (ro) ro.onclick = () => patch({ status: 'open' });
+    const tk = document.getElementById('take'); if (tk) tk.onclick = () => api(O(`/conversations/${id}/takeover`), { method: 'POST' }).catch(fail);
+    document.getElementById('tags').onchange = (e) => patch({ tags: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) });
+    const bn = document.getElementById('ban'); if (bn) bn.onclick = async () => { await api(O(`/visitors/${v.id}/ban`), { method: 'POST', body: { banned: !v.banned } }); toast('Updated'); };
+  }
+  function msgHtml(m) {
+    const cls = m.is_internal_note ? 'note' : m.sender_type;
+    const who = m.sender_type === 'agent' ? (m.sender_id ? (S.memberNames?.[m.sender_id] || '') : (m.sender_name ? `${m.sender_name} · via Telegram` : '')) : '';
+    return `<div class="m ${cls}">${esc(m.body)}<small>${m.sender_type === 'bot' ? '🤖 ' : ''}${who ? `${esc(who)} · ` : ''}${m.is_internal_note ? 'Internal note · ' : ''}${new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</small></div>`;
+  }
+  function inboxOnMessage(conv, msg) {
+    if (conv.id === S.convId) {
+      const el = document.getElementById('msgs');
+      if (el && !el.querySelector(`[data-id="${msg.id}"]`)) { el.insertAdjacentHTML('beforeend', msgHtml(msg).replace('<div ', `<div data-id="${msg.id}" `)); el.scrollTop = el.scrollHeight; }
+      document.getElementById('typing').textContent = '';
+    }
+    refreshList();
+  }
+
+  // ------------------------------------------------------------------ visitors
+  views.visitors = async () => {
+    const d = await api(O('/visitors'));
+    const sites = Object.fromEntries((await api(O('/websites'))).websites.map((w) => [w.id, w.name]));
+    d.visitors.forEach((v) => { if (!S.visitors.has(v.id)) S.visitors.set(v.id, { visitor_id: v.id }); });
+    shell(`<div class="row"><h1>Live visitors</h1><span class="right muted">${d.visitors.length} online${d.limit !== null ? ` · plan tracks up to ${num(d.limit)} concurrently` : ''}</span></div>
+${table([['Visitor', (v) => esc(v.name || v.email || `Visitor ${v.id.slice(0, 6)}`)], ['Website', (v) => esc(sites[v.website_id] || '')], ['Current page', (v) => `<span title="${esc(v.current_url)}">${esc(v.current_title || v.current_url || '')}</span>`],
+      ['Pages', 'page_views'], ['Visits', 'visits'], ['Online', (v) => ago(v.online_since ? new Date(v.online_since).toISOString() : null)], ['', (v) => `<button class="btn sm" data-inv="${v.id}">Invite to chat</button>`]], d.visitors, { empty: 'No visitors are on your websites right now. This list updates in real time.' })}`);
+    document.querySelectorAll('[data-inv]').forEach((b) => b.onclick = () => formModal('Send a proactive invitation', [{ name: 'message', label: 'Message', type: 'textarea', value: 'Hi! 👋 Can we help you with anything?' }], (x) => api(O(`/visitors/${b.dataset.inv}/invite`), { method: 'POST', body: x }).then(() => toast('Invitation sent')), 'Send'));
+  };
+
+  // ------------------------------------------------------------------ contacts (CRM)
+  views.contacts = async (id) => {
+    if (id) {
+      const d = await api(O(`/contacts/${id}`)); const c = d.contact;
+      shell(`<a href="#/contacts">← Contacts</a><h1>${esc(c.name || c.email || 'Contact')}</h1><div class="grid g2"><div class="card"><form id="f">${[{ name: 'name', label: 'Name', value: c.name }, { name: 'email', label: 'Email', type: 'email', value: c.email }, { name: 'phone', label: 'Phone', value: c.phone },
+        { name: 'tags', label: 'Tags (comma separated)', value: c.tags.join(', ') }, { name: 'notes', label: 'Notes', type: 'textarea', value: c.notes }].map(UI.fieldHtml).join('')}<button class="btn">Save</button> <button type="button" class="btn danger" id="del">Delete</button></form></div>
+<div class="card"><h3>Conversations</h3>${d.conversations.map((x) => `<p><a href="#/inbox/${x.id}">${esc(x.subject || 'Conversation')}</a> ${tag(x.status)} <span class="muted small">${date(x.created_at)}</span></p>`).join('') || '<p class="muted">None</p>'}<h3>Attributes</h3><pre class="code">${esc(JSON.stringify(c.attributes, null, 2))}</pre></div></div>`);
+      document.getElementById('f').onsubmit = async (e) => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); b.tags = b.tags.split(',').map((s) => s.trim()).filter(Boolean); for (const k of ['email', 'name', 'phone', 'notes']) if (!b[k]) b[k] = null; await api(O(`/contacts/${id}`), { method: 'PATCH', body: b }).then(() => toast('Saved')).catch(fail); };
+      document.getElementById('del').onclick = async () => { if (confirm('Delete this contact?')) { await api(O(`/contacts/${id}`), { method: 'DELETE' }).catch(fail); location.hash = '#/contacts'; } };
+      return;
+    }
+    const { contacts } = await api(O('/contacts'));
+    shell(`<div class="row"><h1>Contacts</h1><button class="btn right" id="add">Add contact</button></div>${table([['Name', 'name'], ['Email', 'email'], ['Phone', 'phone'], ['Tags', (c) => c.tags.map((t) => tag(t)).join(' ')], ['Created', (c) => date(c.created_at)]], contacts, { onClick: (c) => location.hash = `#/contacts/${c.id}`, empty: 'Contacts are created automatically when visitors share their email.' })}`);
+    document.getElementById('add').onclick = () => formModal('Add contact', [{ name: 'name', label: 'Name' }, { name: 'email', label: 'Email', type: 'email' }, { name: 'phone', label: 'Phone' }], (b) => api(O('/contacts'), { method: 'POST', body: b }).then(() => views.contacts()));
+  };
+
+  // ------------------------------------------------------------------ analytics
+  views.analytics = async () => {
+    const q = new URLSearchParams(location.hash.split('?')[1] || '');
+    const days = q.get('days') || '30';
+    const d = await api(O(`/analytics?days=${days}`));
+    const fmtS = (s) => (s === null ? '—' : s < 60 ? `${s}s` : `${Math.round(s / 60)}m`);
+    const byDay = []; for (let i = d.days - 1; i >= 0; i--) { const k = new Date(Date.now() - i * 86400000).toISOString().slice(0, 10); byDay.push({ label: k.slice(5), value: d.conversations_by_day.find((x) => x.day === k)?.count || 0 }); }
+    shell(`<div class="row"><h1>Analytics</h1><div class="right row">${['7', '30', '90', '365'].map((x) => `<a class="btn ${x === days ? '' : 'ghost'} sm" href="#/analytics?days=${x}">${x === '365' ? '1 year' : `${x} days`}</a>`).join('')}</div></div>
+${d.limited ? '<div class="banner info" style="border-radius:10px;margin-bottom:12px">Your plan includes a 7-day summary. Upgrade for full reports. <a class="btn sm" href="#/billing">Upgrade</a></div>' : ''}
+<div class="grid g4">${stat('Conversations', num(d.conversations))}${stat('Avg first response', fmtS(d.avg_first_response_seconds))}${stat('Satisfaction', d.satisfaction ? `${d.satisfaction} / 5` : '—')}${stat('Missed (offline)', num(d.missed))}</div>
+<div class="card" style="margin-top:16px"><h3>Conversations per day</h3>${timeChart(byDay, { labelHead: 'Day', valueHead: 'Conversations' })}</div>
+<div class="grid g2">${d.team ? `<div class="card"><h3>Team performance</h3>${table([['Agent', 'name'], ['Chats', 'conversations'], ['Closed', 'closed'], ['First response', (r) => fmtS(r.avg_first_response_seconds)], ['CSAT', (r) => r.satisfaction ?? '—']], d.team)}</div>` : '<div class="card"><h3>Team performance</h3><p class="muted">Available on Professional and above.</p></div>'}
+${d.topics ? `<div class="card"><h3>Chat topics</h3>${hbars(d.topics.map((t) => ({ label: t.topic, value: t.count })), { labelHead: 'Topic', valueHead: 'Conversations' })}</div>` : '<div class="card"><h3>Chat topic insights</h3><p class="muted">Available on Professional and above.</p></div>'}</div>
+${d.conversion_radar ? `<div class="card"><h3>Conversion radar — engaged visitors who have not chatted</h3>${table([['Visitor', (v) => esc(v.name || v.email || v.id.slice(0, 8))], ['Page', 'current_url'], ['Page views', 'page_views'], ['Visits', 'visits'], ['Last seen', (v) => ago(v.last_seen_at)]], d.conversion_radar, { empty: 'No high-intent visitors right now.' })}</div>` : ''}`);
+  };
+
+  // ------------------------------------------------------------------ websites & widget
+  function widgetForm(w) {
+    const c = w.widget_config;
+    return `<form id="wf">${[{ name: 'title', label: 'Widget title', value: c.title }, { name: 'color_mode', label: 'Widget colours', type: 'select', value: c.color_mode || 'auto', options: [['auto', 'Match my website automatically (uses the colour below if none is found)'], ['custom', 'Always use the colour below']] }, { name: 'brand_color', label: 'Brand colour', type: 'color', value: c.brand_color }, { name: 'welcome_message', label: 'Welcome message', type: 'textarea', value: c.welcome_message, rows: 2 },
+      { name: 'offline_message', label: 'Offline message', type: 'textarea', value: c.offline_message, rows: 2 }, { name: 'position', label: 'Widget position', type: 'select', value: c.position, options: [['right', 'Bottom right'], ['left', 'Bottom left']] },
+      { name: 'agent_name', label: 'Agent / team display name', value: c.agent_name }, { name: 'agent_avatar_url', label: 'Agent photo URL', value: c.agent_avatar_url }, { name: 'logo_url', label: 'Business logo URL', value: c.logo_url },
+      { name: 'launcher_text', label: 'Greeting next to the chat button', value: c.launcher_text, placeholder: 'Hi! How can we help? 👋' }, { name: 'online_text', label: 'Online line under the greeting (empty = hide)', value: c.online_text ?? "We're online 24/7" }, { name: 'online_badge', label: 'Badge on the chat button (empty = hide)', value: c.online_badge ?? '24/7' }, { name: 'show_teaser', label: 'Show the greeting card next to the chat button', type: 'checkbox', value: c.show_teaser !== false }, { name: 'require_email_offline', label: 'Ask for email when offline', type: 'checkbox', value: c.require_email_offline }, { name: 'mobile_enabled', label: 'Show on mobile', type: 'checkbox', value: c.mobile_enabled }, { name: 'prechat_form', label: 'Ask new visitors for name + email or WhatsApp before chatting', type: 'checkbox', value: c.prechat_form !== false }].map(UI.fieldHtml).join('')}
+<button class="btn">Save widget</button></form>`;
+  }
+  function bindWidgetForm(w, after) {
+    const f = document.getElementById('wf');
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const b = UI.readForm(f, [{ name: 'title' }, { name: 'color_mode' }, { name: 'brand_color' }, { name: 'welcome_message', allowEmpty: true }, { name: 'offline_message', allowEmpty: true }, { name: 'position' }, { name: 'agent_name' }, { name: 'agent_avatar_url', allowEmpty: true }, { name: 'logo_url', allowEmpty: true }, { name: 'launcher_text', allowEmpty: true }, { name: 'online_text', allowEmpty: true }, { name: 'online_badge', allowEmpty: true }, { name: 'show_teaser', type: 'checkbox' }, { name: 'require_email_offline', type: 'checkbox' }, { name: 'mobile_enabled', type: 'checkbox' }, { name: 'prechat_form', type: 'checkbox' }]);
+      try { await api(O(`/websites/${w.id}/widget`), { method: 'PUT', body: b }); toast('Widget saved'); after?.(); } catch (x) { fail(x); }
+    };
+  }
+  async function renderInstall(w, el, onboarding) {
+    const d = await api(O(`/websites/${w.id}/install`));
+    el.innerHTML = `<pre class="code" id="snip">${esc(d.snippet)}</pre><button class="btn sm" id="copy">Copy snippet</button>
+<div class="grid g2" style="margin-top:14px">${Object.entries(d.methods).map(([, m]) => `<div class="card"><h3>${esc(m.title)}</h3><ol>${m.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>${m.plugin_snippet ? `<details><summary>Plugin code</summary><pre class="code">${esc(m.plugin_snippet)}</pre></details>` : ''}</div>`).join('')}</div>
+<div class="row"><button class="btn" id="verify">Verify installation</button><button class="btn ghost" id="dev">Email instructions to my developer</button>${onboarding ? '<button class="btn ghost" id="later">I will install later</button>' : ''}</div><p id="vres"></p>`;
+    document.getElementById('copy').onclick = () => navigator.clipboard.writeText(d.snippet).then(() => toast('Copied'));
+    document.getElementById('verify').onclick = async () => {
+      const r = await api(O(`/websites/${w.id}/verify`), { method: 'POST' });
+      document.getElementById('vres').innerHTML = `<span class="tag ${r.installed ? 'ok' : 'warn'}">${r.installed ? 'Installed ✓' : 'Not detected yet'}</span> ${esc(r.message)}`;
+      if (r.installed && onboarding) { await loadOrg(S.org.id); route(); }
+    };
+    document.getElementById('dev').onclick = () => formModal('Send instructions to your developer', [{ name: 'email', label: 'Developer email', type: 'email', required: true }, { name: 'note', label: 'Note', type: 'textarea' }], (b) => api(O(`/websites/${w.id}/send-instructions`), { method: 'POST', body: b }).then(() => toast('Sent')), 'Send');
+    const later = document.getElementById('later'); if (later) later.onclick = async () => { await api(O('/onboarding'), { method: 'POST', body: { step: 'installation', next: 7 } }); await loadOrg(S.org.id); route(); };
+  }
+  views.websites = async (id) => {
+    if (id) {
+      const { website: w } = await api(O(`/websites/${id}`));
+      const [{ businesses }, { departments }] = await Promise.all([api(O('/businesses')), api(O('/departments'))]);
+      shell(`<a href="#/websites">← Websites</a><div class="row"><h1>${esc(w.name)}</h1>${w.installed ? tag('installed', 'ok') : tag('not installed', 'warn')}</div>
+<div class="grid g2"><div><div class="card"><h3>Website</h3><form id="sf">${[{ name: 'name', label: 'Name', value: w.name, required: true }, { name: 'url', label: 'URL', value: w.url || '' },
+        { name: 'business_id', label: 'Business', type: 'select', value: w.business_id, options: businesses.map((b) => [b.id, b.name]) },
+        { name: 'department_id', label: 'Route chats to department', type: 'select', value: w.department_id || '', options: [['', 'Whole team (shared inbox)'], ...departments.map((x) => [x.id, x.name])] },
+        { name: 'allowed_origins', label: 'Allowed domains (comma separated, empty = any)', value: w.allowed_origins.join(', ') }].map(UI.fieldHtml).join('')}<button class="btn">Save</button> <button type="button" class="btn ghost" id="rot">Rotate widget key</button> <button type="button" class="btn danger" id="del">Delete</button></form></div>
+<div class="card"><h3>Widget appearance</h3>${widgetForm(w)}</div></div><div class="card"><h3>Installation</h3><div id="inst"></div></div></div>`);
+      bindWidgetForm(w);
+      renderInstall(w, document.getElementById('inst'));
+      document.getElementById('sf').onsubmit = async (e) => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); b.allowed_origins = b.allowed_origins.split(',').map((s) => s.trim()).filter(Boolean); b.department_id = b.department_id || null; if (!b.url) delete b.url; await api(O(`/websites/${id}`), { method: 'PATCH', body: b }).then(() => toast('Saved')).catch(fail); };
+      document.getElementById('rot').onclick = async () => { if (confirm('The old snippet will stop working. Continue?')) { await api(O(`/websites/${id}/rotate-key`), { method: 'POST' }); views.websites(id); } };
+      document.getElementById('del').onclick = async () => { if (confirm('Delete this website and all its conversations?')) { await api(O(`/websites/${id}`), { method: 'DELETE' }).catch(fail); location.hash = '#/websites'; } };
+      return;
+    }
+    const { websites } = await api(O('/websites'));
+    shell(`<div class="row"><h1>Websites</h1>${can('admin') ? '<button class="btn right" id="add">Add website</button>' : ''}</div>
+${table([['Name', 'name'], ['URL', 'url'], ['Platform', 'platform'], ['Status', (w) => (w.installed ? tag('installed', 'ok') : tag('not installed', 'warn'))], ['Last seen', (w) => (w.last_seen_at ? ago(w.last_seen_at) : '—')]], websites, { onClick: (w) => location.hash = `#/websites/${w.id}` })}
+<p class="muted small">Plan limit: ${S.ent.limits.max_websites ?? 'unlimited'} website(s).</p>`);
+    const add = document.getElementById('add');
+    if (add) add.onclick = async () => {
+      const { businesses } = await api(O('/businesses'));
+      formModal('Add website', [{ name: 'name', label: 'Website name', required: true }, { name: 'url', label: 'URL', type: 'url' }, { name: 'business_id', label: 'Business', type: 'select', options: businesses.map((b) => [b.id, b.name]) },
+        { name: 'platform', label: 'Platform', type: 'select', options: [['custom', 'Custom'], ['wordpress', 'WordPress'], ['woocommerce', 'WooCommerce'], ['shopify', 'Shopify'], ['gtm', 'Google Tag Manager'], ['other', 'Other']] }],
+      async (b) => { const r = await api(O('/websites'), { method: 'POST', body: b }); location.hash = `#/websites/${r.website.id}`; });
+    };
+  };
+
+  // ------------------------------------------------------------------ businesses
+  views.businesses = async () => {
+    const { businesses } = await api(O('/businesses'));
+    const { websites } = await api(O('/websites'));
+    shell(`<div class="row"><h1>Businesses</h1>${can('admin') ? '<button class="btn right" id="add">Add business</button>' : ''}</div><p class="muted">Each business has its own websites and widget branding. Your team answers all of them from one shared inbox.</p>
+${table([['Name', 'name'], ['Category', 'category'], ['Websites', (b) => websites.filter((w) => w.business_id === b.id).length], ['', (b) => (can('admin') ? `<button class="btn ghost sm" data-e="${b.id}">Edit</button> <button class="btn ghost sm" data-d="${b.id}">Delete</button>` : '')]], businesses)}
+<p class="muted small">Plan limit: ${S.ent.limits.max_businesses ?? 'unlimited'} business(es).</p>`);
+    const fields = (b = {}) => [{ name: 'name', label: 'Name', value: b.name, required: true }, { name: 'category', label: 'Category', value: b.category }];
+    const add = document.getElementById('add'); if (add) add.onclick = () => formModal('Add business', fields(), (b) => api(O('/businesses'), { method: 'POST', body: b }).then(() => views.businesses()));
+    document.querySelectorAll('[data-e]').forEach((x) => x.onclick = () => formModal('Edit business', fields(businesses.find((b) => b.id === x.dataset.e)), (b) => api(O(`/businesses/${x.dataset.e}`), { method: 'PATCH', body: b }).then(() => views.businesses())));
+    document.querySelectorAll('[data-d]').forEach((x) => x.onclick = () => confirm('Delete this business and its websites?') && api(O(`/businesses/${x.dataset.d}`), { method: 'DELETE' }).then(() => views.businesses()).catch(fail));
+  };
+
+  // ------------------------------------------------------------------ team
+  views.team = async () => {
+    const [t, { departments }] = await Promise.all([api(O('/team')), api(O('/departments'))]);
+    const depName = (id) => departments.find((d) => d.id === id)?.name || '—';
+    shell(`<div class="row"><h1>Team</h1>${can('admin') ? '<button class="btn right" id="inv">Invite member</button>' : ''}</div>
+${table([['Name', (m) => `${m.online ? '🟢' : '⚪'} ${esc(m.name)}`], ['Email', 'email'], ['Role', (m) => tag(m.role)], ['Department', (m) => esc(depName(m.department_id))], ['Status', (m) => esc(m.availability)], ['', (m) => (can('admin') && m.role !== 'owner' ? `<button class="btn ghost sm" data-e="${m.id}">Edit</button> <button class="btn ghost sm" data-r="${m.id}">Remove</button>` : '')]], t.members)}
+${t.invitations.length ? `<h3>Pending invitations</h3>${table([['Email', 'email'], ['Role', 'role'], ['Expires', (i) => date(i.expires_at)], ['', (i) => `<button class="btn ghost sm" data-x="${i.id}">Revoke</button>`]], t.invitations)}` : ''}
+<div class="row" style="margin-top:20px"><h1>Departments</h1>${can('admin') ? '<button class="btn right ghost" id="dep">Add department</button>' : ''}</div>
+${table([['Name', 'name'], ['Description', 'description'], ['Members', (d) => t.members.filter((m) => m.department_id === d.id).length], ['', (d) => (can('admin') ? `<button class="btn ghost sm" data-dd="${d.id}">Delete</button>` : '')]], departments, { empty: 'No departments. All agents share one inbox.' })}
+<p class="muted small">Seats used: ${t.members.length + t.invitations.length} / ${S.ent.limits.max_agents ?? 'unlimited'}. Need more? Buy additional agents in Billing.</p>`);
+    const depOpts = [['', '— none —'], ...departments.map((d) => [d.id, d.name])];
+    const inv = document.getElementById('inv'); if (inv) inv.onclick = () => formModal('Invite a team member', [{ name: 'email', label: 'Email', type: 'email', required: true }, { name: 'role', label: 'Role', type: 'select', options: [['agent', 'Agent — answers chats'], ['manager', 'Manager — supervises & reports'], ['admin', 'Admin — full access']] }, { name: 'department_id', label: 'Department', type: 'select', options: depOpts, nullable: true }],
+      (b) => api(O('/invitations'), { method: 'POST', body: b }).then(() => { toast('Invitation sent'); views.team(); }), 'Send invitation');
+    const dep = document.getElementById('dep'); if (dep) dep.onclick = () => formModal('Add department', [{ name: 'name', label: 'Name', required: true }, { name: 'description', label: 'Description' }], (b) => api(O('/departments'), { method: 'POST', body: b }).then(() => views.team()));
+    document.querySelectorAll('[data-e]').forEach((x) => x.onclick = () => { const m = t.members.find((y) => y.id === x.dataset.e); formModal(`Edit ${m.name}`, [{ name: 'role', label: 'Role', type: 'select', value: m.role, options: [['agent', 'Agent'], ['manager', 'Manager'], ['admin', 'Admin']] }, { name: 'department_id', label: 'Department', type: 'select', value: m.department_id || '', options: depOpts, nullable: true }, { name: 'max_concurrent_chats', label: 'Max concurrent chats', type: 'number', value: m.max_concurrent_chats }], (b) => api(O(`/team/${m.id}`), { method: 'PATCH', body: b }).then(() => views.team())); });
+    document.querySelectorAll('[data-r]').forEach((x) => x.onclick = () => confirm('Remove this member?') && api(O(`/team/${x.dataset.r}`), { method: 'DELETE' }).then(() => views.team()).catch(fail));
+    document.querySelectorAll('[data-x]').forEach((x) => x.onclick = () => api(O(`/invitations/${x.dataset.x}`), { method: 'DELETE' }).then(() => views.team()));
+    document.querySelectorAll('[data-dd]').forEach((x) => x.onclick = () => api(O(`/departments/${x.dataset.dd}`), { method: 'DELETE' }).then(() => views.team()));
+  };
+
+  // ------------------------------------------------------------------ generic collection views
+  async function collectionView({ title, path, intro, feature, columns, fields, toBody = (b) => b, reload }) {
+    if (feature && !has(feature)) { shell(`<h1>${esc(title)}</h1><div class="card"><p>${esc(intro)}</p><p>This feature is not included in your <b>${esc(S.ent.plan.name)}</b> plan.</p><a class="btn" href="#/billing">Upgrade</a></div>`); return; }
+    const { items } = await api(O(`/${path}`));
+    shell(`<div class="row"><h1>${esc(title)}</h1><button class="btn right" id="add">Add</button></div><p class="muted">${esc(intro)}</p>${table([...columns, ['', (r) => `<button class="btn ghost sm" data-e="${r.id}">Edit</button> <button class="btn ghost sm" data-d="${r.id}">Delete</button>`]], items)}`);
+    const go = reload || (() => collectionView({ title, path, intro, feature, columns, fields, toBody }));
+    document.getElementById('add').onclick = async () => formModal(`Add — ${title}`, await fields(), (b) => api(O(`/${path}`), { method: 'POST', body: toBody(b) }).then(go));
+    document.querySelectorAll('[data-e]').forEach((x) => x.onclick = async () => formModal(`Edit — ${title}`, await fields(items.find((i) => i.id === x.dataset.e)), (b) => api(O(`/${path}/${x.dataset.e}`), { method: 'PATCH', body: toBody(b) }).then(go)));
+    document.querySelectorAll('[data-d]').forEach((x) => x.onclick = () => confirm('Delete?') && api(O(`/${path}/${x.dataset.d}`), { method: 'DELETE' }).then(go).catch(fail));
+  }
+  const siteOpts = async () => [['', 'All websites'], ...(await api(O('/websites'))).websites.map((w) => [w.id, w.name])];
+  views.campaigns = () => collectionView({
+    title: 'Proactive campaigns', path: 'campaigns', feature: 'campaigns', intro: 'Start conversations automatically based on visitor behaviour.',
+    columns: [['Name', 'name'], ['Trigger', (c) => `${esc(c.trigger?.type)} ${esc(c.trigger?.value ?? '')}`], ['Shown', 'shown_count'], ['Engaged', 'engaged_count'], ['Active', (c) => (c.is_active ? tag('active') : tag('paused'))]],
+    fields: async (c = {}) => [{ name: 'name', label: 'Name', value: c.name, required: true }, { name: 'website_id', label: 'Website', type: 'select', value: c.website_id || '', options: await siteOpts(), nullable: true }, { name: 'message', label: 'Message', type: 'textarea', value: c.message, required: true },
+      { name: 'trigger_type', label: 'Trigger', type: 'select', value: c.trigger?.type, options: [['time_on_page', 'Time on page (seconds)'], ['url_match', 'URL contains'], ['page_views', 'Page views at least'], ['returning_visitor', 'Returning visitor'], ['exit_intent', 'Exit intent']] }, { name: 'trigger_value', label: 'Trigger value', value: c.trigger?.value ?? '30' }, { name: 'is_active', label: 'Active', type: 'checkbox', value: c.is_active ?? true }],
+    toBody: ({ trigger_type, trigger_value, ...b }) => ({ ...b, trigger: { type: trigger_type, value: /^\d+$/.test(trigger_value || '') ? Number(trigger_value) : trigger_value } }),
+  });
+  views.automations = () => collectionView({
+    title: 'Automation rules', path: 'automations', feature: 'automation', intro: 'When an event happens and all conditions match, run the actions. Rules with more than 2 conditions/actions need Advanced automation.',
+    columns: [['Name', 'name'], ['Event', 'event'], ['Conditions', (a) => (a.conditions || []).length], ['Actions', (a) => (a.actions || []).map((x) => x.type).join(', ')], ['Runs', 'run_count'], ['Active', (a) => (a.is_active ? tag('active') : tag('paused'))]],
+    fields: async (a = {}) => [{ name: 'name', label: 'Name', value: a.name, required: true }, { name: 'event', label: 'Event', type: 'select', value: a.event, options: [['conversation.created', 'Conversation started'], ['message.received', 'Message received']] },
+      { name: 'website_id', label: 'Website', type: 'select', value: a.website_id || '', options: await siteOpts(), nullable: true },
+      { name: 'conditions', label: 'Conditions (JSON)', type: 'json', value: a.conditions || [{ field: 'message.body', op: 'contains', value: 'price' }], help: 'Fields: message.body, visitor.current_url, visitor.country, website.id. Ops: contains, not_contains, equals, starts_with' },
+      { name: 'actions', label: 'Actions (JSON)', type: 'json', value: a.actions || [{ type: 'add_tag', value: 'sales' }], help: 'Types: assign_department, assign_user, send_message, add_tag, close, enable_bot, webhook' }, { name: 'is_active', label: 'Active', type: 'checkbox', value: a.is_active ?? true }],
+  });
+  views.canned = () => collectionView({
+    title: 'Canned responses', path: 'canned-responses', intro: 'Type / followed by the shortcut in the inbox to insert a saved reply.',
+    columns: [['Shortcut', (c) => `/${esc(c.shortcut)}`], ['Response', (c) => esc(c.body.slice(0, 100))]],
+    fields: async (c = {}) => [{ name: 'shortcut', label: 'Shortcut', value: c.shortcut, required: true }, { name: 'body', label: 'Response', type: 'textarea', value: c.body, required: true }],
+  });
+  views.ai = () => collectionView({
+    title: 'AI chatbot knowledge base', path: 'knowledge', feature: 'ai_chatbot', intro: 'The AI assistant answers visitors from these articles when no agent is available, and hands over to your team when it is unsure. Each workspace has its own private knowledge base.',
+    columns: [['Title', 'title'], ['Content', (k) => esc(k.body.slice(0, 120))]],
+    fields: async (k = {}) => [{ name: 'title', label: 'Title / question', value: k.title, required: true }, { name: 'body', label: 'Answer / content', type: 'textarea', rows: 8, value: k.body, required: true }, { name: 'website_id', label: 'Website', type: 'select', value: k.website_id || '', options: await siteOpts(), nullable: true }],
+  });
+  views.integrations = async () => {
+    await integrationsList();
+    const content = document.querySelector('.content'); if (!content) return;
+    const tgData = await api(O('/telegram')).catch(() => null); if (!tgData) return;
+    const sites = await siteOpts();
+    const siteName = (id) => (sites.find(([v]) => v === (id || '')) || [null, 'All websites'])[1];
+    const card = document.createElement('div'); card.className = 'card';
+    card.innerHTML = `<div class="row"><h3>✈️ Telegram</h3><button class="btn sm right" id="tg-add">Connect a Telegram bot</button></div>
+<p class="muted">Get every website visitor message in Telegram, and answer by replying to it — the reply appears in the visitor's chat window.</p>
+${tgData.items.length ? tgData.items.map((i) => `<div class="card" style="margin:10px 0"><div class="row"><b>@${esc(i.bot_username)}</b> ${i.connected ? tag(`linked to ${i.chat_title}`, 'ok') : tag('waiting for /connect', 'warn')} ${i.is_active ? '' : tag('paused')}<span class="muted small">· ${esc(siteName(i.website_id))}</span>
+<span class="right"></span>${i.connected ? `<button class="btn ghost sm" data-tgt="${i.id}">Send test</button>` : ''} <button class="btn ghost sm" data-tgp="${i.id}" data-a="${i.is_active ? 0 : 1}">${i.is_active ? 'Pause' : 'Resume'}</button> <button class="btn ghost sm" data-tgd="${i.id}">Disconnect</button></div>
+${i.privacy_warning ? `<p class="err">⚠️ Telegram "Group Privacy" is on for @${esc(i.bot_username)}, so typed messages in the group don't reach it (only Replies do). Fix: @BotFather → /mybots → @${esc(i.bot_username)} → Bot Settings → Group Privacy → Turn off. Then remove and re-add the bot to the group (or make it an admin) and send this again:</p><pre class="code">${esc(i.connect_command)}</pre>` : ''}${i.connected ? '' : `<p>Last step: add <b>@${esc(i.bot_username)}</b> to your team's Telegram group (or open a private chat with it) and send this message:</p><pre class="code">${esc(i.connect_command)}</pre><p class="muted small">This page updates once the chat is linked.</p>`}</div>`).join('')
+  : `<ol class="small"><li>In Telegram, open <b>@BotFather</b>, send <code>/newbot</code>, choose a name, and copy the <b>bot token</b> it gives you.</li><li>Click <b>Connect a Telegram bot</b> and paste the token.</li><li>Add the bot to your team's Telegram group and send the <code>/connect</code> command shown here.</li></ol>`}
+${tgData.mode === 'polling' ? '<p class="muted small">Running in local mode: messages are fetched every few seconds. On a public https server, Telegram delivers them instantly by webhook.</p>' : ''}`;
+    content.insertBefore(card, content.children[2] || null);
+    document.getElementById('tg-add').onclick = () => formModal('Connect a Telegram bot', [{ name: 'bot_token', label: 'Bot token from @BotFather', required: true, help: 'Looks like 123456789:AAH…  Keep it secret.' }, { name: 'website_id', label: 'Forward messages from', type: 'select', options: sites, nullable: true }],
+      (b) => api(O('/telegram'), { method: 'POST', body: b }).then(() => views.integrations()), 'Connect');
+    card.querySelectorAll('[data-tgt]').forEach((x) => x.onclick = () => api(O(`/telegram/${x.dataset.tgt}/test`), { method: 'POST' }).then(() => toast('Test message sent to Telegram')).catch(fail));
+    card.querySelectorAll('[data-tgp]').forEach((x) => x.onclick = () => api(O(`/telegram/${x.dataset.tgp}`), { method: 'PATCH', body: { is_active: x.dataset.a === '1' } }).then(() => views.integrations()).catch(fail));
+    card.querySelectorAll('[data-tgd]').forEach((x) => x.onclick = () => confirm('Disconnect this Telegram bot?') && api(O(`/telegram/${x.dataset.tgd}`), { method: 'DELETE' }).then(() => views.integrations()).catch(fail));
+    if (tgData.items.some((i) => !i.connected)) setTimeout(() => { if (location.hash.startsWith('#/integrations') && document.body.contains(card)) views.integrations(); }, 5000);
+    await emailCard(content, card);
+  };
+
+  /** Workspace mailbox (SMTP, e.g. cPanel): replies to visitors who left, transcripts, team alerts. */
+  async function emailCard(content, after) {
+    const s = await api(O('/email-settings')).catch(() => null); if (!s) return;
+    const card = document.createElement('div'); card.className = 'card';
+    const yes = (v) => (v ? '✅' : '—');
+    card.innerHTML = `<div class="row"><h3>📧 Email (SMTP)</h3>${s.configured ? `${s.is_active ? tag('connected', 'ok') : tag('paused')}${s.last_error ? tag('last send failed', 'bad') : ''}` : ''}
+<span class="right"></span>${s.configured ? `<button class="btn ghost sm" id="em-test">Send test email</button> <button class="btn ghost sm" id="em-pause">${s.is_active ? 'Pause' : 'Resume'}</button> <button class="btn ghost sm" id="em-del">Remove</button> ` : ''}<button class="btn sm" id="em-edit">${s.configured ? 'Edit settings' : 'Connect your mailbox'}</button></div>
+<p class="muted">Send emails from your own address (for example <b>support@yourdomain.com</b> from cPanel). Customers who leave the website get your team's replies by email, and you can send them a copy of the chat.</p>
+${s.configured ? `<div class="kv" style="max-width:560px">
+<div><span>Sends as</span><b>${esc(s.from_name ? `${s.from_name} <${s.from_email}>` : s.from_email)}</b></div>
+<div><span>Mail server</span><b>${esc(s.host)}:${esc(s.port)} · ${esc({ ssl: 'SSL/TLS', starttls: 'STARTTLS', none: 'no encryption' }[s.security])}</b></div>
+<div><span>Replies go to</span><b>${esc(s.reply_to || s.from_email)}</b></div>
+<div><span>Email replies to customers who left</span><b>${yes(s.email_visitors !== false)}</b></div>
+<div><span>Send chat transcript when resolved</span><b>${yes(s.send_transcripts)}</b></div>
+<div><span>Team alerts from this mailbox</span><b>${yes(s.notify_team !== false)}</b></div></div>
+${s.last_error ? `<p class="small" style="color:var(--bad)">⚠️ ${esc(s.last_error)}</p>` : ''}`
+  : `<ol class="small"><li>In <b>cPanel → Email Accounts</b>, create a mailbox (e.g. support@yourdomain.com), then open <b>Connect Devices</b> to see the outgoing (SMTP) server.</li>
+<li>Click <b>Connect your mailbox</b> and enter: host (e.g. <code>mail.yourdomain.com</code>), port <b>465</b> with <b>SSL/TLS</b>, username = the full email address, and the mailbox password.</li>
+<li>We test the connection before saving. Then use <b>Send test email</b>.</li></ol>`}`;
+    content.insertBefore(card, after.nextSibling);
+
+    const fields = [
+      { name: 'host', label: 'SMTP host', value: s.host || '', required: true, placeholder: 'mail.yourdomain.com', help: 'cPanel → Email Accounts → Connect Devices → "Outgoing Server".' },
+      { name: 'port', label: 'Port', type: 'number', value: s.port || 465, required: true },
+      { name: 'security', label: 'Security', type: 'select', value: s.security || 'ssl', options: [['ssl', 'SSL/TLS (port 465 — recommended for cPanel)'], ['starttls', 'STARTTLS (port 587)'], ['none', 'None (not recommended)']] },
+      { name: 'username', label: 'Username', value: s.username || '', placeholder: 'support@yourdomain.com', help: 'Usually the full email address.' },
+      { name: 'password', label: s.has_password ? 'Password (leave empty to keep the saved one)' : 'Password', type: 'password', value: '' },
+      { name: 'from_email', label: 'Send from (email address)', type: 'email', value: s.from_email || '', required: true, placeholder: 'support@yourdomain.com' },
+      { name: 'from_name', label: 'Sender name', value: s.from_name || S.org.name, placeholder: 'POSSystem.lk Support' },
+      { name: 'reply_to', label: 'Customer replies go to (optional)', type: 'email', value: s.reply_to || '', allowEmpty: true, help: 'Leave empty to receive replies at the "send from" address.' },
+      { name: 'email_visitors', label: 'Email our replies to customers who have left the website', type: 'checkbox', value: s.email_visitors !== false },
+      { name: 'send_transcripts', label: 'Email the customer a copy of the chat when it is resolved', type: 'checkbox', value: !!s.send_transcripts },
+      { name: 'notify_team', label: 'Send team alerts (new offline messages) from this mailbox', type: 'checkbox', value: s.notify_team !== false },
+      { name: 'allow_invalid_cert', label: 'Allow server certificates that don\'t match the host name (some shared cPanel servers)', type: 'checkbox', value: !!s.allow_invalid_cert },
+    ];
+    document.getElementById('em-edit').onclick = () => formModal(s.configured ? 'Email (SMTP) settings' : 'Connect your mailbox', fields, async (b) => {
+      if (!b.password) delete b.password;
+      if (!b.username) delete b.username;
+      await api(O('/email-settings'), { method: 'PUT', body: b });
+      toast('✅ Mailbox connected — the login was checked successfully'); views.integrations();
+    }, 'Test & save');
+    if (!s.configured) return;
+    document.getElementById('em-test').onclick = () => formModal('Send a test email', [{ name: 'to', label: 'Send to', type: 'email', required: true, value: S.me.email }],
+      (b) => api(O('/email-settings/test'), { method: 'POST', body: b }).then(() => toast(`Test email sent to ${b.to}`)), 'Send');
+    document.getElementById('em-pause').onclick = () => api(O('/email-settings'), { method: 'PATCH', body: { is_active: !s.is_active } }).then(() => views.integrations()).catch(fail);
+    document.getElementById('em-del').onclick = () => confirm('Remove the mailbox? Emails will no longer be sent from your address.') && api(O('/email-settings'), { method: 'DELETE' }).then(() => views.integrations()).catch(fail);
+  }
+  const integrationsList = () => collectionView({
+    title: 'Integrations', path: 'integrations', intro: 'Connect WhatsApp (Business plan), Shopify/WooCommerce (Professional), Slack and more.', reload: () => views.integrations(),
+    columns: [['Type', 'type'], ['Active', (i) => (i.is_active ? tag('active') : tag('paused'))], ['Created', (i) => date(i.created_at)]],
+    fields: async (i = {}) => [{ name: 'type', label: 'Integration', type: 'select', value: i.type, options: [['slack', 'Slack'], ['zapier', 'Zapier'], ['shopify', 'Shopify'], ['woocommerce', 'WooCommerce'], ['whatsapp', 'WhatsApp'], ['messenger', 'Messenger'], ['email', 'Email']] }, { name: 'website_id', label: 'Website', type: 'select', value: i.website_id || '', options: await siteOpts(), nullable: true }, { name: 'config', label: 'Configuration (JSON)', type: 'json', value: i.config || {} }, { name: 'is_active', label: 'Active', type: 'checkbox', value: i.is_active ?? true }],
+  });
+
+  views.developers = async () => {
+    const [keys, hooks] = await Promise.all([api(O('/api-keys')).catch(() => ({ items: [] })), api(O('/webhooks')).catch(() => ({ items: [], events: [] }))]);
+    shell(`<h1>API & webhooks</h1><div class="card"><div class="row"><h3>API keys</h3><button class="btn sm right" id="ak">Create key</button></div><p class="muted small">Use with the <a href="/docs/rest-api" target="_blank">REST API</a>. ${S.ent.limits.monthly_api_calls ? `${num(S.ent.limits.monthly_api_calls)} calls/month on your plan.` : ''}</p>
+${table([['Name', 'name'], ['Prefix', 'prefix'], ['Last used', (k) => (k.last_used_at ? ago(k.last_used_at) : 'never')], ['', (k) => `<button class="btn ghost sm" data-k="${k.id}">Revoke</button>`]], keys.items, { empty: 'No API keys.' })}</div>
+<div class="card"><div class="row"><h3>Webhooks</h3><button class="btn sm right" id="wh">Add endpoint</button></div><p class="muted small">Events: ${esc(hooks.events.join(', '))}. Verify the X-Applantics-Signature header — see <a href="/docs/webhooks" target="_blank">docs</a>.</p>
+${table([['URL', 'url'], ['Events', (w) => esc(w.events.join(', ') || 'all')], ['Secret', (w) => `<code>${esc(w.secret.slice(0, 12))}…</code>`], ['Failures', 'failure_count'], ['', (w) => `<button class="btn ghost sm" data-w="${w.id}">Delete</button>`]], hooks.items, { empty: 'No webhooks.' })}</div>`);
+    document.getElementById('ak').onclick = () => formModal('Create API key', [{ name: 'name', label: 'Name', required: true }], async (b) => { const r = await api(O('/api-keys'), { method: 'POST', body: b }); modal('Your new API key', `<p>Copy it now — it will not be shown again.</p><pre class="code">${esc(r.key)}</pre>`); views.developers(); });
+    document.getElementById('wh').onclick = () => formModal('Add webhook', [{ name: 'url', label: 'Endpoint URL', type: 'url', required: true }, { name: 'events', label: 'Events (comma separated, empty = all)' }], (b) => api(O('/webhooks'), { method: 'POST', body: { url: b.url, events: (b.events || '').split(',').map((s) => s.trim()).filter(Boolean) } }).then(() => views.developers()));
+    document.querySelectorAll('[data-k]').forEach((x) => x.onclick = () => api(O(`/api-keys/${x.dataset.k}`), { method: 'DELETE' }).then(() => views.developers()));
+    document.querySelectorAll('[data-w]').forEach((x) => x.onclick = () => api(O(`/webhooks/${x.dataset.w}`), { method: 'DELETE' }).then(() => views.developers()));
+  };
+
+  views.branding = async () => {
+    const b = S.org.branding || {};
+    const domains = has('custom_domains') ? (await api(O('/domains'))).items : [];
+    shell(`<h1>Branding & white-label</h1><div class="grid g2"><div class="card"><h3>Workspace branding</h3>${has('custom_branding') || has('white_label') ? `<form id="bf">${[{ name: 'brand_name', label: 'Brand name', value: b.brand_name }, { name: 'logo_url', label: 'Logo URL', value: b.logo_url }, { name: 'primary_color', label: 'Primary colour', type: 'color', value: b.primary_color || '#2563eb' },
+      ...(has('white_label') ? [{ name: 'dashboard_title', label: 'Dashboard title (white-label)', value: b.dashboard_title }, { name: 'powered_by_text', label: 'Widget footer text (white-label)', value: b.powered_by_text }, { name: 'powered_by_url', label: 'Widget footer link', value: b.powered_by_url }] : [])].map(UI.fieldHtml).join('')}<button class="btn">Save</button></form>` : '<p>Custom branding is available on the Business plan; full white-label on Enterprise.</p><a class="btn" href="#/billing">Upgrade</a>'}
+<p class="muted small">Platform branding in the widget: ${has('remove_branding') || has('white_label') ? 'removed ✓' : 'shown (remove on Professional+)'}</p></div>
+<div class="card"><h3>Custom domains</h3>${has('custom_domains') ? `${table([['Domain', 'domain'], ['Verified', (d) => (d.verified_at ? tag('verified', 'ok') : `<code>${esc(d.verification_token)}</code> <button class="btn sm" data-v="${d.id}">Verify</button>`)]], domains, { empty: 'No custom domains.' })}<button class="btn ghost" id="ad">Add domain</button>` : '<p class="muted">Available on Enterprise.</p>'}</div></div>`);
+    const f = document.getElementById('bf'); if (f) f.onsubmit = async (e) => { e.preventDefault(); const body = Object.fromEntries(new FormData(f)); for (const k in body) if (!body[k]) delete body[k]; await api(O('/branding'), { method: 'PUT', body }).then(async () => { toast('Saved'); await loadOrg(S.org.id); }).catch(fail); };
+    const ad = document.getElementById('ad'); if (ad) ad.onclick = () => formModal('Add custom domain', [{ name: 'domain', label: 'Domain', placeholder: 'chat.example.com', required: true }], async (x) => { const r = await api(O('/domains'), { method: 'POST', body: x }); modal('DNS setup', `<p>${esc(r.instructions)}</p>`); views.branding(); });
+    document.querySelectorAll('[data-v]').forEach((x) => x.onclick = async () => { const r = await api(O(`/domains/${x.dataset.v}/verify`), { method: 'POST' }); toast(r.verified ? 'Domain verified' : 'TXT record not found yet', !r.verified); views.branding(); });
+  };
+
+  // ------------------------------------------------------------------ agency clients
+  views.clients = async () => {
+    if (!S.org.is_agency) { shell('<h1>Agency clients</h1><div class="card">This workspace is not an agency. <a href="/partners">Apply to the partner programme</a>.</div>'); return; }
+    const { clients } = await api(O('/clients'));
+    const team = (await api(O('/team'))).members;
+    shell(`<div class="row"><h1>Client workspaces</h1><button class="btn right" id="add">New client workspace</button></div><p class="muted">Each client is fully isolated. Agency owners and admins can open any client from the workspace switcher; assign agents to individual clients below.</p>
+${table([['Client', 'name'], ['Status', (c) => tag(c.lifecycle_status)], ['Websites', 'websites'], ['Agents', 'agents'], ['Chats (30d)', 'conversations_30d'], ['', (c) => `<button class="btn ghost sm" data-a="${c.id}">Assign agent</button> <button class="btn ghost sm" data-o="${c.id}">Open</button>`]], clients, { empty: 'No clients yet.' })}
+<div class="card"><h3>Combined reporting</h3><div class="grid g3">${stat('Clients', clients.length)}${stat('Websites', num(clients.reduce((t, c) => t + c.websites, 0)))}${stat('Conversations (30d)', num(clients.reduce((t, c) => t + c.conversations_30d, 0)))}</div></div>`);
+    document.getElementById('add').onclick = () => formModal('New client workspace', [{ name: 'name', label: 'Client name', required: true }, { name: 'max_websites', label: 'Max websites for this client (empty = agency limit)', type: 'number' }, { name: 'max_agents', label: 'Max agents for this client', type: 'number' }],
+      async (b) => { const cl = {}; if (b.max_websites !== undefined) cl.max_websites = b.max_websites; if (b.max_agents !== undefined) cl.max_agents = b.max_agents; await api(O('/clients'), { method: 'POST', body: { name: b.name, client_limits: cl } }); S.orgs = (await api('/api/auth/me')).organizations; views.clients(); });
+    document.querySelectorAll('[data-a]').forEach((x) => x.onclick = () => formModal('Assign agent to client', [{ name: 'user_id', label: 'Team member', type: 'select', options: team.map((m) => [m.user_id, `${m.name} (${m.email})`]) }, { name: 'role', label: 'Role in client', type: 'select', options: [['agent', 'Agent'], ['manager', 'Manager'], ['admin', 'Admin']] }], (b) => api(O(`/clients/${x.dataset.a}/agents`), { method: 'POST', body: b }).then(() => { toast('Assigned'); views.clients(); })));
+    document.querySelectorAll('[data-o]').forEach((x) => x.onclick = async () => { await loadOrg(x.dataset.o); S.orgs = (await api('/api/auth/me')).organizations; location.hash = '#/inbox'; route(); });
+  };
+
+  // ------------------------------------------------------------------ billing
+  views.billing = async () => {
+    const [b, u] = await Promise.all([api(O('/billing')), api(O('/usage'))]);
+    const sub = b.entitlements.subscription; const plan = b.entitlements.plan;
+    const st = { cur: sub?.currency && sub.currency !== 'USD' ? sub.currency : b.default_currency, int: sub?.interval === 'year' ? 'year' : 'month' };
+    const draw = () => {
+      document.getElementById('plans').innerHTML = b.plans.map((p) => {
+        const pr = p.prices.find((x) => x.currency === st.cur && x.interval === st.int);
+        const cur = plan?.code === p.code;
+        return `<div class="plan ${cur ? 'cur' : ''}"><b>${esc(p.name)}</b><div class="pr">${p.is_free ? 'Free' : p.contact_sales ? 'Custom' : pr ? money(pr.amount, st.cur) : '—'}${pr && !p.is_free ? `<span class="muted small">/${st.int === 'year' ? 'yr' : 'mo'}</span>` : ''}</div>
+<ul class="small">${p.highlights.slice(0, 6).map((h) => `<li>${esc(h)}</li>`).join('')}</ul>${cur ? '<span class="tag ok">Current plan</span>' : p.contact_sales ? '<a class="btn ghost sm" href="/contact" target="_blank">Contact sales</a>' : can('admin') ? `<button class="btn sm" data-p="${p.code}">${p.is_free ? 'Downgrade' : 'Choose'}</button>${!b.trial_used && p.trial_days ? ` <button class="btn ghost sm" data-t="${p.code}">Free trial</button>` : ''}` : ''}</div>`;
+      }).join('');
+      document.querySelectorAll('[data-p]').forEach((x) => x.onclick = () => choose(x.dataset.p));
+      document.querySelectorAll('[data-t]').forEach((x) => x.onclick = () => api(O('/billing/trial'), { method: 'POST', body: { plan_code: x.dataset.t } }).then(async () => { toast('Trial started'); await loadOrg(S.org.id); views.billing(); }).catch(fail));
+    };
+    const choose = async (code) => {
+      const body = { plan_code: code, interval: st.int, currency: st.cur };
+      let q; try { q = await api(O('/billing/quote'), { method: 'POST', body }); } catch (x) { return fail(x); }
+      const providers = b.providers.filter((p) => p.currencies.includes(st.cur));
+      modal(q.kind === 'downgrade' ? 'Confirm downgrade' : 'Confirm your plan', `${q.kind === 'downgrade' ? `<p>Your plan will change to <b>${esc(code)}</b>${q.effective_at ? ` on ${date(q.effective_at)}` : ' now'}. Your existing data is kept; you will not be able to add resources beyond the new limits.</p>` :
+        `<table class="t">${q.lines.map((l) => `<tr><td>${esc(l.description)}</td><td style="text-align:right">${money(l.amount, q.currency)}</td></tr>`).join('')}<tr><th>Total due now</th><th style="text-align:right">${money(q.total, q.currency)}</th></tr></table>
+<label>Coupon code<input id="cpn" placeholder="Optional"></label><label>Pay with<select id="prov">${providers.map((p) => `<option value="${p.code}">${esc(p.label)}</option>`).join('') || '<option value="">No provider available</option>'}</select></label>`}
+<button class="btn" id="go">${q.kind === 'downgrade' ? 'Confirm downgrade' : 'Continue to payment'}</button>`, (m, close) => {
+        m.querySelector('#go').onclick = async () => {
+          try {
+            const r = await api(O('/billing/checkout'), { method: 'POST', body: { ...body, coupon_code: m.querySelector('#cpn')?.value || undefined, provider: m.querySelector('#prov')?.value || undefined } });
+            if (r.applied) { close(); toast('Plan updated'); await loadOrg(S.org.id); return views.billing(); }
+            payRedirect(r.checkout);
+          } catch (x) { fail(x); }
+        };
+      });
+    };
+    const openInv = b.invoices.filter((i) => i.status === 'open');
+    shell(`<h1>Billing & plan</h1>
+<div class="grid g3">${stat('Current plan', esc(plan?.name || 'Free'), sub ? `${tag(sub.status)} ${sub.current_period_end ? `· ${sub.cancel_at_period_end ? 'ends' : 'renews'} ${date(sub.current_period_end)}` : ''}` : '')}${stat('Billing', sub && sub.interval ? `${esc(sub.currency)} · ${sub.interval === 'year' ? 'annual' : 'monthly'}` : '—', b.scheduled_plan ? `Changing to ${esc(b.scheduled_plan.name)} at renewal` : '')}${stat('Open invoices', openInv.length, openInv.length ? money(openInv.reduce((t, i) => t + i.total, 0), openInv[0].currency) : '')}</div>
+${openInv.map((i) => `<div class="banner warn" style="border-radius:10px;margin:10px 0">Invoice ${esc(i.number)} — ${money(i.total, i.currency)} is due. <button class="btn sm" data-pay="${i.id}">Pay now</button></div>`).join('')}
+<div class="card"><div class="row"><h3>Plans</h3><div class="right row"><select id="bcur" style="width:auto">${['USD', 'LKR'].map((c) => `<option ${c === st.cur ? 'selected' : ''}>${c}</option>`).join('')}</select><select id="bint" style="width:auto"><option value="month">Monthly</option><option value="year" ${st.int === 'year' ? 'selected' : ''}>Annual (2 months free)</option></select></div></div><div class="plans" id="plans"></div>
+${sub && !plan?.is_internal && sub.status !== 'trialing' && plan?.code !== 'free' && can('owner') ? `<p>${sub.cancel_at_period_end ? '<button class="btn ghost sm" id="resume">Resume subscription</button>' : '<button class="btn ghost sm" id="cancel">Cancel subscription</button>'}</p>` : ''}
+${sub?.status === 'trialing' && can('owner') ? '<p><button class="btn ghost sm" id="cancel">End trial now</button></p>' : ''}</div>
+<div class="card"><h3>Usage</h3><div class="grid g3">${u.usage.filter((x) => x.limit !== 0).map((x) => `<div><b class="small">${esc(x.label)}</b>${meter(x.used, x.limit)}</div>`).join('')}</div></div>
+<div class="card"><h3>Add-ons</h3><div class="row">${b.addons.map((a) => `<button class="btn ghost" data-ad="${a.code}">${esc(a.name)} — ${a.prices[sub?.currency || 'USD'] ? money(a.prices[sub?.currency || 'USD'], sub?.currency || 'USD') : '—'}${a.kind === 'recurring' ? '/mo' : ''}</button>`).join('')}</div></div>
+<div class="grid g2"><div class="card"><h3>Invoices</h3>${table([['Number', 'number'], ['Date', (i) => date(i.created_at)], ['Total', (i) => money(i.total, i.currency)], ['Status', (i) => tag(i.status)], ['', (i) => `<button class="btn ghost sm" data-iv="${i.id}">View</button>`]], b.invoices, { empty: 'No invoices yet.' })}</div>
+<div class="card"><h3>Payments</h3>${table([['Date', (p) => date(p.created_at)], ['Amount', (p) => money(p.amount, p.currency)], ['Method', 'provider'], ['Status', (p) => tag(p.status)]], b.payments, { empty: 'No payments yet.' })}</div></div>
+<div class="card"><h3>Billing details</h3><form id="bd">${['company', 'email', 'address', 'city', 'country', 'phone', 'tax_id'].map((k) => UI.fieldHtml({ name: k, label: k.replace('_', ' ').replace(/^\w/, (c) => c.toUpperCase()), value: b.billing_details[k] })).join('')}<button class="btn">Save</button></form></div>`);
+    draw();
+    document.getElementById('bcur').onchange = (e) => { st.cur = e.target.value; draw(); };
+    document.getElementById('bint').onchange = (e) => { st.int = e.target.value; draw(); };
+    document.querySelectorAll('[data-pay]').forEach((x) => x.onclick = async () => { try { payRedirect((await api(O(`/billing/invoices/${x.dataset.pay}/pay`), { method: 'POST', body: {} })).checkout); } catch (e) { fail(e); } });
+    document.querySelectorAll('[data-ad]').forEach((x) => x.onclick = () => formModal('Buy add-on', [{ name: 'quantity', label: 'Quantity', type: 'number', value: 1, min: 1 }], async (f) => { const r = await api(O('/billing/addons'), { method: 'POST', body: { code: x.dataset.ad, quantity: f.quantity } }); if (r.applied) { toast('Add-on active'); views.billing(); } else payRedirect(r.checkout); }, 'Continue'));
+    document.querySelectorAll('[data-iv]').forEach((x) => x.onclick = async () => { const { invoice: i, organization: o } = await api(O(`/billing/invoices/${x.dataset.iv}`)); modal(`Invoice ${i.number}`, `<p><b>${esc(o.billing_details.company || o.name)}</b><br>${esc(o.billing_details.address || '')}</p><p>Date: ${date(i.created_at)} · Status: ${tag(i.status)}</p><table class="t">${i.lines.map((l) => `<tr><td>${esc(l.description)}</td><td style="text-align:right">${money(l.amount, i.currency)}</td></tr>`).join('')}<tr><th>Total</th><th style="text-align:right">${money(i.total, i.currency)}</th></tr></table><p><button class="btn ghost sm" id="print-inv">Print</button></p>`); document.getElementById('print-inv').onclick = () => window.print(); });
+    const cn = document.getElementById('cancel'); if (cn) cn.onclick = () => confirm('Cancel your subscription? You keep access until the end of the paid period.') && api(O('/billing/cancel'), { method: 'POST', body: {} }).then(async () => { await loadOrg(S.org.id); views.billing(); }).catch(fail);
+    const rs = document.getElementById('resume'); if (rs) rs.onclick = () => api(O('/billing/resume'), { method: 'POST' }).then(() => views.billing()).catch(fail);
+    document.getElementById('bd').onsubmit = async (e) => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target)); await api(O(), { method: 'PATCH', body: { billing_details: d } }).then(() => toast('Saved')).catch(fail); };
+    if (location.hash.includes('paid=1')) { toast('Payment received — thank you!'); await loadOrg(S.org.id); history.replaceState(null, '', '#/billing'); }
+  };
+  function payRedirect(co) {
+    if (!co) return;
+    if (co.type === 'redirect') { location.href = co.url; return; }
+    const f = document.createElement('form'); f.method = 'POST'; f.action = co.action;
+    for (const [k, v] of Object.entries(co.fields)) { const i = document.createElement('input'); i.type = 'hidden'; i.name = k; i.value = v; f.appendChild(i); }
+    document.body.appendChild(f); f.submit();
+  }
+
+  // ------------------------------------------------------------------ support centre
+  views.support = async (id) => {
+    if (id) {
+      const { ticket: t } = await api(O(`/support/tickets/${id}`));
+      shell(`<a href="#/support">← Tickets</a><h1>${esc(t.subject)} <span class="muted small">${esc(t.number)}</span></h1><p>${tag(t.status)} ${tag(t.priority)} ${tag(t.category)}</p>
+${t.messages.map((m) => `<div class="card" style="${m.is_staff ? 'border-left:3px solid var(--brand)' : ''}"><b>${esc(m.is_staff ? `${m.author_name} (Support)` : m.author_name)}</b> <span class="muted small">${dt(m.created_at)}</span><p style="white-space:pre-wrap">${esc(m.body)}</p></div>`).join('')}
+${t.status !== 'closed' ? '<div class="card"><textarea id="rb" rows="4" placeholder="Write a reply…"></textarea><p><button class="btn" id="rp">Reply</button></p></div>' : ''}`);
+      const rp = document.getElementById('rp'); if (rp) rp.onclick = () => api(O(`/support/tickets/${id}/replies`), { method: 'POST', body: { body: document.getElementById('rb').value } }).then(() => views.support(id)).catch(fail);
+      return;
+    }
+    const { tickets } = await api(O('/support/tickets'));
+    shell(`<div class="row"><h1>Help & support</h1><button class="btn right" id="nt">New ticket</button></div><p class="muted">Questions about your account, billing or the product? Our team is here. Browse the <a href="/help" target="_blank">knowledge base</a>, <a href="/docs" target="_blank">documentation</a> or <a href="/status" target="_blank">service status</a>.</p>
+${table([['Ticket', 'number'], ['Subject', 'subject'], ['Category', (t) => tag(t.category)], ['Priority', (t) => tag(t.priority)], ['Status', (t) => tag(t.status)], ['Created', (t) => date(t.created_at)]], tickets, { onClick: (t) => location.hash = `#/support/${t.id}`, empty: 'No tickets.' })}`);
+    document.getElementById('nt').onclick = () => formModal('New support ticket', [{ name: 'category', label: 'Category', type: 'select', options: [['technical', 'Technical issue'], ['billing', 'Billing'], ['account', 'Account'], ['feature_request', 'Feature request'], ['bug_report', 'Bug report'], ['other', 'Other']] }, { name: 'priority', label: 'Priority', type: 'select', value: 'normal', options: [['low', 'Low'], ['normal', 'Normal'], ['high', 'High'], ['urgent', has('priority_support') ? 'Urgent' : 'Urgent (Enterprise)']] }, { name: 'subject', label: 'Subject', required: true }, { name: 'body', label: 'Description', type: 'textarea', rows: 6, required: true }],
+      (b) => api(O('/support/tickets'), { method: 'POST', body: b }).then((r) => { location.hash = `#/support/${r.ticket.id}`; }), 'Submit');
+  };
+
+  // ------------------------------------------------------------------ affiliate
+  views.affiliate = async () => {
+    const { dashboard: d } = await api('/api/affiliate');
+    if (!d) {
+      shell('<h1>Affiliate programme</h1><div class="card"><p>Refer customers and earn recurring commission. <a href="/affiliates" target="_blank">Programme details</a></p><form id="af"><label>Your website or channel<input name="website"></label><label>Who is your audience?<textarea name="audience"></textarea></label><label>Payout details (bank / PayPal)<input name="payout"></label><button class="btn">Apply</button></form></div>');
+      document.getElementById('af').onsubmit = async (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); await api('/api/affiliate/apply', { method: 'POST', body: { website: f.website, application: { audience: f.audience }, payout_details: { details: f.payout } } }).then(() => views.affiliate()).catch(fail); };
+      return;
+    }
+    const link = `${location.origin}${d.referral_link}`;
+    shell(`<h1>Affiliate dashboard</h1><p>Status: ${tag(d.affiliate.status)}</p>${d.affiliate.status === 'approved' ? `<div class="card"><h3>Your referral link</h3><pre class="code">${esc(link)}</pre></div>` : '<div class="card">Your application is under review.</div>'}
+<div class="grid g4">${stat('Referrals', num(d.referrals))}${stat('Paying customers', num(d.paying_referrals))}${stat('Pending', money(d.pending_usd))}${stat('Available', money(d.available_usd))}</div>
+<p><button class="btn" id="po" ${d.available_usd < d.min_payout_usd ? 'disabled' : ''}>Request payout</button> <span class="muted small">Minimum ${money(d.min_payout_usd)}</span></p>
+<div class="grid g2"><div class="card"><h3>Commissions</h3>${table([['Date', (c) => date(c.created_at)], ['Amount', (c) => money(c.amount_usd)], ['Status', (c) => tag(c.status)]], d.commissions)}</div><div class="card"><h3>Payouts</h3>${table([['Date', (p) => date(p.created_at)], ['Amount', (p) => money(p.amount_usd)], ['Status', (p) => tag(p.status)]], d.payouts)}</div></div>`);
+    document.getElementById('po').onclick = () => api('/api/affiliate/payouts', { method: 'POST' }).then(() => { toast('Payout requested'); views.affiliate(); }).catch(fail);
+  };
+
+  // ------------------------------------------------------------------ settings
+  views.settings = async () => {
+    const logs = can('admin') ? (await api(O('/audit-logs'))).logs : [];
+    shell(`<h1>Settings</h1><div class="grid g2"><div class="card"><h3>Organisation</h3><form id="of">${[{ name: 'name', label: 'Name', value: S.org.name }, { name: 'country', label: 'Country', value: S.org.country }, { name: 'industry', label: 'Industry', value: S.org.industry }, { name: 'timezone', label: 'Time zone', value: S.org.timezone },
+      { name: 'language', label: 'Language', value: S.org.language }, { name: 'default_currency', label: 'Billing currency', type: 'select', value: S.org.default_currency, options: [['USD', 'USD'], ['LKR', 'LKR']] }].map(UI.fieldHtml).join('')}<p class="muted small">Workspace ID: ${esc(S.org.id)} · slug: ${esc(S.org.slug)}</p>${can('admin') ? '<button class="btn">Save</button>' : ''}</form></div>
+<div class="card"><h3>Your profile</h3><form id="pf"><label>Name<input name="name" value="${esc(S.me.name)}"></label><label>Current password<input name="current_password" type="password"></label><label>New password<input name="password" type="password" minlength="8"></label><button class="btn">Update</button></form></div></div>
+${can('owner') ? `<div class="card"><h3>Your data</h3><p>Export everything in this workspace (businesses, websites, contacts, conversations, messages, invoices) as JSON.</p><a class="btn ghost" href="${O('/export')}">Download export</a>
+<h3 style="margin-top:20px;color:var(--bad)">Delete workspace</h3>${S.org.scheduled_deletion_at ? `<p>Scheduled for deletion on <b>${date(S.org.scheduled_deletion_at)}</b>.</p><button class="btn" id="undel">Cancel deletion</button>` : '<p>Your workspace will be scheduled for permanent deletion after the retention period. You can export your data until then.</p><button class="btn danger" id="del">Delete workspace</button>'}</div>` : ''}
+${logs.length ? `<div class="card"><h3>Audit log</h3>${table([['When', (l) => dt(l.created_at)], ['Who', (l) => esc(l.actor_name || l.actor_type)], ['Action', 'action']], logs.slice(0, 50))}</div>` : ''}`);
+    document.getElementById('of').onsubmit = async (e) => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); for (const k in b) if (!b[k]) delete b[k]; await api(O(), { method: 'PATCH', body: b }).then(async () => { toast('Saved'); await loadOrg(S.org.id); }).catch(fail); };
+    document.getElementById('pf').onsubmit = async (e) => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); for (const k in b) if (!b[k]) delete b[k]; await api('/api/auth/me', { method: 'PATCH', body: b }).then(() => toast('Profile updated')).catch(fail); };
+    const del = document.getElementById('del'); if (del) del.onclick = () => formModal('Delete workspace', [{ name: 'confirm', label: `Type "${S.org.slug}" to confirm`, required: true }], (b) => api(O('/delete'), { method: 'POST', body: b }).then(async () => { await loadOrg(S.org.id); views.settings(); }), 'Schedule deletion');
+    const ud = document.getElementById('undel'); if (ud) ud.onclick = () => api(O('/delete/cancel'), { method: 'POST' }).then(async () => { await loadOrg(S.org.id); views.settings(); });
+  };
+
+  boot();
+})();

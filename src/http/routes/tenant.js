@@ -1,0 +1,775 @@
+import { z } from 'zod';
+import { Router, validate, requireOrg, requireRole, requireFeature } from '../middleware.js';
+import { db, toJson, fromJson, now } from '../../db/index.js';
+import { uuid, randomString, sha256 } from '../../lib/crypto.js';
+import { AppError, badRequest, notFound, forbidden } from '../../lib/errors.js';
+import { audit } from '../../lib/audit.js';
+import { sendMail } from '../../lib/mailer.js';
+import { config } from '../../config.js';
+import { getEntitlements, assertCanAdd, serializeEntitlements, getUsage, clearCountAlerts } from '../../services/entitlements.js';
+import { LIMITS } from '../../services/catalog.js';
+import * as orgs from '../../services/orgs.js';
+import * as chat from '../../services/chat.js';
+import * as billing from '../../services/billing.js';
+import { availableProviders } from '../../services/payments/index.js';
+import { orgAnalytics } from '../../services/metrics.js';
+import { listNotifications } from '../../services/notifications.js';
+import { exportOrganization, requestDeletion, cancelDeletion } from '../../services/dataexport.js';
+import * as support from '../../services/support.js';
+import * as presence from '../../services/presence.js';
+import { WEBHOOK_EVENTS } from '../../services/webhooks.js';
+import { publicUser } from '../../services/auth.js';
+import * as telegram from '../../services/telegram.js';
+import * as emailSvc from '../../services/email.js';
+import { hit } from '../../services/ratelimit.js';
+
+const r = Router();
+r.use('/:orgId', requireOrg);
+const base = '/:orgId';
+
+/** Cross-tenant reference guard: ids supplied by clients must belong to the same org. */
+async function owned(orgId, table, id, label = table) {
+  if (!id) return null;
+  const row = await db(table).where({ id, org_id: orgId }).first();
+  if (!row) throw badRequest(`Unknown ${label}`);
+  return row;
+}
+const count = async (table, orgId, extra = {}) => Number((await db(table).where({ org_id: orgId, ...extra }).count({ c: '*' }).first()).c);
+
+// ------------------------------------------------------------------ organisation
+
+r.get(base, async (req, res) => {
+  const ent = await getEntitlements(req.org.id);
+  const o = req.org;
+  res.json({
+    organization: { id: o.id, slug: o.slug, name: o.name, country: o.country, industry: o.industry, company_size: o.company_size, timezone: o.timezone, language: o.language,
+      lifecycle_status: o.lifecycle_status, is_agency: !!o.is_agency, is_internal: !!o.is_internal, parent_org_id: o.parent_org_id, default_currency: o.default_currency,
+      onboarding: fromJson(o.onboarding, {}), branding: fromJson(o.branding, {}), billing_details: fromJson(o.billing_details, {}), trial_used: !!o.trial_used,
+      scheduled_deletion_at: o.scheduled_deletion_at },
+    membership: { role: req.member.role, department_id: req.member.department_id || null, via_agency: !!req.member.via_agency, availability: req.member.availability },
+    entitlements: serializeEntitlements(ent),
+  });
+});
+
+const orgPatch = z.object({ name: z.string().min(1).max(200).optional(), country: z.string().length(2).optional(), industry: z.string().max(80).optional(), company_size: z.string().max(20).optional(),
+  timezone: z.string().max(64).optional(), language: z.string().max(10).optional(), default_currency: z.enum(['USD', 'LKR']).optional(),
+  billing_details: z.record(z.string().max(500)).optional() });
+r.patch(base, requireRole('admin'), async (req, res) => {
+  const b = validate(orgPatch, req.body);
+  await orgs.updateOrganization(req.org.id, b, req.user.id);
+  if (b.name || b.country) await orgs.advanceOnboarding(req.org.id, 'organization', 3);
+  res.json({ ok: true });
+});
+
+r.post(`${base}/onboarding`, requireRole('admin'), async (req, res) => {
+  const b = validate(z.object({ step: z.string().max(40), next: z.number().int().min(1).max(10) }), req.body);
+  res.json({ onboarding: await orgs.advanceOnboarding(req.org.id, b.step, b.next) });
+});
+
+r.post(`${base}/switch`, async (req, res) => {
+  await db('users').where({ id: req.user.id }).update({ last_org_id: req.org.id });
+  res.json({ ok: true });
+});
+
+r.get(`${base}/usage`, async (req, res) => {
+  const ent = await getEntitlements(req.org.id);
+  const counts = {
+    max_businesses: await count('businesses', req.org.id), max_websites: await count('websites', req.org.id), max_agents: await orgs.seatCount(req.org.id),
+    max_campaigns: await count('campaigns', req.org.id), max_departments: await count('departments', req.org.id), max_webhooks: await count('webhooks', req.org.id),
+    max_automations: await count('automations', req.org.id), max_concurrent_visitors: presence.orgVisitorCount(req.org.id),
+    max_client_workspaces: Number((await db('organizations').where({ parent_org_id: req.org.id }).whereNull('deleted_at').count({ c: '*' }).first()).c),
+  };
+  const items = [];
+  for (const [k, def] of Object.entries(LIMITS)) {
+    if (!['count', 'monthly', 'total'].includes(def.unit)) continue;
+    let used = counts[k];
+    if (def.metric) used = await getUsage(req.org.id, def.metric);
+    if (def.scale) used = Math.round(used / def.scale);
+    items.push({ key: k, label: def.label, unit: def.unit, used: used ?? 0, limit: ent.limits[k] ?? null });
+  }
+  res.json({ usage: items });
+});
+
+// ------------------------------------------------------------------ businesses
+
+const businessSchema = z.object({ name: z.string().min(1).max(200), category: z.string().max(80).optional().nullable(), branding: z.record(z.any()).optional() });
+r.get(`${base}/businesses`, async (req, res) => res.json({ businesses: (await db('businesses').where({ org_id: req.org.id }).orderBy('created_at')).map((b) => ({ ...b, branding: fromJson(b.branding, {}) })) }));
+r.post(`${base}/businesses`, requireRole('admin'), async (req, res) => {
+  const b = validate(businessSchema, req.body);
+  await assertCanAdd(req.org.id, 'max_businesses', await count('businesses', req.org.id));
+  const row = { id: uuid(), org_id: req.org.id, name: b.name, category: b.category || null, branding: toJson(b.branding || {}), created_at: now() };
+  await db('businesses').insert(row);
+  await audit({ orgId: req.org.id, actorId: req.user.id, action: 'business.created', targetType: 'business', targetId: row.id });
+  res.status(201).json({ business: row });
+});
+r.patch(`${base}/businesses/:id`, requireRole('admin'), async (req, res) => {
+  const b = validate(businessSchema.partial(), req.body);
+  if (b.branding) {
+    const ent = await getEntitlements(req.org.id);
+    if (!ent.features.has('custom_branding') && !ent.features.has('white_label')) delete b.branding.custom_css;
+    b.branding = toJson(b.branding);
+  }
+  const n = await db('businesses').where({ id: req.params.id, org_id: req.org.id }).update({ ...b, updated_at: now() });
+  if (!n) throw notFound();
+  res.json({ ok: true });
+});
+r.delete(`${base}/businesses/:id`, requireRole('owner'), async (req, res) => {
+  if (await count('businesses', req.org.id) <= 1) throw badRequest('A workspace needs at least one business.');
+  const n = await db('businesses').where({ id: req.params.id, org_id: req.org.id }).delete();
+  if (!n) throw notFound();
+  await clearCountAlerts(req.org.id, 'max_businesses');
+  res.json({ ok: true });
+});
+
+// ------------------------------------------------------------------ websites & widget
+
+const websiteSchema = z.object({ business_id: z.string().optional(), name: z.string().min(1).max(200), url: z.string().url().max(500).optional().or(z.literal('')),
+  platform: z.enum(['custom', 'wordpress', 'woocommerce', 'shopify', 'wix', 'squarespace', 'webflow', 'gtm', 'other']).optional(), category: z.string().max(80).optional(),
+  department_id: z.string().nullable().optional(), allowed_origins: z.array(z.string().max(255)).max(20).optional() });
+const serializeWebsite = (w) => ({ ...w, widget_config: { ...chat.DEFAULT_WIDGET, ...fromJson(w.widget_config, {}) }, allowed_origins: fromJson(w.allowed_origins, []), is_active: !!w.is_active,
+  installed: !!w.installed_at, snippet: snippet(w) });
+const snippet = (w) => `<!-- ${'Applantics LiveChat'} -->\n<script async src="${config.appUrl}/widget.js" data-key="${w.widget_key}"></script>`;
+
+r.get(`${base}/websites`, async (req, res) => res.json({ websites: (await db('websites').where({ org_id: req.org.id }).orderBy('created_at')).map(serializeWebsite) }));
+r.get(`${base}/websites/:id`, async (req, res) => {
+  const w = await owned(req.org.id, 'websites', req.params.id, 'website');
+  res.json({ website: serializeWebsite(w) });
+});
+r.post(`${base}/websites`, requireRole('admin'), async (req, res) => {
+  const b = validate(websiteSchema, req.body);
+  await assertCanAdd(req.org.id, 'max_websites', await count('websites', req.org.id));
+  const business = b.business_id ? await owned(req.org.id, 'businesses', b.business_id, 'business') : await db('businesses').where({ org_id: req.org.id }).orderBy('created_at').first();
+  if (!business) throw badRequest('Create a business first');
+  if (b.department_id) await owned(req.org.id, 'departments', b.department_id, 'department');
+  let origins = b.allowed_origins;
+  if (!origins && b.url) { try { origins = [new URL(b.url).hostname.replace(/^www\./, '')]; } catch { origins = []; } }
+  const row = { id: uuid(), org_id: req.org.id, business_id: business.id, department_id: b.department_id || null, name: b.name, url: b.url || null, platform: b.platform || 'custom',
+    category: b.category || null, widget_key: orgs.newWidgetKey(), widget_config: toJson({}), allowed_origins: toJson([]), created_at: now() };
+  void origins; // origins are only enforced once the customer opts in (avoids breaking staging/preview domains)
+  await db('websites').insert(row);
+  await orgs.advanceOnboarding(req.org.id, 'website', 4);
+  await audit({ orgId: req.org.id, actorId: req.user.id, action: 'website.created', targetType: 'website', targetId: row.id });
+  res.status(201).json({ website: serializeWebsite(row) });
+});
+r.patch(`${base}/websites/:id`, requireRole('admin'), async (req, res) => {
+  const w = await owned(req.org.id, 'websites', req.params.id, 'website');
+  const b = validate(websiteSchema.partial().extend({ is_active: z.boolean().optional() }), req.body);
+  if (b.business_id) await owned(req.org.id, 'businesses', b.business_id, 'business');
+  if (b.department_id) await owned(req.org.id, 'departments', b.department_id, 'department');
+  const upd = { ...b, updated_at: now() };
+  if (b.allowed_origins) upd.allowed_origins = toJson(b.allowed_origins);
+  await db('websites').where({ id: w.id }).update(upd);
+  res.json({ website: serializeWebsite(await db('websites').where({ id: w.id }).first()) });
+});
+r.put(`${base}/websites/:id/widget`, requireRole('admin'), async (req, res) => {
+  const w = await owned(req.org.id, 'websites', req.params.id, 'website');
+  const b = validate(z.object({ brand_color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(), position: z.enum(['left', 'right']).optional(), welcome_message: z.string().max(500).optional(),
+    offline_message: z.string().max(500).optional(), agent_name: z.string().max(100).optional(), agent_avatar_url: z.string().max(500).optional(), logo_url: z.string().max(500).optional(),
+    title: z.string().max(100).optional(), require_email_offline: z.boolean().optional(), show_agent_avatars: z.boolean().optional(), launcher_text: z.string().max(40).optional(),
+    mobile_enabled: z.boolean().optional(), prechat_form: z.boolean().optional(), color_mode: z.enum(['auto', 'custom']).optional(),
+    online_badge: z.string().max(12).optional(), online_text: z.string().max(60).optional(), show_teaser: z.boolean().optional() }), req.body);
+  await db('websites').where({ id: w.id }).update({ widget_config: toJson({ ...fromJson(w.widget_config, {}), ...b }), updated_at: now() });
+  await orgs.advanceOnboarding(req.org.id, 'widget', 5);
+  res.json({ website: serializeWebsite(await db('websites').where({ id: w.id }).first()) });
+});
+r.post(`${base}/websites/:id/rotate-key`, requireRole('admin'), async (req, res) => {
+  const w = await owned(req.org.id, 'websites', req.params.id, 'website');
+  await db('websites').where({ id: w.id }).update({ widget_key: orgs.newWidgetKey(), installed_at: null });
+  await audit({ orgId: req.org.id, actorId: req.user.id, action: 'website.key_rotated', targetType: 'website', targetId: w.id });
+  res.json({ website: serializeWebsite(await db('websites').where({ id: w.id }).first()) });
+});
+r.delete(`${base}/websites/:id`, requireRole('admin'), async (req, res) => {
+  await owned(req.org.id, 'websites', req.params.id, 'website');
+  await db('websites').where({ id: req.params.id, org_id: req.org.id }).delete();
+  await clearCountAlerts(req.org.id, 'max_websites');
+  res.json({ ok: true });
+});
+
+/** Installation instructions for each platform. */
+r.get(`${base}/websites/:id/install`, async (req, res) => {
+  const w = await owned(req.org.id, 'websites', req.params.id, 'website');
+  const s = snippet(w);
+  res.json({
+    snippet: s, widget_key: w.widget_key,
+    methods: {
+      javascript: { title: 'JavaScript snippet', steps: ['Copy the snippet below.', 'Paste it just before the closing </body> tag on every page of your website.', 'Publish your site, then click "Verify installation".'] },
+      wordpress: { title: 'WordPress', steps: ['Go to Appearance → Theme File Editor (or use a header/footer plugin such as "WPCode").', 'Paste the snippet into the footer section (before </body>).', 'Save, then verify installation.'], plugin_snippet: `<?php\n/* Plugin Name: Applantics LiveChat */\nadd_action('wp_footer', function () {\n  echo '<script async src="${config.appUrl}/widget.js" data-key="${w.widget_key}"></script>';\n});` },
+      woocommerce: { title: 'WooCommerce', steps: ['Install the snippet as for WordPress — the widget works on all WooCommerce pages.', 'Optionally pass the customer email with window.ApplanticsChat.identify({ email }) on the account page.'] },
+      shopify: { title: 'Shopify', steps: ['In Shopify admin open Online Store → Themes → Edit code.', 'Open layout/theme.liquid and paste the snippet just above </body>.', 'Save and verify installation.'] },
+      gtm: { title: 'Google Tag Manager', steps: ['Create a new tag of type "Custom HTML".', 'Paste the snippet and set the trigger to "All Pages".', 'Submit and publish your container, then verify installation.'] },
+    },
+  });
+});
+
+/** Verifies installation: (1) the widget has phoned home, or (2) the snippet is present in the homepage HTML. */
+r.post(`${base}/websites/:id/verify`, async (req, res) => {
+  const w = await owned(req.org.id, 'websites', req.params.id, 'website');
+  let found_in_html = null;
+  if (!w.installed_at && w.url && !config.isTest) {
+    try {
+      const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 6000);
+      const html = await (await fetch(w.url, { signal: ctl.signal, headers: { 'user-agent': 'ApplanticsInstallCheck/1.0' } })).text();
+      clearTimeout(t);
+      found_in_html = html.includes(w.widget_key);
+    } catch { found_in_html = false; }
+  }
+  const installed = !!w.installed_at;
+  if (installed || found_in_html) await orgs.advanceOnboarding(req.org.id, 'installation', 7);
+  res.json({ installed, communicating: installed, last_seen_at: w.last_seen_at, found_in_html,
+    message: installed ? 'The widget is installed and communicating with our servers.' : found_in_html ? 'The snippet was found on your homepage. Open your website once to complete verification.' : 'We have not detected the widget yet. Check that the snippet is on your live site and open a page.' });
+});
+
+r.post(`${base}/websites/:id/send-instructions`, requireRole('admin'), async (req, res) => {
+  const w = await owned(req.org.id, 'websites', req.params.id, 'website');
+  const b = validate(z.object({ email: z.string().email(), note: z.string().max(1000).optional() }), req.body);
+  await sendMail({ to: b.email, subject: `Please install the live chat widget on ${w.name}`,
+    text: `${req.user.name} asked you to install live chat on ${w.url || w.name}.\n\n${b.note ? `${b.note}\n\n` : ''}Add this snippet before </body> on every page:\n\n${snippet(w)}\n\nGuides for WordPress, Shopify and Google Tag Manager: ${config.appUrl}/docs/installation` });
+  res.json({ ok: true });
+});
+
+// ------------------------------------------------------------------ departments
+
+r.get(`${base}/departments`, async (req, res) => res.json({ departments: await db('departments').where({ org_id: req.org.id }).orderBy('name') }));
+r.post(`${base}/departments`, requireRole('admin'), async (req, res) => {
+  const b = validate(z.object({ name: z.string().min(1).max(100), description: z.string().max(500).optional() }), req.body);
+  await assertCanAdd(req.org.id, 'max_departments', await count('departments', req.org.id));
+  const row = { id: uuid(), org_id: req.org.id, ...b, created_at: now() };
+  await db('departments').insert(row);
+  res.status(201).json({ department: row });
+});
+r.patch(`${base}/departments/:id`, requireRole('admin'), async (req, res) => {
+  const b = validate(z.object({ name: z.string().min(1).max(100).optional(), description: z.string().max(500).optional() }), req.body);
+  if (!await db('departments').where({ id: req.params.id, org_id: req.org.id }).update(b)) throw notFound();
+  res.json({ ok: true });
+});
+r.delete(`${base}/departments/:id`, requireRole('admin'), async (req, res) => {
+  if (!await db('departments').where({ id: req.params.id, org_id: req.org.id }).delete()) throw notFound();
+  res.json({ ok: true });
+});
+
+// ------------------------------------------------------------------ team
+
+r.get(`${base}/team`, async (req, res) => {
+  const members = await db('memberships as m').join('users as u', 'u.id', 'm.user_id').where('m.org_id', req.org.id)
+    .select('m.id', 'm.user_id', 'm.role', 'm.department_id', 'm.status', 'm.availability', 'm.max_concurrent_chats', 'u.name', 'u.email', 'u.avatar_url');
+  const online = new Set(presence.onlineAgentIds(req.org.id));
+  const invites = ['owner', 'admin', 'manager'].includes(req.member.role) ? await db('invitations').where({ org_id: req.org.id }).whereNull('accepted_at').whereNull('revoked_at').where('expires_at', '>', now()).select('id', 'email', 'role', 'department_id', 'expires_at') : [];
+  res.json({ members: members.map((m) => ({ ...m, online: online.has(m.user_id) })), invitations: invites });
+});
+r.post(`${base}/invitations`, requireRole('admin'), async (req, res) => {
+  const b = validate(z.object({ email: z.string().email(), role: z.enum(['admin', 'manager', 'agent']), department_id: z.string().optional().nullable() }), req.body);
+  if (b.department_id) await owned(req.org.id, 'departments', b.department_id, 'department');
+  const inv = await orgs.inviteMember(req.org.id, b, req.user);
+  await orgs.advanceOnboarding(req.org.id, 'team', 8);
+  res.status(201).json({ invitation: { id: inv.id, email: b.email, role: b.role }, ...(config.isTest ? { token: inv.token } : {}) });
+});
+r.delete(`${base}/invitations/:id`, requireRole('admin'), async (req, res) => {
+  if (!await db('invitations').where({ id: req.params.id, org_id: req.org.id }).update({ revoked_at: now() })) throw notFound();
+  res.json({ ok: true });
+});
+r.patch(`${base}/team/:membershipId`, async (req, res) => {
+  const m = await db('memberships').where({ id: req.params.membershipId, org_id: req.org.id }).first();
+  if (!m) throw notFound();
+  const b = validate(z.object({ role: z.enum(['admin', 'manager', 'agent']).optional(), department_id: z.string().nullable().optional(), availability: z.enum(['online', 'away', 'offline']).optional(),
+    max_concurrent_chats: z.number().int().min(1).max(50).optional(), status: z.enum(['active', 'disabled']).optional() }), req.body);
+  const self = m.user_id === req.user.id;
+  const isAdmin = orgs.ROLE_RANK[req.member.role] >= orgs.ROLE_RANK.admin;
+  if (!isAdmin && (!self || b.role || b.status || b.department_id !== undefined)) throw forbidden();
+  if (m.role === 'owner' && (b.role || b.status)) throw forbidden('The owner role cannot be changed here.');
+  if (b.department_id) await owned(req.org.id, 'departments', b.department_id, 'department');
+  await db('memberships').where({ id: m.id }).update({ ...b, updated_at: now() });
+  if (b.role) await audit({ orgId: req.org.id, actorId: req.user.id, action: 'member.role_changed', targetType: 'membership', targetId: m.id, meta: { role: b.role } });
+  res.json({ ok: true });
+});
+r.delete(`${base}/team/:membershipId`, requireRole('admin'), async (req, res) => {
+  const m = await db('memberships').where({ id: req.params.membershipId, org_id: req.org.id }).first();
+  if (!m) throw notFound();
+  if (m.role === 'owner') throw forbidden('The owner cannot be removed.');
+  await db('memberships').where({ id: m.id }).delete();
+  await db('conversations').where({ org_id: req.org.id, assigned_user_id: m.user_id }).whereNot('status', 'closed').update({ assigned_user_id: null });
+  await clearCountAlerts(req.org.id, 'max_agents');
+  await audit({ orgId: req.org.id, actorId: req.user.id, action: 'member.removed', targetType: 'membership', targetId: m.id });
+  res.json({ ok: true });
+});
+
+// ------------------------------------------------------------------ shared inbox
+
+r.get(`${base}/conversations`, async (req, res) => {
+  const q = chat.conversationScope(db('conversations as c'), req.org.id, { ...req.member, user_id: req.user.id })
+    .leftJoin('visitors as v', 'v.id', 'c.visitor_id').leftJoin('websites as w', 'w.id', 'c.website_id').leftJoin('users as u', 'u.id', 'c.assigned_user_id')
+    .leftJoin('telegram_assignments as ta', 'ta.conversation_id', 'c.id')
+    .select('c.*', 'v.name as visitor_name', 'v.email as visitor_email', 'v.phone as visitor_phone', 'v.current_url', 'v.country', 'w.name as website_name', 'u.name as assignee_name', 'ta.tg_name as tg_assignee')
+    .orderBy('c.last_message_at', 'desc').limit(Math.min(Number(req.query.limit) || 50, 200));
+  if (req.query.status) q.where('c.status', req.query.status);
+  if (req.query.website_id) q.where('c.website_id', req.query.website_id);
+  if (req.query.assigned === 'me') q.where('c.assigned_user_id', req.user.id);
+  if (req.query.assigned === 'unassigned') q.whereNull('c.assigned_user_id');
+  if (req.query.q) q.where((x) => x.where('c.subject', 'like', `%${req.query.q}%`).orWhere('v.email', 'like', `%${req.query.q}%`).orWhere('v.name', 'like', `%${req.query.q}%`).orWhere('v.phone', 'like', `%${req.query.q}%`));
+  const rows = await q;
+  res.json({ conversations: rows.map((c) => ({ ...c, tags: fromJson(c.tags, []), bot_active: !!c.bot_active })) });
+});
+r.get(`${base}/conversations/:id`, async (req, res) => {
+  const c = await chat.getConversationFor(req.org.id, { ...req.member, user_id: req.user.id }, req.params.id);
+  const messages = await db('messages').where({ conversation_id: c.id, org_id: req.org.id }).orderBy('created_at').limit(1000);
+  const visitor = c.visitor_id ? await db('visitors').where({ id: c.visitor_id, org_id: req.org.id }).first() : null;
+  const contact = c.contact_id ? await db('contacts').where({ id: c.contact_id, org_id: req.org.id }).first() : null;
+  const website = await db('websites').where({ id: c.website_id }).select('id', 'name', 'url').first();
+  if (visitor) delete visitor.token_hash;
+  res.json({ conversation: { ...c, tags: fromJson(c.tags, []), bot_active: !!c.bot_active }, messages: messages.map(chat.publicMessage), visitor, contact, website,
+    visitor_online: visitor ? presence.isVisitorOnline(c.website_id, visitor.id) : false });
+});
+r.post(`${base}/conversations/:id/messages`, async (req, res) => {
+  const b = validate(z.object({ body: z.string().max(10000), is_internal_note: z.boolean().optional() }), req.body);
+  res.status(201).json({ message: await chat.agentMessage(req.org.id, { ...req.member, user_id: req.user.id }, req.user, req.params.id, b) });
+});
+r.patch(`${base}/conversations/:id`, async (req, res) => {
+  const b = validate(z.object({ status: z.enum(['open', 'pending', 'closed']).optional(), assigned_user_id: z.string().nullable().optional(), department_id: z.string().nullable().optional(), tags: z.array(z.string().max(50)).optional() }), req.body);
+  if (b.department_id) await owned(req.org.id, 'departments', b.department_id, 'department');
+  res.json({ conversation: await chat.updateConversation(req.org.id, { ...req.member, user_id: req.user.id }, req.user, req.params.id, b) });
+});
+r.post(`${base}/conversations/:id/takeover`, async (req, res) => {
+  res.json({ conversation: await chat.takeover(req.org.id, { ...req.member, user_id: req.user.id }, req.user, req.params.id) });
+});
+
+// ------------------------------------------------------------------ visitors
+
+r.get(`${base}/visitors`, async (req, res) => {
+  const live = presence.orgVisitors(req.org.id);
+  const ids = live.map((v) => v.visitorId);
+  const rows = ids.length ? await db('visitors').where({ org_id: req.org.id }).whereIn('id', ids) : [];
+  const ent = await getEntitlements(req.org.id);
+  res.json({ limit: ent.limits.max_concurrent_visitors ?? null,
+    visitors: rows.map((v) => ({ id: v.id, website_id: v.website_id, name: v.name, email: v.email, country: v.country, current_url: v.current_url, current_title: v.current_title,
+      referrer: v.referrer, page_views: v.page_views, visits: v.visits, online_since: live.find((l) => l.visitorId === v.id)?.since, user_agent: v.user_agent })) });
+});
+r.post(`${base}/visitors/:id/ban`, requireRole('manager'), async (req, res) => {
+  if (!await db('visitors').where({ id: req.params.id, org_id: req.org.id }).update({ banned: req.body?.banned !== false })) throw notFound();
+  res.json({ ok: true });
+});
+r.post(`${base}/visitors/:id/invite`, async (req, res) => { // proactive chat invitation to a live visitor
+  const v = await db('visitors').where({ id: req.params.id, org_id: req.org.id }).first();
+  if (!v) throw notFound();
+  const { bus } = await import('../../lib/bus.js');
+  bus.emit('visitor.invite', { orgId: req.org.id, websiteId: v.website_id, visitorId: v.id, message: String(req.body?.message || 'Hi! Can we help you with anything?').slice(0, 500), agent: req.user.name });
+  res.json({ ok: true });
+});
+
+// ------------------------------------------------------------------ CRM contacts
+
+const contactSchema = z.object({ name: z.string().max(200).optional().nullable(), email: z.string().email().optional().nullable(), phone: z.string().max(50).optional().nullable(),
+  tags: z.array(z.string().max(50)).max(30).optional(), notes: z.string().max(10000).optional().nullable(), attributes: z.record(z.any()).optional(), website_id: z.string().optional().nullable() });
+const serializeContact = (c) => ({ ...c, tags: fromJson(c.tags, []), attributes: fromJson(c.attributes, {}) });
+r.get(`${base}/contacts`, async (req, res) => {
+  const q = db('contacts').where({ org_id: req.org.id }).orderBy('created_at', 'desc').limit(Math.min(Number(req.query.limit) || 100, 500));
+  if (req.query.q) q.andWhere((x) => x.where('email', 'like', `%${req.query.q}%`).orWhere('name', 'like', `%${req.query.q}%`));
+  res.json({ contacts: (await q).map(serializeContact) });
+});
+r.get(`${base}/contacts/:id`, async (req, res) => {
+  const c = await owned(req.org.id, 'contacts', req.params.id, 'contact');
+  const conversations = await db('conversations').where({ org_id: req.org.id, contact_id: c.id }).orderBy('created_at', 'desc').limit(50);
+  res.json({ contact: serializeContact(c), conversations });
+});
+r.post(`${base}/contacts`, async (req, res) => {
+  const b = validate(contactSchema, req.body);
+  if (b.website_id) await owned(req.org.id, 'websites', b.website_id, 'website');
+  const row = { id: uuid(), org_id: req.org.id, ...b, email: b.email?.toLowerCase() || null, tags: toJson(b.tags || []), attributes: toJson(b.attributes || {}), created_at: now() };
+  await db('contacts').insert(row);
+  res.status(201).json({ contact: serializeContact(row) });
+});
+r.patch(`${base}/contacts/:id`, async (req, res) => {
+  await owned(req.org.id, 'contacts', req.params.id, 'contact');
+  const b = validate(contactSchema.partial(), req.body);
+  const upd = { ...b, updated_at: now() };
+  if (b.tags) upd.tags = toJson(b.tags);
+  if (b.attributes) upd.attributes = toJson(b.attributes);
+  await db('contacts').where({ id: req.params.id, org_id: req.org.id }).update(upd);
+  res.json({ ok: true });
+});
+r.delete(`${base}/contacts/:id`, requireRole('manager'), async (req, res) => {
+  if (!await db('contacts').where({ id: req.params.id, org_id: req.org.id }).delete()) throw notFound();
+  res.json({ ok: true });
+});
+
+// ------------------------------------------------------------------ generic tenant collections
+
+function collection(path, table, { schema, feature, limitKey, minRole = 'manager', serialize = (x) => x, json = [], refs = {}, prepare, listFilter = (q) => q }) {
+  const ser = (row) => { const o = { ...row }; for (const k of json) o[k] = fromJson(o[k], null); return serialize(o); };
+  const enc = (b) => { const o = { ...b }; for (const k of json) if (o[k] !== undefined) o[k] = toJson(o[k]); return o; };
+  const guard = feature ? [requireFeature(feature)] : [];
+  r.get(`${base}/${path}`, async (req, res) => res.json({ items: (await listFilter(db(table).where({ org_id: req.org.id })).orderBy('created_at', 'desc')).map(ser) }));
+  r.post(`${base}/${path}`, requireRole(minRole), ...guard, async (req, res) => {
+    let b = validate(schema, req.body);
+    for (const [k, t] of Object.entries(refs)) if (b[k]) await owned(req.org.id, t, b[k]);
+    if (limitKey) await assertCanAdd(req.org.id, limitKey, await count(table, req.org.id));
+    if (prepare) b = await prepare(req, b);
+    const row = { id: uuid(), org_id: req.org.id, ...enc(b), created_at: now() };
+    await db(table).insert(row);
+    res.status(201).json({ item: ser(row) });
+  });
+  r.patch(`${base}/${path}/:id`, requireRole(minRole), ...guard, async (req, res) => {
+    let b = validate(schema.partial(), req.body);
+    for (const [k, t] of Object.entries(refs)) if (b[k]) await owned(req.org.id, t, b[k]);
+    if (prepare) b = await prepare(req, b, true);
+    if (!await db(table).where({ id: req.params.id, org_id: req.org.id }).update({ ...enc(b), updated_at: now() })) throw notFound();
+    res.json({ item: ser(await db(table).where({ id: req.params.id }).first()) });
+  });
+  r.delete(`${base}/${path}/:id`, requireRole(minRole), async (req, res) => {
+    if (!await db(table).where({ id: req.params.id, org_id: req.org.id }).delete()) throw notFound();
+    if (limitKey) await clearCountAlerts(req.org.id, limitKey);
+    res.json({ ok: true });
+  });
+}
+
+collection('campaigns', 'campaigns', {
+  feature: 'campaigns', limitKey: 'max_campaigns', json: ['trigger'], refs: { website_id: 'websites' },
+  schema: z.object({ name: z.string().min(1).max(200), website_id: z.string().nullable().optional(), message: z.string().min(1).max(1000), is_active: z.boolean().optional(),
+    trigger: z.object({ type: z.enum(['time_on_page', 'url_match', 'returning_visitor', 'page_views', 'exit_intent']), value: z.union([z.string(), z.number()]).optional() }) }),
+});
+collection('automations', 'automations', {
+  feature: 'automation', limitKey: 'max_automations', json: ['conditions', 'actions'], refs: { website_id: 'websites' },
+  schema: z.object({ name: z.string().min(1).max(200), website_id: z.string().nullable().optional(), event: z.enum(['conversation.created', 'message.received']), is_active: z.boolean().optional(),
+    is_advanced: z.boolean().optional(),
+    conditions: z.array(z.object({ field: z.string().max(60), op: z.enum(['contains', 'not_contains', 'equals', 'starts_with']), value: z.string().max(500) })).max(20),
+    actions: z.array(z.object({ type: z.enum(['assign_department', 'assign_user', 'send_message', 'add_tag', 'close', 'webhook', 'enable_bot']), value: z.string().max(1000).optional() })).min(1).max(10) }),
+  prepare: async (req, b) => {
+    if (b.is_advanced || (b.conditions?.length > 2) || (b.actions?.length > 2)) {
+      const ent = await getEntitlements(req.org.id);
+      if (!ent.features.has('advanced_automation')) throw new AppError(402, 'feature_unavailable', 'Rules with more than 2 conditions or actions require Advanced automation.', { feature: 'advanced_automation', upgrade_url: '/app#/billing' });
+      b.is_advanced = true;
+    }
+    for (const a of b.actions || []) {
+      if (a.type === 'assign_department') await owned(req.org.id, 'departments', a.value, 'department');
+      if (a.type === 'assign_user' && !await db('memberships').where({ org_id: req.org.id, user_id: a.value }).first()) throw badRequest('Unknown team member');
+    }
+    return b;
+  },
+});
+collection('canned-responses', 'canned_responses', {
+  minRole: 'agent', schema: z.object({ shortcut: z.string().min(1).max(50), body: z.string().min(1).max(5000) }),
+  prepare: async (req, b, isUpdate) => {
+    const ent = await getEntitlements(req.org.id);
+    const existing = await count('canned_responses', req.org.id);
+    if (!isUpdate && !ent.features.has('canned_responses') && existing >= 5) throw new AppError(402, 'feature_unavailable', 'Shared canned responses beyond 5 require the Professional plan.', { feature: 'canned_responses', upgrade_url: '/app#/billing' });
+    return { ...b, created_by: req.user.id };
+  },
+});
+collection('knowledge', 'knowledge_articles', {
+  feature: 'ai_chatbot', refs: { website_id: 'websites' },
+  schema: z.object({ title: z.string().min(1).max(300), body: z.string().min(1).max(20000), website_id: z.string().nullable().optional() }),
+});
+// Telegram (two-way): dedicated routes because connecting talks to the Telegram API.
+r.get(`${base}/telegram`, requireRole('admin'), async (req, res) => {
+  const rows = await db('integrations').where({ org_id: req.org.id, type: 'telegram' }).orderBy('created_at');
+  res.json({ mode: telegram.usePolling() ? 'polling' : 'webhook', items: rows.map((i) => { const c = fromJson(i.config, {});
+    return { id: i.id, website_id: i.website_id, is_active: !!i.is_active, bot_username: c.bot_username, chat_title: c.chat_title, connected: !!c.chat_id, privacy_warning: !!c.privacy_on, connect_command: `/connect@${c.bot_username} ${c.connect_code}`, created_at: i.created_at }; }) });
+});
+r.post(`${base}/telegram`, requireRole('admin'), async (req, res) => {
+  const b = validate(z.object({ bot_token: z.string().min(10).max(200), website_id: z.string().nullable().optional() }), req.body);
+  if (b.website_id) await owned(req.org.id, 'websites', b.website_id, 'website');
+  const row = await telegram.connectTelegram(req.org.id, b, req.user);
+  const c = fromJson(row.config, {});
+  res.status(201).json({ id: row.id, bot_username: c.bot_username, connect_command: `/connect@${c.bot_username} ${c.connect_code}` });
+});
+r.patch(`${base}/telegram/:id`, requireRole('admin'), async (req, res) => {
+  const b = validate(z.object({ is_active: z.boolean().optional(), website_id: z.string().nullable().optional() }), req.body);
+  if (b.website_id) await owned(req.org.id, 'websites', b.website_id, 'website');
+  if (!await db('integrations').where({ id: req.params.id, org_id: req.org.id, type: 'telegram' }).update({ ...b, updated_at: now() })) throw notFound();
+  res.json({ ok: true });
+});
+r.post(`${base}/telegram/:id/test`, requireRole('admin'), async (req, res) => { await telegram.sendTest(req.org.id, req.params.id); res.json({ ok: true }); });
+r.delete(`${base}/telegram/:id`, requireRole('admin'), async (req, res) => { await telegram.disconnectTelegram(req.org.id, req.params.id, req.user); res.json({ ok: true }); });
+
+// Workspace email (SMTP, e.g. a cPanel mailbox). The password is write-only.
+const smtpSchema = z.object({
+  host: z.string().min(3).max(253).regex(/^[a-zA-Z0-9.-]+$/, 'Enter a host name like mail.yourdomain.com'),
+  port: z.coerce.number().int().min(1).max(65535), security: z.enum(['ssl', 'starttls', 'none']),
+  username: z.string().max(255).optional(), password: z.string().max(500).optional(),
+  from_name: z.string().max(100).optional(), from_email: z.string().email(), reply_to: z.string().email().optional().or(z.literal('')),
+  allow_invalid_cert: z.boolean().optional(), email_visitors: z.boolean().optional(), send_transcripts: z.boolean().optional(), notify_team: z.boolean().optional(),
+});
+r.get(`${base}/email-settings`, requireRole('admin'), async (req, res) => res.json(await emailSvc.getEmailSettings(req.org.id)));
+r.put(`${base}/email-settings`, requireRole('admin'), async (req, res) => res.json(await emailSvc.saveEmailSettings(req.org.id, validate(smtpSchema, req.body), req.user)));
+r.patch(`${base}/email-settings`, requireRole('admin'), async (req, res) => res.json(await emailSvc.setEmailActive(req.org.id, validate(z.object({ is_active: z.boolean() }), req.body).is_active)));
+r.post(`${base}/email-settings/test`, requireRole('admin'), async (req, res) => {
+  if (!(await hit(`smtptest:${req.org.id}`, 10)).ok) throw new AppError(429, 'rate_limited', 'Too many test emails. Try again in a few minutes.');
+  await emailSvc.sendTestEmail(req.org.id, validate(z.object({ to: z.string().email() }), req.body).to);
+  res.json({ ok: true });
+});
+r.delete(`${base}/email-settings`, requireRole('admin'), async (req, res) => { await emailSvc.deleteEmailSettings(req.org.id, req.user); res.json({ ok: true }); });
+
+collection('integrations', 'integrations', {
+  minRole: 'admin', json: ['config'], refs: { website_id: 'websites' },
+  listFilter: (q) => q.whereNotIn('type', ['telegram', 'email_smtp']),
+  serialize: (i) => ({ ...i, config: telegram.maskConfig(i.config) }),
+  schema: z.object({ type: z.enum(['whatsapp', 'shopify', 'woocommerce', 'slack', 'zapier', 'messenger', 'email']), website_id: z.string().nullable().optional(), config: z.record(z.any()).optional(), is_active: z.boolean().optional() }),
+  prepare: async (req, b) => {
+    const ent = await getEntitlements(req.org.id);
+    const need = { whatsapp: 'whatsapp', shopify: 'ecommerce', woocommerce: 'ecommerce', messenger: 'advanced_integrations' }[b.type];
+    if (need && !ent.features.has(need)) throw new AppError(402, 'feature_unavailable', `The ${b.type} integration requires a higher plan.`, { feature: need, upgrade_url: '/app#/billing' });
+    return b;
+  },
+});
+
+// Webhooks (secret generated server-side)
+r.get(`${base}/webhooks`, requireRole('admin'), async (req, res) => res.json({ events: WEBHOOK_EVENTS, items: (await db('webhooks').where({ org_id: req.org.id })).map((w) => ({ ...w, events: fromJson(w.events, []), is_active: !!w.is_active })) }));
+r.post(`${base}/webhooks`, requireRole('admin'), requireFeature('webhooks'), async (req, res) => {
+  const b = validate(z.object({ url: z.string().url().max(1000).refine((u) => config.isProd ? u.startsWith('https://') : true, 'HTTPS required'), events: z.array(z.string()).max(20).optional() }), req.body);
+  await assertCanAdd(req.org.id, 'max_webhooks', await count('webhooks', req.org.id));
+  const row = { id: uuid(), org_id: req.org.id, url: b.url, events: toJson(b.events || []), secret: `whsec_${randomString(32)}`, created_at: now() };
+  await db('webhooks').insert(row);
+  res.status(201).json({ item: { ...row, events: b.events || [] } });
+});
+r.delete(`${base}/webhooks/:id`, requireRole('admin'), async (req, res) => {
+  if (!await db('webhooks').where({ id: req.params.id, org_id: req.org.id }).delete()) throw notFound();
+  res.json({ ok: true });
+});
+
+// API keys (shown once)
+r.get(`${base}/api-keys`, requireRole('admin'), async (req, res) => res.json({ items: await db('api_keys').where({ org_id: req.org.id }).whereNull('revoked_at').select('id', 'name', 'prefix', 'last_used_at', 'created_at') }));
+r.post(`${base}/api-keys`, requireRole('admin'), requireFeature('api_access'), async (req, res) => {
+  const b = validate(z.object({ name: z.string().min(1).max(100) }), req.body);
+  const key = `alk_${randomString(40)}`;
+  const row = { id: uuid(), org_id: req.org.id, name: b.name, prefix: key.slice(0, 10), key_hash: sha256(key), created_by: req.user.id, created_at: now() };
+  await db('api_keys').insert(row);
+  await audit({ orgId: req.org.id, actorId: req.user.id, action: 'api_key.created', targetType: 'api_key', targetId: row.id });
+  res.status(201).json({ item: { id: row.id, name: row.name, prefix: row.prefix }, key });
+});
+r.delete(`${base}/api-keys/:id`, requireRole('admin'), async (req, res) => {
+  if (!await db('api_keys').where({ id: req.params.id, org_id: req.org.id }).update({ revoked_at: now() })) throw notFound();
+  await audit({ orgId: req.org.id, actorId: req.user.id, action: 'api_key.revoked', targetType: 'api_key', targetId: req.params.id });
+  res.json({ ok: true });
+});
+
+// ------------------------------------------------------------------ branding & white-label
+
+r.put(`${base}/branding`, requireRole('admin'), async (req, res) => {
+  const ent = await getEntitlements(req.org.id);
+  const b = validate(z.object({ logo_url: z.string().max(500).optional(), brand_name: z.string().max(100).optional(), primary_color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+    powered_by_text: z.string().max(60).optional(), powered_by_url: z.string().max(300).optional(), dashboard_title: z.string().max(100).optional() }), req.body);
+  if (!ent.features.has('custom_branding') && !ent.features.has('white_label')) throw new AppError(402, 'feature_unavailable', 'Custom branding requires the Business plan.', { feature: 'custom_branding', upgrade_url: '/app#/billing' });
+  if (!ent.features.has('white_label')) { delete b.powered_by_text; delete b.powered_by_url; delete b.dashboard_title; }
+  await db('organizations').where({ id: req.org.id }).update({ branding: toJson({ ...fromJson(req.org.branding, {}), ...b }) });
+  res.json({ ok: true });
+});
+r.get(`${base}/domains`, requireRole('admin'), async (req, res) => res.json({ items: await db('custom_domains').where({ org_id: req.org.id }) }));
+r.post(`${base}/domains`, requireRole('admin'), requireFeature('custom_domains'), async (req, res) => {
+  const b = validate(z.object({ domain: z.string().regex(/^[a-z0-9.-]+\.[a-z]{2,}$/i).max(255) }), req.body);
+  const row = { id: uuid(), org_id: req.org.id, domain: b.domain.toLowerCase(), verification_token: `applantics-verify=${randomString(24)}`, created_at: now() };
+  await db('custom_domains').insert(row);
+  res.status(201).json({ item: row, instructions: `Add a TXT record on ${row.domain} with value "${row.verification_token}" and a CNAME pointing to ${new URL(config.appUrl).host}.` });
+});
+r.post(`${base}/domains/:id/verify`, requireRole('admin'), async (req, res) => {
+  const d = await db('custom_domains').where({ id: req.params.id, org_id: req.org.id }).first();
+  if (!d) throw notFound();
+  const dns = await import('node:dns/promises');
+  let ok = false;
+  try { ok = (await dns.resolveTxt(d.domain)).flat().includes(d.verification_token); } catch { ok = false; }
+  if (ok) await db('custom_domains').where({ id: d.id }).update({ verified_at: now() });
+  res.json({ verified: ok });
+});
+r.delete(`${base}/domains/:id`, requireRole('admin'), async (req, res) => {
+  if (!await db('custom_domains').where({ id: req.params.id, org_id: req.org.id }).delete()) throw notFound();
+  res.json({ ok: true });
+});
+
+// ------------------------------------------------------------------ analytics
+
+// ------------------------------------------------------------------ overview (dashboard home): live counts across all websites
+r.get(`${base}/overview`, async (req, res) => {
+  const orgId = req.org.id;
+  const since = !Number.isNaN(Date.parse(req.query.since)) ? new Date(req.query.since).toISOString() : new Date(Date.now() - 86400000).toISOString(); // the browser's local midnight
+  const week = new Date(Date.parse(since) - 6 * 86400000).toISOString();
+  const conv = () => chat.conversationScope(db('conversations as c'), orgId, { ...req.member, user_id: req.user.id });
+  const n = async (q) => Number((await q.count({ k: '*' }).first()).k);
+  const tgAssigned = db('telegram_assignments').where({ org_id: orgId }).select('conversation_id');
+
+  const [open, pending, unassigned, newToday, resolvedToday, frt] = await Promise.all([
+    n(conv().where('c.status', 'open')),
+    n(conv().where('c.status', 'pending')),
+    n(conv().where('c.status', 'open').whereNull('c.assigned_user_id').whereNotIn('c.id', tgAssigned)),
+    n(conv().where('c.created_at', '>=', since)),
+    n(conv().where('c.status', 'closed').where('c.closed_at', '>=', since)),
+    conv().where('c.created_at', '>=', since).whereNotNull('c.first_response_at').select('c.created_at', 'c.first_response_at'),
+  ]);
+  const frtSecs = frt.map((r) => (Date.parse(r.first_response_at) - Date.parse(r.created_at)) / 1000).filter((s) => s >= 0);
+  const avgFirstResponse = frtSecs.length ? Math.round(frtSecs.reduce((a, b) => a + b, 0) / frtSecs.length) : null;
+
+  // Waiting for a reply: open chats whose latest message is from the visitor, longest wait first.
+  const lastMsgs = await db('messages as m').join(conv().where('c.status', 'open').select('c.id').as('o'), 'o.id', 'm.conversation_id')
+    .where('m.is_internal_note', false).whereIn('m.sender_type', ['visitor', 'agent'])
+    .select('m.conversation_id', 'm.sender_type', 'm.created_at', 'm.body').orderBy('m.created_at', 'asc');
+  const latest = new Map(); for (const m of lastMsgs) latest.set(m.conversation_id, m);
+  const waitingIds = [...latest.values()].filter((m) => m.sender_type === 'visitor').sort((a, b) => a.created_at.localeCompare(b.created_at)).slice(0, 8);
+  const wrows = waitingIds.length ? await db('conversations as c').leftJoin('visitors as v', 'v.id', 'c.visitor_id').leftJoin('websites as w', 'w.id', 'c.website_id').leftJoin('users as u', 'u.id', 'c.assigned_user_id')
+    .leftJoin('telegram_assignments as ta', 'ta.conversation_id', 'c.id').whereIn('c.id', waitingIds.map((m) => m.conversation_id))
+    .select('c.id', 'v.name as visitor_name', 'v.email as visitor_email', 'v.phone as visitor_phone', 'w.name as website_name', 'u.name as assignee_name', 'ta.tg_name as tg_assignee') : [];
+  const byId = Object.fromEntries(wrows.map((w) => [w.id, w]));
+  const waiting = waitingIds.map((m) => ({ ...byId[m.conversation_id], since: m.created_at, preview: String(m.body || '').slice(0, 90) }));
+
+  // Per website.
+  const sites = await db('websites').where({ org_id: orgId }).select('id', 'name', 'url', 'installed_at', 'is_active');
+  const perSite = async (field, q) => Object.fromEntries((await q.select(`c.${field} as id`).count({ k: '*' }).groupBy(`c.${field}`)).map((r) => [r.id, Number(r.k)]));
+  const [openBySite, todayBySite] = await Promise.all([perSite('website_id', conv().where('c.status', 'open')), perSite('website_id', conv().where('c.created_at', '>=', since))]);
+  const online = presence.orgVisitors(orgId);
+  const websites = sites.map((w) => ({ ...w, open: openBySite[w.id] || 0, today: todayBySite[w.id] || 0, visitors_online: online.filter((v) => v.websiteId === w.id).length }));
+
+  // Team (dashboard agents + Telegram members handling chats).
+  const onlineIds = new Set(presence.onlineAgentIds(orgId));
+  const members = await db('memberships as m').join('users as u', 'u.id', 'm.user_id').where({ 'm.org_id': orgId, 'm.status': 'active' }).select('m.user_id', 'm.role', 'm.availability', 'u.name', 'u.avatar_url');
+  const loads = Object.fromEntries((await db('conversations').where({ org_id: orgId, status: 'open' }).whereNotNull('assigned_user_id').select('assigned_user_id as id').count({ k: '*' }).groupBy('assigned_user_id')).map((r) => [r.id, Number(r.k)]));
+  const tgLoads = await db('telegram_assignments as ta').join('conversations as c', 'c.id', 'ta.conversation_id').where({ 'ta.org_id': orgId, 'c.status': 'open' })
+    .select('ta.tg_name', 'ta.tg_username').count({ k: '*' }).groupBy('ta.tg_name', 'ta.tg_username');
+  const team = [
+    ...members.map((m) => ({ name: m.name, role: m.role, avatar_url: m.avatar_url, online: onlineIds.has(m.user_id) && m.availability === 'online', availability: m.availability, open_chats: loads[m.user_id] || 0, channel: 'dashboard' })),
+    ...tgLoads.map((t) => ({ name: t.tg_name || `@${t.tg_username}`, role: 'telegram', online: null, open_chats: Number(t.k), channel: 'telegram' })),
+  ];
+
+  // Last 7 days, one bar per day.
+  const days = [];
+  for (let i = 6; i >= 0; i--) { const d0 = new Date(Date.parse(since) - i * 86400000); days.push({ from: d0.toISOString(), to: new Date(d0.getTime() + 86400000).toISOString() }); }
+  const weekRows = await conv().where('c.created_at', '>=', week).select('c.created_at');
+  const trend = days.map((d) => ({ from: d.from, value: weekRows.filter((r) => r.created_at >= d.from && r.created_at < d.to).length }));
+
+  res.json({
+    stats: { open, pending, unassigned, new_today: newToday, resolved_today: resolvedToday, avg_first_response_secs: avgFirstResponse, visitors_online: online.length, agents_online: team.filter((t) => t.online).length },
+    waiting, websites, team, trend,
+  });
+});
+
+r.get(`${base}/analytics`, async (req, res) => {
+  const ent = await getEntitlements(req.org.id);
+  if (!ent.features.has('basic_reports') && !ent.features.has('advanced_reporting')) {
+    return res.json({ limited: true, ...(await orgAnalytics(req.org.id, { features: new Set() }, { days: 7 })) });
+  }
+  const days = Math.min(Number(req.query.days) || 30, ent.features.has('advanced_reporting') ? 365 : 90);
+  if (req.query.website_id) await owned(req.org.id, 'websites', req.query.website_id, 'website');
+  res.json(await orgAnalytics(req.org.id, ent, { days, websiteId: req.query.website_id }));
+});
+
+// ------------------------------------------------------------------ billing
+
+r.get(`${base}/billing`, async (req, res) => {
+  const ent = await getEntitlements(req.org.id);
+  const invoices = await db('invoices').where({ org_id: req.org.id }).orderBy('created_at', 'desc').limit(50);
+  const payments = await db('payments').where({ org_id: req.org.id }).orderBy('created_at', 'desc').limit(50)
+    .select('id', 'invoice_id', 'provider', 'amount', 'currency', 'status', 'refunded_amount', 'failure_reason', 'created_at');
+  const scheduled = ent.subscription?.scheduled_plan_id ? await billing.getPlanById(ent.subscription.scheduled_plan_id) : null;
+  res.json({
+    entitlements: serializeEntitlements(ent), scheduled_plan: scheduled ? { code: scheduled.code, name: scheduled.name } : null,
+    plans: await billing.listPublicPlans(), providers: availableProviders(),
+    addons: (await db('addons').where({ is_active: true })).map((a) => ({ code: a.code, name: a.name, kind: a.kind, prices: fromJson(a.prices, {}) })),
+    invoices: invoices.map((i) => ({ ...i, lines: fromJson(i.lines, []), action: undefined })), payments,
+    billing_details: fromJson(req.org.billing_details, {}), default_currency: req.org.default_currency, trial_used: !!req.org.trial_used,
+  });
+});
+const checkoutSchema = z.object({ plan_code: z.string(), interval: z.enum(['month', 'year', 'lifetime']).default('month'), currency: z.string().length(3).optional(),
+  quantity: z.number().int().min(1).max(1000).optional(), coupon_code: z.string().max(50).optional(), provider: z.string().optional() });
+r.post(`${base}/billing/quote`, requireRole('admin'), async (req, res) => {
+  const b = validate(checkoutSchema, req.body);
+  const q = await billing.quote(req.org.id, { planCode: b.plan_code, interval: b.interval, currency: b.currency, quantity: b.quantity, couponCode: b.coupon_code });
+  res.json({ kind: q.kind, plan: q.plan.code, interval: q.interval, currency: q.currency, quantity: q.quantity, lines: q.lines, subtotal: q.subtotal, discount: q.discount, credit: q.credit, total: q.total, effective_at: q.effective_at || null });
+});
+r.post(`${base}/billing/checkout`, requireRole('admin'), async (req, res) => {
+  const b = validate(checkoutSchema, req.body);
+  const out = await billing.checkout(req.org.id, { planCode: b.plan_code, interval: b.interval, currency: b.currency, quantity: b.quantity, couponCode: b.coupon_code, provider: b.provider }, req.user, { returnUrl: '/app#/billing?paid=1' });
+  res.json(out);
+});
+r.post(`${base}/billing/trial`, requireRole('admin'), async (req, res) => {
+  const sub = await billing.startTrial(req.org.id, req.body?.plan_code, req.user);
+  await orgs.advanceOnboarding(req.org.id, 'subscription', 9);
+  res.json({ subscription: { id: sub.id, status: sub.status, trial_ends_at: sub.trial_ends_at } });
+});
+r.post(`${base}/billing/cancel`, requireRole('owner'), async (req, res) => { await billing.cancelSubscription(req.org.id, req.user, { immediate: !!req.body?.immediate }); res.json({ ok: true }); });
+r.post(`${base}/billing/resume`, requireRole('admin'), async (req, res) => { await billing.resumeSubscription(req.org.id); res.json({ ok: true }); });
+r.post(`${base}/billing/addons`, requireRole('admin'), async (req, res) => {
+  const b = validate(z.object({ code: z.string(), quantity: z.number().int().min(1).max(100).default(1), provider: z.string().optional() }), req.body);
+  res.json(await billing.purchaseAddon(req.org.id, b, req.user, { returnUrl: '/app#/billing?paid=1' }));
+});
+r.post(`${base}/billing/invoices/:id/pay`, requireRole('admin'), async (req, res) => {
+  const inv = await db('invoices').where({ id: req.params.id, org_id: req.org.id }).first();
+  if (!inv) throw notFound();
+  res.json({ checkout: await billing.checkoutForInvoice(inv.id, req.body?.provider, req.user, '/app#/billing?paid=1') });
+});
+r.get(`${base}/billing/invoices/:id`, async (req, res) => {
+  const inv = await db('invoices').where({ id: req.params.id, org_id: req.org.id }).first();
+  if (!inv) throw notFound();
+  res.json({ invoice: { ...inv, lines: fromJson(inv.lines, []), action: undefined }, organization: { name: req.org.name, billing_details: fromJson(req.org.billing_details, {}) } });
+});
+
+// ------------------------------------------------------------------ agency / reseller
+
+r.get(`${base}/clients`, requireRole('admin'), async (req, res) => {
+  if (!req.org.is_agency) throw forbidden('This workspace is not an agency.');
+  const clients = await db('organizations').where({ parent_org_id: req.org.id }).whereNull('deleted_at');
+  const out = [];
+  for (const c of clients) {
+    out.push({ id: c.id, name: c.name, slug: c.slug, lifecycle_status: c.lifecycle_status, client_limits: fromJson(c.client_limits, {}), created_at: c.created_at,
+      websites: await count('websites', c.id), agents: await count('memberships', c.id), conversations_30d: Number((await db('conversations').where({ org_id: c.id }).where('created_at', '>=', new Date(Date.now() - 30 * 86400000).toISOString()).count({ c: '*' }).first()).c) });
+  }
+  res.json({ clients: out });
+});
+r.post(`${base}/clients`, requireRole('admin'), async (req, res) => {
+  const b = validate(z.object({ name: z.string().min(1).max(200), client_limits: z.record(z.number().int().nonnegative().nullable()).optional() }), req.body);
+  const client = await orgs.createClientWorkspace(req.org.id, b, req.user);
+  res.status(201).json({ client: { id: client.id, name: client.name, slug: client.slug } });
+});
+r.patch(`${base}/clients/:clientId`, requireRole('admin'), async (req, res) => {
+  const c = await db('organizations').where({ id: req.params.clientId, parent_org_id: req.org.id }).first();
+  if (!c) throw notFound();
+  const b = validate(z.object({ name: z.string().min(1).max(200).optional(), client_limits: z.record(z.number().int().nonnegative().nullable()).optional() }), req.body);
+  await db('organizations').where({ id: c.id }).update({ ...(b.name ? { name: b.name } : {}), ...(b.client_limits ? { client_limits: toJson(b.client_limits) } : {}) });
+  res.json({ ok: true });
+});
+r.post(`${base}/clients/:clientId/agents`, requireRole('admin'), async (req, res) => {
+  const b = validate(z.object({ user_id: z.string(), role: z.enum(['admin', 'manager', 'agent']).default('agent') }), req.body);
+  await orgs.assignAgentToClient(req.org.id, req.params.clientId, b.user_id, b.role);
+  res.json({ ok: true });
+});
+r.delete(`${base}/clients/:clientId/agents/:userId`, requireRole('admin'), async (req, res) => {
+  const c = await db('organizations').where({ id: req.params.clientId, parent_org_id: req.org.id }).first();
+  if (!c) throw notFound();
+  await db('memberships').where({ org_id: c.id, user_id: req.params.userId }).whereNot('role', 'owner').delete();
+  res.json({ ok: true });
+});
+
+// ------------------------------------------------------------------ support centre (subscriber → platform)
+
+r.get(`${base}/support/tickets`, async (req, res) => res.json({ tickets: await db('support_tickets').where({ org_id: req.org.id }).orderBy('created_at', 'desc') }));
+r.post(`${base}/support/tickets`, async (req, res) => {
+  const b = validate(z.object({ category: z.enum(support.TICKET_CATEGORIES), priority: z.enum(support.TICKET_PRIORITIES).optional(), subject: z.string().min(3).max(300), body: z.string().min(1).max(20000) }), req.body);
+  const ent = await getEntitlements(req.org.id);
+  if (b.priority === 'urgent' && !ent.features.has('priority_support')) b.priority = 'high';
+  res.status(201).json({ ticket: await support.createTicket(req.org.id, req.user, b) });
+});
+r.get(`${base}/support/tickets/:id`, async (req, res) => res.json({ ticket: await support.ticketWithMessages(req.params.id, { orgId: req.org.id }) }));
+r.post(`${base}/support/tickets/:id/replies`, async (req, res) => {
+  await support.replyTicket(req.params.id, req.user, validate(z.object({ body: z.string().min(1).max(20000) }), req.body).body, { orgId: req.org.id });
+  res.status(201).json({ ok: true });
+});
+
+// ------------------------------------------------------------------ notifications, audit, data
+
+r.get(`${base}/notifications`, async (req, res) => res.json({ notifications: await listNotifications(req.user.id, req.org.id) }));
+r.post(`${base}/notifications/read`, async (req, res) => {
+  await db('notifications').where({ user_id: req.user.id }).whereNull('read_at').update({ read_at: now() });
+  res.json({ ok: true });
+});
+r.get(`${base}/audit-logs`, requireRole('admin'), async (req, res) => {
+  const rows = await db('audit_logs as a').leftJoin('users as u', 'u.id', 'a.actor_user_id').where('a.org_id', req.org.id).orderBy('a.created_at', 'desc').limit(200).select('a.*', 'u.name as actor_name');
+  res.json({ logs: rows.map((l) => ({ ...l, meta: fromJson(l.meta) })) });
+});
+r.get(`${base}/export`, requireRole('owner'), async (req, res) => {
+  await audit({ orgId: req.org.id, actorId: req.user.id, action: 'organization.exported' });
+  res.set('Content-Disposition', `attachment; filename="${req.org.slug}-export.json"`);
+  res.json(await exportOrganization(req.org.id));
+});
+r.post(`${base}/delete`, requireRole('owner'), async (req, res) => {
+  if (req.body?.confirm !== req.org.slug) throw badRequest(`Type the workspace slug "${req.org.slug}" to confirm.`);
+  res.json({ scheduled_deletion_at: await requestDeletion(req.org.id, req.user) });
+});
+r.post(`${base}/delete/cancel`, requireRole('owner'), async (req, res) => { await cancelDeletion(req.org.id, req.user); res.json({ ok: true }); });
+
+// members list for pickers (lightweight)
+r.get(`${base}/members/me`, async (req, res) => res.json({ user: publicUser(req.user), role: req.member.role }));
+
+export default r;

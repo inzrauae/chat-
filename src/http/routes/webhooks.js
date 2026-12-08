@@ -1,0 +1,56 @@
+import express from 'express';
+import { Router } from '../middleware.js';
+import { getAdapter } from '../../services/payments/index.js';
+import { settleInvoice, recordFailedPayment, createInvoice } from '../../services/billing.js';
+import { db, toJson, now, fromJson } from '../../db/index.js';
+import { uuid } from '../../lib/crypto.js';
+import { handleWebhook as telegramWebhook } from '../../services/telegram.js';
+
+/**
+ * Incoming payment provider webhooks. Signature verification happens in each adapter;
+ * settlement is idempotent (see billing.settleInvoice), so provider retries are harmless.
+ */
+const r = Router();
+r.post('/stripe', express.raw({ type: '*/*', limit: '1mb' }), handler('stripe'));
+r.post('/sandbox', express.text({ type: '*/*', limit: '1mb' }), handler('sandbox'));
+r.post('/payhere', express.urlencoded({ extended: false }), handler('payhere'));
+// Telegram bot updates (verified with the secret token we registered via setWebhook). Always 200 so Telegram does not retry forever.
+r.post('/telegram/:id', express.json({ limit: '1mb' }), async (req, res) => {
+  try {
+    const ok = await telegramWebhook(req.params.id, req.get('x-telegram-bot-api-secret-token'), req.body);
+    res.status(ok ? 200 : 403).json({ ok });
+  } catch (e) { console.error('[telegram] webhook failed:', e.message); res.json({ ok: true }); }
+});
+
+function handler(code) {
+  return async (req, res) => {
+    const adapter = getAdapter(code, null, { allowDisabled: false });
+    const events = adapter.parseWebhook(req); // throws 400 on bad signature
+    const results = [];
+    for (const e of events) {
+      let invoiceId = e.invoice_id;
+      // Provider-initiated recurring charge without our invoice id: attach it to the subscription's open renewal invoice (or create one).
+      if (!invoiceId && e.subscription_ref) {
+        const sub = await db('subscriptions').where({ provider: code, provider_ref: e.subscription_ref, is_current: true }).first();
+        if (sub) {
+          const open = await db('invoices').where({ subscription_id: sub.id, status: 'open' }).first();
+          invoiceId = open?.id || (await createInvoice({ orgId: sub.org_id, subscriptionId: sub.id, currency: e.currency, lines: [{ description: 'Recurring charge', amount: e.amount }], subtotal: e.amount, total: e.amount, action: { type: 'renew', subscription_id: sub.id } })).id;
+        }
+      }
+      if (e.type === 'payment.succeeded') {
+        const out = await settleInvoice(invoiceId, { provider: code, providerPaymentId: e.provider_payment_id, amount: e.amount, currency: e.currency, eventId: e.event_id, raw: e.raw });
+        if (out.status === 'applied' && e.subscription_ref) await db('subscriptions').where({ org_id: out.org_id, is_current: true }).update({ provider_ref: e.subscription_ref });
+        results.push(out.status);
+      } else if (e.type === 'payment.failed') {
+        results.push((await recordFailedPayment({ invoiceId, provider: code, providerPaymentId: e.provider_payment_id, amount: e.amount, currency: e.currency, reason: e.failure_reason, eventId: e.event_id, raw: e.raw })).status);
+      } else if (e.type === 'payment.refunded') {
+        const p = await db('payments').where({ provider: code, provider_payment_id: e.provider_payment_id }).first();
+        if (p && p.status !== 'refunded') await db('payments').where({ id: p.id }).update({ status: 'refunded', refunded_amount: p.amount, updated_at: now() });
+        results.push('refunded');
+      }
+    }
+    if (!events.length) await db('payment_events').insert({ id: uuid(), provider: code, event_id: `ignored-${uuid()}`, payload: toJson(fromJson(JSON.stringify(req.body), null)), result: 'ignored', created_at: now() }).catch(() => {});
+    res.json({ received: true, results });
+  };
+}
+export default r;

@@ -1,0 +1,100 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import helmet from 'helmet';
+import cookieParser from 'cookie-parser';
+import { config } from '../config.js';
+import { loadUser, errorHandler, Router, requireUser } from './middleware.js';
+import authRoutes from './routes/auth.js';
+import publicRoutes from './routes/public.js';
+import orgRoutes from './routes/orgs.js';
+import tenantRoutes from './routes/tenant.js';
+import widgetRoutes from './routes/widget.js';
+import webhookRoutes from './routes/webhooks.js';
+import adminRoutes from './routes/admin.js';
+import affiliateRoutes from './routes/affiliate.js';
+import apiV1 from './routes/api-v1.js';
+import { marketingRouter } from '../web/marketing.js';
+import { sandboxSign } from '../services/payments/sandbox.js';
+import { settleInvoice, recordFailedPayment } from '../services/billing.js';
+import { safeEqual, uuid } from '../lib/crypto.js';
+import { badRequest, notFound } from '../lib/errors.js';
+import { db } from '../db/index.js';
+import { initTelegram } from '../services/telegram.js';
+import { initEmail } from '../services/email.js';
+
+const publicDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../public');
+
+export function createApp() {
+  initTelegram();
+  initEmail();
+  const app = express();
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use(helmet({
+    contentSecurityPolicy: { directives: {
+      defaultSrc: ["'self'"], scriptSrc: ["'self'", "'unsafe-inline'"], styleSrc: ["'self'", "'unsafe-inline'"], imgSrc: ["'self'", 'data:', 'https:'],
+      connectSrc: ["'self'", 'ws:', 'wss:'], formAction: ["'self'", 'https://sandbox.payhere.lk', 'https://www.payhere.lk'], frameAncestors: ["'self'"],
+    } },
+    crossOriginResourcePolicy: { policy: 'cross-origin' }, // widget.js is loaded by customer websites
+    crossOriginEmbedderPolicy: false,
+  }));
+  app.use(cookieParser());
+
+  // Webhooks need raw bodies for signature verification: mount before the JSON parser.
+  app.use('/api/webhooks', webhookRoutes);
+  // Widget API is public and CORS-enabled for customer websites.
+  app.use('/widget/v1', widgetRoutes);
+
+  app.use(express.json({ limit: '1mb' }));
+  app.use(express.urlencoded({ extended: false }));
+  app.use(loadUser);
+
+  app.get('/healthz', async (_req, res) => { await db.raw('select 1'); res.json({ ok: true }); });
+  app.use('/api/auth', authRoutes);
+  app.use('/api/public', publicRoutes);
+  app.use('/api/orgs', orgRoutes);       // GET/POST /api/orgs
+  app.use('/api/orgs', tenantRoutes);    // /api/orgs/:orgId/...
+  app.use('/api/admin', adminRoutes);
+  app.use('/api/affiliate', affiliateRoutes);
+  app.use('/api/v1', apiV1);
+
+  // Sandbox checkout completion (simulates the provider's signed webhook).
+  const dev = Router();
+  dev.post('/sandbox-pay', async (req, res) => {
+    const { invoice, sig, ok } = req.body || {};
+    if (!config.payments.sandbox || !safeEqual(sig || '', sandboxSign(invoice || ''))) throw badRequest('Invalid sandbox session');
+    const inv = await db('invoices').where({ id: invoice }).first();
+    if (!inv) throw notFound();
+    const pid = `sbx_${uuid()}`;
+    if (ok) {
+      const r = await settleInvoice(inv.id, { provider: 'sandbox', providerPaymentId: pid, amount: inv.total, currency: inv.currency, eventId: `evt_${pid}` });
+      if (r.status !== 'applied') throw badRequest(`Payment not applied: ${r.status}`);
+      return res.json({ ok: true });
+    }
+    await recordFailedPayment({ invoiceId: inv.id, provider: 'sandbox', providerPaymentId: pid, amount: inv.total, currency: inv.currency, reason: 'Card declined (test)', eventId: `evt_${pid}` });
+    res.status(402).json({ ok: false, message: 'Card declined (test). Your plan has not changed.' });
+  });
+  app.use('/api/dev', dev);
+  app.use('/api', (_req, res) => res.status(404).json({ error: { code: 'not_found', message: 'Not found' } }));
+
+  // Application 2 & 3: single-page dashboards
+  app.get('/app', (_req, res) => res.sendFile(path.join(publicDir, 'app.html')));
+  app.get('/admin', requireUserOrLogin, (_req, res) => res.sendFile(path.join(publicDir, 'admin.html')));
+  // Application 4: the embeddable widget (long cache with revalidation)
+  app.get('/widget.js', (_req, res) => { res.set('Cache-Control', 'public, max-age=300'); res.sendFile(path.join(publicDir, 'widget.js')); });
+  app.use(express.static(publicDir, { maxAge: config.isProd ? '1h' : 0, index: false }));
+  // Application 1: marketing website
+  app.use(marketingRouter());
+
+  app.use((req, res) => res.status(404).type('html').send('<h1>Page not found</h1><a href="/">Home</a>'));
+  app.use(errorHandler);
+  return app;
+}
+
+function requireUserOrLogin(req, res, next) {
+  if (!req.user) return res.redirect('/login?next=/admin');
+  if (!req.user.platform_role) return res.status(403).type('html').send('<h1>Platform staff only</h1><a href="/app">Go to your dashboard</a>');
+  next();
+}
+void requireUser;
