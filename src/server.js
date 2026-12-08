@@ -14,7 +14,7 @@ await migrate(db);
 await seedDefaults();
 const app = createApp();
 const server = http.createServer(app);
-await attachRealtime(server);
+const io = await attachRealtime(server);
 startWebhookDispatcher();
 startTelegramPolling(); // only active in local development (no https APP_URL)
 startEmailPolling(); // connected email inboxes (IMAP)
@@ -27,5 +27,10 @@ if (process.env.RUN_JOBS_IN_WEB !== 'false') {
 }
 
 server.listen(config.port, () => console.log(`Applantics LiveChat listening on ${config.appUrl} (port ${config.port}, db=${config.db.client})`));
-const shutdown = () => { server.close(() => db.destroy().then(() => process.exit(0))); setTimeout(() => process.exit(1), 10000).unref(); };
+// Clean stop (systemctl restart): close live chat sockets first, otherwise the HTTP server waits for them and the stop times out.
+const shutdown = () => {
+  setTimeout(() => process.exit(0), 5000).unref();
+  io.close(() => db.destroy().finally(() => process.exit(0)));
+  server.closeAllConnections?.();
+};
 process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
