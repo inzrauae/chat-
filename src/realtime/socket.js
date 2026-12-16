@@ -46,7 +46,8 @@ export async function attachRealtime(httpServer) {
       const visitor = token ? await db('visitors').where({ token_hash: sha256(token), website_id: website.id }).first() : null;
       if (!visitor) return next(new Error('unknown_visitor'));
       const ent = await getEntitlements(website.org_id);
-      socket.data = { website, visitor, visitorLimit: ent.limits.max_concurrent_visitors };
+      const contact = visitor.contact_id ? await db('contacts').where({ id: visitor.contact_id }).first() : null;
+      socket.data = { website, visitor, contact, visitorLimit: ent.limits.max_concurrent_visitors };
       next();
     } catch (e) { next(new Error(e.code || 'unauthorized')); }
   });
@@ -62,7 +63,10 @@ export async function attachRealtime(httpServer) {
     socket.join(`org:${website.org_id}`);
     if (socket.data.tracked) {
       presence.visitorOnline(website.org_id, website.id, visitor.id, { url: visitor.current_url, title: visitor.current_title });
-      agent.to(`org:${website.org_id}`).emit('visitor:online', { visitor_id: visitor.id, website_id: website.id, url: visitor.current_url, title: visitor.current_title, name: visitor.name });
+      // `known` = they told us who they are before (name, email or phone), so the dashboard can alert the team when a customer comes back.
+      const c = socket.data.contact;
+      agent.to(`org:${website.org_id}`).emit('visitor:online', { visitor_id: visitor.id, website_id: website.id, url: visitor.current_url, title: visitor.current_title,
+        name: visitor.name || c?.name || null, known: !!(visitor.name || visitor.email || visitor.phone || c), returning: (visitor.visits || 0) > 1, first: !already });
     }
     socket.emit('ready', { tracked: socket.data.tracked, agents_online: presence.onlineAgentIds(website.org_id).length > 0 });
 

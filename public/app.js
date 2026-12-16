@@ -78,7 +78,15 @@
     });
     s.on('conversation:updated', (c) => { if (inInbox()) { refreshList(); if (c.id === S.convId) openConversation(c.id, true); } });
     s.on('typing', (t) => { if (t.conversation_id === S.convId) { const el = document.getElementById('typing'); if (el) el.textContent = t.typing ? `Visitor is typing: ${t.preview || '…'}` : ''; } });
-    s.on('visitor:online', (v) => { S.visitors.set(v.visitor_id, v); if (S.view === 'visitors') views.visitors(); navCounts(); });
+    s.on('visitor:online', (v) => {
+      const isNew = !S.visitors.has(v.visitor_id);
+      S.visitors.set(v.visitor_id, v); if (S.view === 'visitors') views.visitors(); navCounts();
+      // A customer who told us who they are earlier has come back: let the team know (once per visit).
+      if (v.known && v.first !== false && isNew && localStorage.getItem('al_known_alert') !== 'off') {
+        const who = v.name || 'A known customer';
+        chime('alert'); toast(`⭐ ${who} is on your website now`); notify(`${who} is on your website`, v.title || v.url || '');
+      }
+    });
     s.on('visitor:offline', (v) => { S.visitors.delete(v.visitor_id); if (S.view === 'visitors') views.visitors(); navCounts(); });
     s.on('visitor:page', (v) => { const x = S.visitors.get(v.visitor_id); if (x) Object.assign(x, v); if (S.view === 'visitors') views.visitors(); });
     // 🔔 notifications (chat assigned to you, offline messages, account alerts…) arrive live with a sound.
@@ -349,7 +357,7 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
     const statusTag = { open: ['info', 'Open'], pending: ['warn', 'Pending'], closed: ['ok', 'Resolved'] };
     el.innerHTML = conversations.map((c) => { const name = c.visitor_name || c.visitor_email || 'Visitor'; const [k, l] = statusTag[c.status] || ['', c.status];
       return `<a href="#/${S.view === 'email' ? 'email' : 'inbox'}/${c.id}" class="${c.id === S.convId ? 'on' : ''}${S.unreadConvs.has(c.id) || S.unreadEmails.has(c.id) ? ' unread' : ''}">${avatar(name)}<div class="ct"><b><span>${esc(name)}</span><span class="muted small" style="font-weight:500">${ago(c.last_message_at)}</span></b>
-<div class="p">${esc(c.subject || 'New conversation')}</div><div class="meta"><span class="tag">${ic('globe', 12)}${esc(c.website_name || '')}</span>${c.status !== 'open' ? `<span class="tag ${k}">${l}</span>` : ''}<span class="tag ${c.assignee_name || c.tg_assignee ? '' : 'warn'}">${c.assignee_name ? `${ic('user', 12)}${esc(c.assignee_name)}` : c.tg_assignee ? `${ic('send', 12)}${esc(c.tg_assignee)}` : 'Unassigned'}</span>${c.bot_active ? `<span class="tag">${ic('bot', 12)}AI</span>` : ''}${c.channel === 'offline_form' ? `<span class="tag">${ic('mail', 12)}Offline</span>` : ''}${c.channel === 'email' ? `<span class="tag info">${ic('mail', 12)}Email</span>` : ''}${c.channel === 'whatsapp' ? `<span class="tag wa">${ic('whatsapp', 12)}WhatsApp</span>` : ''}</div></div></a>`; }).join('')
+<div class="p">${esc(c.subject || 'New conversation')}</div><div class="meta"><span class="tag">${ic('globe', 12)}${esc(c.website_name || '')}</span>${c.status !== 'open' ? `<span class="tag ${k}">${l}</span>` : ''}<span class="tag ${c.assignee_name || c.tg_assignee ? '' : 'warn'}">${c.assignee_name ? `${ic('user', 12)}${esc(c.assignee_name)}` : c.tg_assignee ? `${ic('send', 12)}${esc(c.tg_assignee)}` : 'Unassigned'}</span>${c.bot_active ? `<span class="tag">${ic('bot', 12)}AI</span>` : ''}${c.channel === 'offline_form' ? `<span class="tag">${ic('mail', 12)}Offline</span>` : ''}${c.channel === 'email' ? `<span class="tag info">${ic('mail', 12)}Email</span>` : ''}${c.channel === 'whatsapp' ? `<span class="tag wa">${ic('whatsapp', 12)}WhatsApp</span>` : ''}${c.channel === 'messenger' ? `<span class="tag fb">${ic('messenger', 12)}Messenger</span>` : ''}${c.channel === 'instagram' ? `<span class="tag ig">${ic('instagram', 12)}Instagram</span>` : ''}</div></div></a>`; }).join('')
       || (S.view === 'email'
         ? `<div class="empty"><b>${ic('mail', 28)}</b>No emails yet. Customer emails to your connected mailboxes appear here within a minute.<br><a href="#/integrations">Manage mailboxes</a></div>`
         : `<div class="empty"><b>${ic('inbox', 28)}</b>No conversations here. New chats from your websites appear instantly.</div>`);
@@ -362,13 +370,16 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
     S.memberNames = Object.fromEntries(team.map((m) => [m.user_id, m.name]));
     const c = d.conversation; const v = d.visitor || {};
     document.querySelectorAll('#clist a').forEach((a) => a.classList.toggle('on', a.getAttribute('href') === `#/inbox/${id}`));
-    document.getElementById('chat').innerHTML = `<div class="hd"><a href="#/inbox" class="btn ghost sm mobile-nav">←</a>${avatar(v.name || v.email || v.phone || 'Visitor', { cls: 'sm' })}<b>${esc(v.name || v.email || v.phone || 'Visitor')}</b>${tag(c.status)}${c.channel === 'email' ? `<span class="tag info" title="Replies are sent by email">${ic('mail', 12)}${esc(v.email || 'Email')}</span>` : ''}${c.channel === 'whatsapp' ? `<span class="tag wa" title="Replies are sent on WhatsApp. Free within 24 hours of the customer's last message.">${ic('whatsapp', 12)}WhatsApp ${esc(v.phone || '')}</span>` : ''}${d.website?.name ? `<span class="tag" title="Chat came from this website">${ic('globe', 12)}${esc(d.website.name)}</span>` : ''}<span class="right"></span>
+    document.getElementById('chat').innerHTML = `<div class="hd"><a href="#/inbox" class="btn ghost sm mobile-nav">←</a>${avatar(v.name || v.email || v.phone || 'Visitor', { cls: 'sm' })}<b>${esc(v.name || v.email || v.phone || 'Visitor')}</b>${tag(c.status)}${c.channel === 'email' ? `<span class="tag info" title="Replies are sent by email">${ic('mail', 12)}${esc(v.email || 'Email')}</span>` : ''}${c.channel === 'whatsapp' ? `<span class="tag wa" title="Replies are sent on WhatsApp. Free within 24 hours of the customer's last message.">${ic('whatsapp', 12)}WhatsApp ${esc(v.phone || '')}</span>` : ''}${c.channel === 'messenger' ? `<span class="tag fb" title="Replies are sent on Facebook Messenger, within 24 hours of the customer's last message.">${ic('messenger', 12)}Messenger</span>` : ''}${c.channel === 'instagram' ? `<span class="tag ig" title="Replies are sent as Instagram Direct messages, within 24 hours of the customer's last message.">${ic('instagram', 12)}Instagram</span>` : ''}${d.website?.name ? `<span class="tag" title="Chat came from this website">${ic('globe', 12)}${esc(d.website.name)}</span>` : ''}<span class="right"></span>
 <select id="asg" style="width:auto"><option value="">Unassigned</option>${team.map((m) => `<option value="${m.user_id}" ${m.user_id === c.assigned_user_id ? 'selected' : ''}>${esc(m.name)}${m.online ? ' 🟢' : ''}</option>`).join('')}</select>
 ${has('chat_takeover') && can('manager') && c.assigned_user_id && c.assigned_user_id !== S.me.id ? '<button class="btn ghost sm" id="take">Take over</button>' : ''}
 ${c.status !== 'closed' ? '<button class="btn ghost sm" id="close">Close</button>' : '<button class="btn ghost sm" id="reopen">Reopen</button>'}</div>
 <div class="msgs" id="msgs">${d.messages.map(msgHtml).join('')}</div><div class="typing" id="typing"></div>
 <div class="composer"><textarea id="reply" rows="1" placeholder="${matchMedia('(max-width:900px)').matches ? 'Message' : 'Type a reply… (Enter to send, Shift+Enter for new line, / for canned responses)'}"></textarea><div class="row"><label class="inline small" style="margin:0"><input type="checkbox" id="note"> Internal note</label><span class="muted small" id="cannedhint"></span><button class="btn right" id="send" aria-label="Send">${ic('send', 16)}<span>Send</span></button></div></div>`;
-    document.getElementById('pside').innerHTML = `<h3>Visitor</h3><div class="kv">${[['Name', v.name], ['Email', v.email], ['WhatsApp', v.phone], ['Country', v.country], ['Online', d.visitor_online ? '🟢 yes' : 'no'], ['Current page', v.current_url], ['Referrer', v.referrer], ['Page views', v.page_views], ['Visits', v.visits], ['Browser', (v.user_agent || '').slice(0, 60)]].map(([k, val]) => `<div><span>${k}</span><b>${esc(val ?? '—')}</b></div>`).join('')}</div>
+    const social = { whatsapp: 'WhatsApp', messenger: 'Facebook Messenger', instagram: 'Instagram' }[c.channel];
+    const facts = social ? [['Name', v.name], ['Channel', social], ['WhatsApp', v.phone], ['Email', v.email]].filter(([k, val]) => val || k === 'Name')
+      : [['Name', v.name], ['Email', v.email], ['WhatsApp', v.phone], ['Country', v.country], ['Online', d.visitor_online ? '🟢 yes' : 'no'], ['Current page', v.current_url], ['Referrer', v.referrer], ['Page views', v.page_views], ['Visits', v.visits], ['Browser', (v.user_agent || '').slice(0, 60)]];
+    document.getElementById('pside').innerHTML = `<h3>${social ? 'Customer' : 'Visitor'}</h3><div class="kv">${facts.map(([k, val]) => `<div><span>${k}</span><b>${esc(val ?? '—')}</b></div>`).join('')}</div>
 <h3 style="margin-top:16px">Tags</h3><input id="tags" value="${esc((c.tags || []).join(', '))}" placeholder="billing, vip">${d.contact ? `<p><a href="#/contacts/${d.contact.id}">Open CRM contact →</a></p>` : ''}
 ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}</p>` : ''}${v.id && can('manager') ? `<p><button class="btn ghost sm" id="ban">${v.banned ? 'Unban' : 'Ban'} visitor</button></p>` : ''}`;
     const msgs = document.getElementById('msgs'); msgs.scrollTop = msgs.scrollHeight;
@@ -418,11 +429,24 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
   // ------------------------------------------------------------------ visitors
   views.visitors = async () => {
     const d = await api(O('/visitors'));
+    if (S.view !== 'visitors') return; // left the page while loading
     const sites = Object.fromEntries((await api(O('/websites'))).websites.map((w) => [w.id, w.name]));
     d.visitors.forEach((v) => { if (!S.visitors.has(v.id)) S.visitors.set(v.id, { visitor_id: v.id }); });
-    shell(`<div class="row"><h1>Live visitors</h1><span class="right muted">${d.visitors.length} online${d.limit !== null ? ` · plan tracks up to ${num(d.limit)} concurrently` : ''}</span></div>
-${table([['Visitor', (v) => esc(v.name || v.email || `Visitor ${v.id.slice(0, 6)}`)], ['Website', (v) => esc(sites[v.website_id] || '')], ['Current page', (v) => `<span title="${esc(v.current_url)}">${esc(v.current_title || v.current_url || '')}</span>`],
-      ['Pages', 'page_views'], ['Visits', 'visits'], ['Online', (v) => ago(v.online_since ? new Date(v.online_since).toISOString() : null)], ['', (v) => `<button class="btn sm" data-inv="${v.id}">Invite to chat</button>`]], d.visitors, { empty: 'No visitors are on your websites right now. This list updates in real time.' })}`);
+    const onlyKnown = localStorage.getItem('al_v_known') === '1';
+    const alertsOn = localStorage.getItem('al_known_alert') !== 'off';
+    const list = onlyKnown ? d.visitors.filter((v) => v.known) : d.visitors;
+    const known = d.visitors.filter((v) => v.known).length;
+    const who = (v) => `<div class="vname">${avatar(v.name || v.email || v.phone || 'Visitor', { online: true, cls: 'sm' })}<div class="who"><b>${esc(v.name || v.email || v.phone || `Visitor ${v.id.slice(0, 6)}`)}</b>${v.known ? `<span>${[v.phone, v.email && v.email !== v.name ? v.email : null].filter(Boolean).map(esc).join(' · ') || 'Known customer'}</span>` : `<span>${v.visits > 1 ? `Returning · visit ${num(v.visits)}` : 'New visitor'}</span>`}</div></div>`;
+    const badges = (v) => [v.known ? `<span class="tag known">${ic('star', 12)}Known</span>` : '', v.chats ? `<span class="tag" title="Last chat ${esc(dt(v.last_chat_at))}">${ic('history', 12)}${num(v.chats)} chat${v.chats === 1 ? '' : 's'}</span>` : ''].join(' ');
+    const acts = (v) => `<div class="vacts">${v.open_conversation_id ? `<a class="btn ghost sm" href="#/inbox/${v.open_conversation_id}">${ic('chat', 14)}Open chat</a>` : `<button class="btn sm" data-inv="${v.id}">${ic('chat', 14)}Invite to chat</button>`}${v.whatsapp_url ? `<a class="btn sm wa" href="${esc(v.whatsapp_url)}" target="_blank" rel="noopener" title="Message ${esc(v.phone)} on WhatsApp">${ic('whatsapp', 14)}WhatsApp</a>` : ''}${v.email ? `<a class="btn ghost sm" href="mailto:${esc(v.email)}" title="Email ${esc(v.email)}">${ic('mail', 14)}</a>` : ''}${v.contact_id ? `<a class="btn ghost sm" href="#/contacts/${v.contact_id}" title="Open CRM contact">${ic('user', 14)}</a>` : ''}</div>`;
+    shell(`<div class="row"><h1>Live visitors</h1><span class="right muted">${d.visitors.length} online${known ? ` · ${known} known` : ''}${d.limit !== null ? ` · plan tracks up to ${num(d.limit)} concurrently` : ''}</span></div>
+<div class="row vfilter" style="margin-bottom:12px"><label class="inline small" style="margin:0"><input type="checkbox" id="vk" ${onlyKnown ? 'checked' : ''}> Known customers only</label><label class="inline small" style="margin:0"><input type="checkbox" id="va" ${alertsOn ? 'checked' : ''}> Sound when a known customer arrives</label></div>
+${table([['Visitor', who], ['', badges], ['Website', (v) => esc(sites[v.website_id] || '')], ['Current page', (v) => `<span title="${esc(v.current_url)}">${esc(v.current_title || v.current_url || '')}</span>`],
+      ['Pages', 'page_views'], ['Online', (v) => ago(v.online_since ? new Date(v.online_since).toISOString() : null)], ['', acts]], list,
+      { empty: onlyKnown && d.visitors.length ? 'None of the visitors online right now are known customers. Visitors become known when they share their name, email or WhatsApp number in the chat.' : 'No visitors are on your websites right now. This list updates in real time.' })}
+<p class="muted small">Visitors become <b>known</b> when they share their name, email or WhatsApp number in the chat. Anonymous visitors can only be reached with <b>Invite to chat</b> while they are on your website.</p>`);
+    document.getElementById('vk').onchange = (e) => { localStorage.setItem('al_v_known', e.target.checked ? '1' : '0'); views.visitors(); };
+    document.getElementById('va').onchange = (e) => { localStorage.setItem('al_known_alert', e.target.checked ? 'on' : 'off'); toast(e.target.checked ? 'You will hear a sound when a known customer arrives' : 'Known-customer sound off'); };
     document.querySelectorAll('[data-inv]').forEach((b) => b.onclick = () => formModal('Send a proactive invitation', [{ name: 'message', label: 'Message', type: 'textarea', value: 'Hi! 👋 Can we help you with anything?' }], (x) => api(O(`/visitors/${b.dataset.inv}/invite`), { method: 'POST', body: x }).then(() => toast('Invitation sent')), 'Send'));
   };
 
@@ -614,8 +638,51 @@ ${tgData.mode === 'polling' ? '<p class="muted small">Running in local mode: mes
     if (tgData.items.some((i) => !i.connected)) setTimeout(() => { if (location.hash.startsWith('#/integrations') && document.body.contains(card)) views.integrations(); }, 5000);
     await emailCard(content, card);
     await mailboxCard(content, card);
-    await whatsappCard(content, card);
+    const waCard = await whatsappCard(content, card);
+    await metaCard(content, waCard || card);
   };
+
+  /** Facebook Pages (Messenger) and their linked Instagram accounts: customer DMs arrive in the Inbox; agent replies go back on the same channel. */
+  async function metaCard(content, after) {
+    const data = await api(O('/meta-pages')).catch(() => null); if (!data) return;
+    const sites = (await siteOpts()).filter(([v]) => v);
+    const card = document.createElement('div'); card.className = 'card';
+    const copy = (label, value) => `<div style="margin:6px 0"><span class="small muted">${label}</span><pre class="code" style="margin:2px 0;user-select:all">${esc(value)}</pre></div>`;
+    const anyMsg = (p) => p.messenger_last_message_at || p.instagram_last_message_at;
+    card.innerHTML = `<div class="row"><h3><span class="hi fb">${ic('messenger', 16)}</span><span class="hi ig">${ic('instagram', 16)}</span>Facebook Messenger &amp; Instagram</h3><span class="right"></span>${data.available ? '<button class="btn sm" id="fb-add">Connect a Facebook Page</button>' : ''}</div>
+<p class="muted">Messages to your Facebook Page and its linked Instagram account appear in your <a href="#/inbox">Inbox</a> and in Telegram. Any agent can reply, and the reply goes back on Messenger or Instagram. Replies are allowed within 24 hours of the customer's last message.</p>
+${!data.available ? '<p>Messenger and Instagram are included in the Business plan. <a href="#/billing">Upgrade →</a></p>' : data.items.length ? data.items.map((p) => `<div class="card" style="margin:10px 0"><div class="row"><b>${esc(p.page_name || p.page_id)}</b>${p.ig_username ? `<span class="tag ig">${ic('instagram', 12)}@${esc(p.ig_username)}</span>` : '<span class="muted small" title="Link an Instagram professional account to this Page in Meta Business Suite, then click Edit → Check &amp; save.">no Instagram linked</span>'} ${!p.is_active ? tag('paused') : p.last_error ? '<span class="tag bad">error</span>' : tag('connected', 'ok')}<span class="muted small">· 🌐 ${esc(p.website_name || '—')}</span>
+<span class="right"></span><button class="btn ghost sm" data-fbe="${p.id}">Edit</button> <button class="btn ghost sm" data-fbp="${p.id}" data-a="${p.is_active ? 0 : 1}">${p.is_active ? 'Pause' : 'Resume'}</button> <button class="btn ghost sm" data-fbd="${p.id}">Remove</button></div>
+${p.last_error ? `<p class="err">${esc(p.last_error)}</p>` : ''}
+<p class="small muted">Messenger: ${p.messenger_enabled !== false ? 'on' : 'off'}${p.ig_id ? ` · Instagram: ${p.instagram_enabled !== false ? 'on' : 'off'}` : ''}</p>
+<details${anyMsg(p) ? '' : ' open'}><summary class="small">Webhook settings for Meta</summary><p class="small">In your Meta app, open <b>Messenger → Settings → Webhooks</b> (and for Instagram: <b>Instagram → Settings → Webhooks</b>, or <b>App Dashboard → Webhooks → Instagram</b>). Paste these two values, click <b>Verify and save</b>, then subscribe to <b>messages</b> and <b>messaging_postbacks</b>.</p>
+${copy('Callback URL', p.webhook_url)}${copy('Verify token', p.verify_token)}</details></div>`).join('')
+  : `<ol class="small"><li>Use the same Meta app as WhatsApp (or create one at <b>developers.facebook.com → My Apps → Create app</b>, type <b>Business</b>). Add the <b>Messenger</b> product, and <b>Instagram</b> if you want Instagram DMs.</li>
+<li>For Instagram: in the Instagram app, switch the account to <b>Professional</b> and link it to your Facebook Page (<b>Meta Business Suite → Settings → Instagram accounts</b>). In Instagram → Settings → Privacy → Messages, turn on <b>Allow access to messages</b>.</li>
+<li>Create a token: <b>business.facebook.com → Settings → Users → System users</b> → your system user → <b>Assign assets</b> → your Page (full control) → <b>Generate token</b> with <code>pages_messaging</code>, <code>pages_manage_metadata</code>, <code>pages_show_list</code>, <code>instagram_basic</code> and <code>instagram_manage_messages</code>. This token never expires.</li>
+<li>Copy the <b>App secret</b> from <b>App settings → Basic</b>, and your <b>Page ID</b> (Facebook Page → About → Page transparency).</li>
+<li>Click <b>Connect a Facebook Page</b> and paste them. The linked Instagram account is found automatically. This page then shows the webhook values to paste into Meta.</li></ol>
+<p class="small muted">While your Meta app is in Development mode, only people with a role on the app can message it. Submit it for <b>App Review</b> (pages_messaging, instagram_manage_messages) to receive messages from all customers.</p>`}`;
+    content.insertBefore(card, after.nextSibling);
+    const fields = (p = {}) => [
+      { name: 'website_id', label: 'Show these chats under website', type: 'select', value: p.website_id || sites[0]?.[0] || '', options: sites, required: true },
+      { name: 'page_id', label: 'Facebook Page ID', value: p.page_id || '', placeholder: '102345678901234', help: 'Facebook Page → About → Page transparency. Can be left empty if you paste a Page access token.' },
+      { name: 'page_token', label: p.id ? 'Access token (leave empty to keep the saved one)' : 'System User or Page access token', type: 'password', value: '', required: !p.id },
+      { name: 'app_secret', label: p.id ? 'App secret (leave empty to keep the saved one)' : 'App secret', type: 'password', value: '', required: !p.id, help: 'Meta app → App settings → Basic. Used to check that messages really come from Meta.' },
+      { name: 'messenger_enabled', label: 'Receive Facebook Messenger messages', type: 'checkbox', value: p.messenger_enabled !== false },
+      { name: 'instagram_enabled', label: 'Receive Instagram Direct messages (if an Instagram account is linked)', type: 'checkbox', value: p.instagram_enabled !== false },
+    ];
+    const clean = (b) => { for (const k of ['page_token', 'app_secret', 'page_id']) if (!b[k]) delete b[k]; b.messenger_enabled = !!b.messenger_enabled; b.instagram_enabled = !!b.instagram_enabled; return b; };
+    const add = document.getElementById('fb-add');
+    if (add) add.onclick = () => formModal('Connect a Facebook Page', fields(), async (b) => {
+      const r = await api(O('/meta-pages'), { method: 'POST', body: clean(b) });
+      toast(`✅ ${r.page_name || 'Page'} connected${r.ig_username ? ` with Instagram @${r.ig_username}` : ''}. Now paste the webhook values into Meta.`); views.integrations();
+    }, 'Check & save');
+    card.querySelectorAll('[data-fbe]').forEach((x) => x.onclick = () => { const p = data.items.find((i) => i.id === x.dataset.fbe);
+      formModal(`Edit ${p.page_name || 'Facebook Page'}`, fields(p), async (b) => { await api(O(`/meta-pages/${p.id}`), { method: 'PUT', body: clean(b) }); toast('Facebook Page saved'); views.integrations(); }, 'Check & save'); });
+    card.querySelectorAll('[data-fbp]').forEach((x) => x.onclick = () => api(O(`/meta-pages/${x.dataset.fbp}`), { method: 'PATCH', body: { is_active: x.dataset.a === '1' } }).then(() => views.integrations()).catch(fail));
+    card.querySelectorAll('[data-fbd]').forEach((x) => x.onclick = () => confirm('Remove this Facebook Page? Existing chats stay in the Inbox, but new Messenger and Instagram messages will not arrive and replies will no longer be sent.') && api(O(`/meta-pages/${x.dataset.fbd}`), { method: 'DELETE' }).then(() => views.integrations()).catch(fail));
+  }
 
   /** WhatsApp numbers (Meta WhatsApp Cloud API): customer WhatsApp messages arrive in the Inbox; agent replies are sent on WhatsApp. */
   async function whatsappCard(content, after) {
@@ -654,6 +721,7 @@ ${copy('Callback URL', n.webhook_url)}${copy('Verify token', n.verify_token)}</d
       formModal(`Edit ${n.display_phone || 'WhatsApp number'}`, fields(n), async (b) => { await api(O(`/whatsapp/${n.id}`), { method: 'PUT', body: clean(b) }); toast('WhatsApp number saved'); views.integrations(); }, 'Check & save'); });
     card.querySelectorAll('[data-wap]').forEach((x) => x.onclick = () => api(O(`/whatsapp/${x.dataset.wap}`), { method: 'PATCH', body: { is_active: x.dataset.a === '1' } }).then(() => views.integrations()).catch(fail));
     card.querySelectorAll('[data-wad]').forEach((x) => x.onclick = () => confirm('Remove this WhatsApp number? Existing chats stay in the Inbox, but new WhatsApp messages will not arrive and replies will no longer be sent on WhatsApp.') && api(O(`/whatsapp/${x.dataset.wad}`), { method: 'DELETE' }).then(() => views.integrations()).catch(fail));
+    return card;
   }
 
   /** Email inboxes (IMAP + SMTP): customer emails arrive in the Inbox; any agent can reply and it is sent from the mailbox. */
@@ -746,7 +814,7 @@ ${s.last_error ? `<p class="small" style="color:var(--bad)">⚠️ ${esc(s.last_
     document.getElementById('em-del').onclick = () => confirm('Remove the mailbox? Emails will no longer be sent from your address.') && api(O('/email-settings'), { method: 'DELETE' }).then(() => views.integrations()).catch(fail);
   }
   const integrationsList = () => collectionView({
-    title: 'Integrations', path: 'integrations', intro: 'Connect WhatsApp (Business plan), Shopify/WooCommerce (Professional), Slack and more.', reload: () => views.integrations(),
+    title: 'Integrations', path: 'integrations', intro: 'Connect WhatsApp, Facebook Messenger and Instagram (Business plan), Shopify/WooCommerce (Professional), Slack and more.', reload: () => views.integrations(),
     columns: [['Type', 'type'], ['Active', (i) => (i.is_active ? tag('active') : tag('paused'))], ['Created', (i) => date(i.created_at)]],
     fields: async (i = {}) => [{ name: 'type', label: 'Integration', type: 'select', value: i.type, options: [['slack', 'Slack'], ['zapier', 'Zapier'], ['shopify', 'Shopify'], ['woocommerce', 'WooCommerce'], ['whatsapp', 'WhatsApp'], ['messenger', 'Messenger'], ['email', 'Email']] }, { name: 'website_id', label: 'Website', type: 'select', value: i.website_id || '', options: await siteOpts(), nullable: true }, { name: 'config', label: 'Configuration (JSON)', type: 'json', value: i.config || {} }, { name: 'is_active', label: 'Active', type: 'checkbox', value: i.is_active ?? true }],
   });

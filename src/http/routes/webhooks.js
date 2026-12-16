@@ -6,6 +6,7 @@ import { db, toJson, now, fromJson } from '../../db/index.js';
 import { uuid } from '../../lib/crypto.js';
 import { handleWebhook as telegramWebhook } from '../../services/telegram.js';
 import { verifyWebhook as whatsappVerify, handleWebhook as whatsappWebhook } from '../../services/whatsapp.js';
+import { verifyWebhook as metaVerify, handleWebhook as metaWebhook } from '../../services/metamsg.js';
 
 /**
  * Incoming payment provider webhooks. Signature verification happens in each adapter;
@@ -33,6 +34,18 @@ r.post('/whatsapp', express.raw({ type: '*/*', limit: '2mb' }), async (req, res)
     const ok = await whatsappWebhook(Buffer.isBuffer(req.body) ? req.body : Buffer.from(''), req.get('x-hub-signature-256'));
     res.sendStatus(ok ? 200 : 403);
   } catch (e) { console.error('[whatsapp] webhook failed:', e.message); res.sendStatus(200); }
+});
+// Facebook Messenger + Instagram Direct (Meta Messenger Platform): same handshake and signing as WhatsApp.
+r.get('/meta', async (req, res) => {
+  const challenge = await metaVerify(req.query);
+  if (challenge === null) return res.status(403).send('Verify token does not match');
+  res.type('text/plain').send(challenge);
+});
+r.post('/meta', express.raw({ type: '*/*', limit: '2mb' }), async (req, res) => {
+  try {
+    const ok = await metaWebhook(Buffer.isBuffer(req.body) ? req.body : Buffer.from(''), req.get('x-hub-signature-256'));
+    res.sendStatus(ok ? 200 : 403);
+  } catch (e) { console.error('[meta] webhook failed:', e.message); res.sendStatus(200); }
 });
 
 function handler(code) {

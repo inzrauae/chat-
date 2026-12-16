@@ -24,6 +24,7 @@ import { initTelegram } from '../services/telegram.js';
 import { initEmail } from '../services/email.js';
 import { initEmailInbox } from '../services/emailinbox.js';
 import { initWhatsApp } from '../services/whatsapp.js';
+import { initMetaMessaging } from '../services/metamsg.js';
 
 const publicDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../public');
 
@@ -32,6 +33,7 @@ export function createApp() {
   initEmail();
   initEmailInbox();
   initWhatsApp();
+  initMetaMessaging();
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');

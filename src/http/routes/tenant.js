@@ -25,6 +25,7 @@ import { hit } from '../../services/ratelimit.js';
 import * as webpush from '../../services/webpush.js';
 import * as mailboxes from '../../services/emailinbox.js';
 import * as whatsapp from '../../services/whatsapp.js';
+import * as metamsg from '../../services/metamsg.js';
 
 const r = Router();
 r.use('/:orgId', requireOrg);
@@ -345,9 +346,22 @@ r.get(`${base}/visitors`, async (req, res) => {
   const ids = live.map((v) => v.visitorId);
   const rows = ids.length ? await db('visitors').where({ org_id: req.org.id }).whereIn('id', ids) : [];
   const ent = await getEntitlements(req.org.id);
+  // Known customers: their CRM contact, and their past chats (by visitor or contact), so agents can recognise and reach them.
+  const contactIds = [...new Set(rows.map((v) => v.contact_id).filter(Boolean))];
+  const contacts = Object.fromEntries((contactIds.length ? await db('contacts').where({ org_id: req.org.id }).whereIn('id', contactIds) : []).map((c) => [c.id, c]));
+  const convs = ids.length ? await db('conversations').where({ org_id: req.org.id }).where((q) => { q.whereIn('visitor_id', ids); if (contactIds.length) q.orWhereIn('contact_id', contactIds); })
+    .select('id', 'visitor_id', 'contact_id', 'status', 'last_message_at').orderBy('last_message_at', 'desc') : [];
+  const since = (id) => live.find((l) => l.visitorId === id)?.since;
   res.json({ limit: ent.limits.max_concurrent_visitors ?? null,
-    visitors: rows.map((v) => ({ id: v.id, website_id: v.website_id, name: v.name, email: v.email, country: v.country, current_url: v.current_url, current_title: v.current_title,
-      referrer: v.referrer, page_views: v.page_views, visits: v.visits, online_since: live.find((l) => l.visitorId === v.id)?.since, user_agent: v.user_agent })) });
+    visitors: rows.map((v) => {
+      const c = contacts[v.contact_id] || null;
+      const mine = convs.filter((x) => x.visitor_id === v.id || (v.contact_id && x.contact_id === v.contact_id));
+      const phone = v.phone || c?.phone || null;
+      return { id: v.id, website_id: v.website_id, name: v.name || c?.name || null, email: v.email || c?.email || null, phone, contact_id: v.contact_id || null,
+        known: !!(v.name || v.email || v.phone || c), whatsapp_url: phone ? chat.whatsappLink(phone) : null,
+        chats: mine.length, last_conversation_id: mine[0]?.id || null, last_chat_at: mine[0]?.last_message_at || null, open_conversation_id: mine.find((x) => x.status !== 'closed')?.id || null,
+        country: v.country, current_url: v.current_url, current_title: v.current_title, referrer: v.referrer, page_views: v.page_views, visits: v.visits, online_since: since(v.id), user_agent: v.user_agent };
+    }).sort((a, b) => (b.known - a.known) || ((b.online_since || 0) - (a.online_since || 0))) });
 });
 r.post(`${base}/visitors/:id/ban`, requireRole('manager'), async (req, res) => {
   if (!await db('visitors').where({ id: req.params.id, org_id: req.org.id }).update({ banned: req.body?.banned !== false })) throw notFound();
@@ -537,11 +551,22 @@ r.post(`${base}/whatsapp`, requireRole('admin'), requireFeature('whatsapp'), asy
 r.put(`${base}/whatsapp/:id`, requireRole('admin'), requireFeature('whatsapp'), async (req, res) => res.json(await whatsapp.saveNumber(req.org.id, validate(waSchema, req.body), req.user, req.params.id)));
 r.patch(`${base}/whatsapp/:id`, requireRole('admin'), async (req, res) => res.json(await whatsapp.setNumberActive(req.org.id, req.params.id, validate(z.object({ is_active: z.boolean() }), req.body).is_active)));
 r.delete(`${base}/whatsapp/:id`, requireRole('admin'), async (req, res) => { await whatsapp.deleteNumber(req.org.id, req.params.id, req.user); res.json({ ok: true }); });
+// Facebook Pages (Messenger + linked Instagram account). Same plan feature as WhatsApp. Page token and app secret are write-only.
+const metaSchema = z.object({
+  website_id: z.string().max(36).optional(), page_id: z.string().max(30).regex(/^\d*$/, 'The Page ID is digits only').optional(),
+  page_token: z.string().max(1000).optional(), app_secret: z.string().max(200).optional(),
+  messenger_enabled: z.boolean().optional(), instagram_enabled: z.boolean().optional(),
+});
+r.get(`${base}/meta-pages`, requireRole('admin'), async (req, res) => res.json({ items: await metamsg.listPages(req.org.id), webhook_url: metamsg.webhookUrl(), available: (await getEntitlements(req.org.id)).features.has('whatsapp') }));
+r.post(`${base}/meta-pages`, requireRole('admin'), requireFeature('whatsapp'), async (req, res) => res.status(201).json(await metamsg.savePage(req.org.id, validate(metaSchema, req.body), req.user)));
+r.put(`${base}/meta-pages/:id`, requireRole('admin'), requireFeature('whatsapp'), async (req, res) => res.json(await metamsg.savePage(req.org.id, validate(metaSchema, req.body), req.user, req.params.id)));
+r.patch(`${base}/meta-pages/:id`, requireRole('admin'), async (req, res) => res.json(await metamsg.setPageActive(req.org.id, req.params.id, validate(z.object({ is_active: z.boolean() }), req.body).is_active)));
+r.delete(`${base}/meta-pages/:id`, requireRole('admin'), async (req, res) => { await metamsg.deletePage(req.org.id, req.params.id, req.user); res.json({ ok: true }); });
 r.delete(`${base}/mailboxes/:id`, requireRole('admin'), async (req, res) => { await mailboxes.deleteMailbox(req.org.id, req.params.id, req.user); res.json({ ok: true }); });
 
 collection('integrations', 'integrations', {
   minRole: 'admin', json: ['config'], refs: { website_id: 'websites' },
-  listFilter: (q) => q.whereNotIn('type', ['telegram', 'email_smtp', 'email_inbox']),
+  listFilter: (q) => q.whereNotIn('type', ['telegram', 'email_smtp', 'email_inbox', 'whatsapp_cloud', 'meta_page']),
   serialize: (i) => ({ ...i, config: telegram.maskConfig(i.config) }),
   schema: z.object({ type: z.enum(['whatsapp', 'shopify', 'woocommerce', 'slack', 'zapier', 'messenger', 'email']), website_id: z.string().nullable().optional(), config: z.record(z.any()).optional(), is_active: z.boolean().optional() }),
   prepare: async (req, b) => {
