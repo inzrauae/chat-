@@ -24,6 +24,7 @@ import * as emailSvc from '../../services/email.js';
 import { hit } from '../../services/ratelimit.js';
 import * as webpush from '../../services/webpush.js';
 import * as mailboxes from '../../services/emailinbox.js';
+import * as whatsapp from '../../services/whatsapp.js';
 
 const r = Router();
 r.use('/:orgId', requireOrg);
@@ -526,6 +527,16 @@ r.post(`${base}/mailboxes/:id/check`, requireRole('admin'), async (req, res) => 
   if (!(await hit(`mailcheck:${req.params.id}`, 20)).ok) throw new AppError(429, 'rate_limited', 'Checking too often. Try again in a few minutes.');
   res.json(await mailboxes.checkMailboxNow(req.org.id, req.params.id));
 });
+// WhatsApp numbers (Meta WhatsApp Cloud API). Token and app secret are write-only.
+const waSchema = z.object({
+  website_id: z.string().max(36).optional(), phone_number_id: z.string().max(30).optional(), waba_id: z.string().max(30).regex(/^\d*$/, 'The WhatsApp Business Account ID is digits only').optional(),
+  access_token: z.string().max(1000).optional(), app_secret: z.string().max(200).optional(),
+});
+r.get(`${base}/whatsapp`, requireRole('admin'), async (req, res) => res.json({ items: await whatsapp.listNumbers(req.org.id), webhook_url: whatsapp.webhookUrl(), available: (await getEntitlements(req.org.id)).features.has('whatsapp') }));
+r.post(`${base}/whatsapp`, requireRole('admin'), requireFeature('whatsapp'), async (req, res) => res.status(201).json(await whatsapp.saveNumber(req.org.id, validate(waSchema, req.body), req.user)));
+r.put(`${base}/whatsapp/:id`, requireRole('admin'), requireFeature('whatsapp'), async (req, res) => res.json(await whatsapp.saveNumber(req.org.id, validate(waSchema, req.body), req.user, req.params.id)));
+r.patch(`${base}/whatsapp/:id`, requireRole('admin'), async (req, res) => res.json(await whatsapp.setNumberActive(req.org.id, req.params.id, validate(z.object({ is_active: z.boolean() }), req.body).is_active)));
+r.delete(`${base}/whatsapp/:id`, requireRole('admin'), async (req, res) => { await whatsapp.deleteNumber(req.org.id, req.params.id, req.user); res.json({ ok: true }); });
 r.delete(`${base}/mailboxes/:id`, requireRole('admin'), async (req, res) => { await mailboxes.deleteMailbox(req.org.id, req.params.id, req.user); res.json({ ok: true }); });
 
 collection('integrations', 'integrations', {

@@ -23,6 +23,7 @@ import { db } from '../db/index.js';
 import { initTelegram } from '../services/telegram.js';
 import { initEmail } from '../services/email.js';
 import { initEmailInbox } from '../services/emailinbox.js';
+import { initWhatsApp } from '../services/whatsapp.js';
 
 const publicDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../public');
 
@@ -30,6 +31,7 @@ export function createApp() {
   initTelegram();
   initEmail();
   initEmailInbox();
+  initWhatsApp();
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');

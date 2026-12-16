@@ -5,6 +5,7 @@ import { settleInvoice, recordFailedPayment, createInvoice } from '../../service
 import { db, toJson, now, fromJson } from '../../db/index.js';
 import { uuid } from '../../lib/crypto.js';
 import { handleWebhook as telegramWebhook } from '../../services/telegram.js';
+import { verifyWebhook as whatsappVerify, handleWebhook as whatsappWebhook } from '../../services/whatsapp.js';
 
 /**
  * Incoming payment provider webhooks. Signature verification happens in each adapter;
@@ -20,6 +21,18 @@ r.post('/telegram/:id', express.json({ limit: '1mb' }), async (req, res) => {
     const ok = await telegramWebhook(req.params.id, req.get('x-telegram-bot-api-secret-token'), req.body);
     res.status(ok ? 200 : 403).json({ ok });
   } catch (e) { console.error('[telegram] webhook failed:', e.message); res.json({ ok: true }); }
+});
+// WhatsApp Cloud API (Meta). GET = one-time verification when the webhook URL is saved in Meta; POST = messages, signed with the app secret.
+r.get('/whatsapp', async (req, res) => {
+  const challenge = await whatsappVerify(req.query);
+  if (challenge === null) return res.status(403).send('Verify token does not match');
+  res.type('text/plain').send(challenge);
+});
+r.post('/whatsapp', express.raw({ type: '*/*', limit: '2mb' }), async (req, res) => {
+  try {
+    const ok = await whatsappWebhook(Buffer.isBuffer(req.body) ? req.body : Buffer.from(''), req.get('x-hub-signature-256'));
+    res.sendStatus(ok ? 200 : 403);
+  } catch (e) { console.error('[whatsapp] webhook failed:', e.message); res.sendStatus(200); }
 });
 
 function handler(code) {

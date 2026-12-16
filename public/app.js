@@ -329,7 +329,7 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
     const statusTag = { open: ['info', 'Open'], pending: ['warn', 'Pending'], closed: ['ok', 'Resolved'] };
     el.innerHTML = conversations.map((c) => { const name = c.visitor_name || c.visitor_email || 'Visitor'; const [k, l] = statusTag[c.status] || ['', c.status];
       return `<a href="#/${S.view === 'email' ? 'email' : 'inbox'}/${c.id}" class="${c.id === S.convId ? 'on' : ''}${S.unreadConvs.has(c.id) || S.unreadEmails.has(c.id) ? ' unread' : ''}">${avatar(name)}<div class="ct"><b><span>${esc(name)}</span><span class="muted small" style="font-weight:500">${ago(c.last_message_at)}</span></b>
-<div class="p">${esc(c.subject || 'New conversation')}</div><div class="meta"><span class="tag">🌐 ${esc(c.website_name || '')}</span>${c.status !== 'open' ? `<span class="tag ${k}">${l}</span>` : ''}<span class="tag ${c.assignee_name || c.tg_assignee ? '' : 'warn'}">${c.assignee_name ? `👤 ${esc(c.assignee_name)}` : c.tg_assignee ? `✈️ ${esc(c.tg_assignee)}` : 'Unassigned'}</span>${c.bot_active ? '<span class="tag">🤖 AI</span>' : ''}${c.channel === 'offline_form' ? '<span class="tag">✉️ Offline</span>' : ''}${c.channel === 'email' ? '<span class="tag info">📧 Email</span>' : ''}</div></div></a>`; }).join('')
+<div class="p">${esc(c.subject || 'New conversation')}</div><div class="meta"><span class="tag">🌐 ${esc(c.website_name || '')}</span>${c.status !== 'open' ? `<span class="tag ${k}">${l}</span>` : ''}<span class="tag ${c.assignee_name || c.tg_assignee ? '' : 'warn'}">${c.assignee_name ? `👤 ${esc(c.assignee_name)}` : c.tg_assignee ? `✈️ ${esc(c.tg_assignee)}` : 'Unassigned'}</span>${c.bot_active ? '<span class="tag">🤖 AI</span>' : ''}${c.channel === 'offline_form' ? '<span class="tag">✉️ Offline</span>' : ''}${c.channel === 'email' ? '<span class="tag info">📧 Email</span>' : ''}${c.channel === 'whatsapp' ? '<span class="tag ok">🟢 WhatsApp</span>' : ''}</div></div></a>`; }).join('')
       || (S.view === 'email'
         ? '<div class="empty"><b>📧</b>No emails yet. Customer emails to your connected mailboxes appear here within a minute.<br><a href="#/integrations">Manage mailboxes →</a></div>'
         : '<div class="empty"><b>📭</b>No conversations here. New chats from your websites appear instantly.</div>');
@@ -343,7 +343,7 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
     const canned = await api(O('/canned-responses')).then((r) => r.items).catch(() => []);
     const c = d.conversation; const v = d.visitor || {};
     document.querySelectorAll('#clist a').forEach((a) => a.classList.toggle('on', a.getAttribute('href') === `#/inbox/${id}`));
-    document.getElementById('chat').innerHTML = `<div class="hd"><a href="#/inbox" class="btn ghost sm mobile-nav">←</a><b>${esc(v.name || v.email || 'Visitor')}</b>${tag(c.status)}${c.channel === 'email' ? `<span class="tag info" title="Replies are sent by email">📧 ${esc(v.email || 'Email')}</span>` : ''}${d.website?.name ? `<span class="tag" title="Chat came from this website">🌐 ${esc(d.website.name)}</span>` : ''}<span class="right"></span>
+    document.getElementById('chat').innerHTML = `<div class="hd"><a href="#/inbox" class="btn ghost sm mobile-nav">←</a><b>${esc(v.name || v.email || v.phone || 'Visitor')}</b>${tag(c.status)}${c.channel === 'email' ? `<span class="tag info" title="Replies are sent by email">📧 ${esc(v.email || 'Email')}</span>` : ''}${c.channel === 'whatsapp' ? `<span class="tag ok" title="Replies are sent on WhatsApp. Free within 24 hours of the customer's last message.">🟢 WhatsApp ${esc(v.phone || '')}</span>` : ''}${d.website?.name ? `<span class="tag" title="Chat came from this website">🌐 ${esc(d.website.name)}</span>` : ''}<span class="right"></span>
 <select id="asg" style="width:auto"><option value="">Unassigned</option>${team.map((m) => `<option value="${m.user_id}" ${m.user_id === c.assigned_user_id ? 'selected' : ''}>${esc(m.name)}${m.online ? ' 🟢' : ''}</option>`).join('')}</select>
 ${has('chat_takeover') && can('manager') && c.assigned_user_id && c.assigned_user_id !== S.me.id ? '<button class="btn ghost sm" id="take">Take over</button>' : ''}
 ${c.status !== 'closed' ? '<button class="btn ghost sm" id="close">Close</button>' : '<button class="btn ghost sm" id="reopen">Reopen</button>'}</div>
@@ -593,7 +593,47 @@ ${tgData.mode === 'polling' ? '<p class="muted small">Running in local mode: mes
     if (tgData.items.some((i) => !i.connected)) setTimeout(() => { if (location.hash.startsWith('#/integrations') && document.body.contains(card)) views.integrations(); }, 5000);
     await emailCard(content, card);
     await mailboxCard(content, card);
+    await whatsappCard(content, card);
   };
+
+  /** WhatsApp numbers (Meta WhatsApp Cloud API): customer WhatsApp messages arrive in the Inbox; agent replies are sent on WhatsApp. */
+  async function whatsappCard(content, after) {
+    const data = await api(O('/whatsapp')).catch(() => null); if (!data) return;
+    const sites = (await siteOpts()).filter(([v]) => v);
+    const card = document.createElement('div'); card.className = 'card';
+    const copy = (label, value) => `<div style="margin:6px 0"><span class="small muted">${label}</span><pre class="code" style="margin:2px 0;user-select:all">${esc(value)}</pre></div>`;
+    card.innerHTML = `<div class="row"><h3>🟢 WhatsApp</h3><span class="right"></span>${data.available ? '<button class="btn sm" id="wa-add">Connect a WhatsApp number</button>' : ''}</div>
+<p class="muted">Customer WhatsApp messages appear in your <a href="#/inbox">Inbox</a> and in Telegram. Any agent can reply, and the reply is sent on WhatsApp. Replies are free within 24 hours of the customer's last message.</p>
+${!data.available ? '<p>WhatsApp is included in the Business plan. <a href="#/billing">Upgrade →</a></p>' : data.items.length ? data.items.map((n) => `<div class="card" style="margin:10px 0"><div class="row"><b>${esc(n.display_phone || n.phone_number_id)}</b>${n.verified_name ? `<span class="muted small">· ${esc(n.verified_name)}</span>` : ''} ${!n.is_active ? tag('paused') : n.last_error ? '<span class="tag bad">error</span>' : tag('connected', 'ok')}<span class="muted small">· 🌐 ${esc(n.website_name || '—')}</span>
+<span class="right"></span><button class="btn ghost sm" data-wae="${n.id}">Edit</button> <button class="btn ghost sm" data-wap="${n.id}" data-a="${n.is_active ? 0 : 1}">${n.is_active ? 'Pause' : 'Resume'}</button> <button class="btn ghost sm" data-wad="${n.id}">Remove</button></div>
+${n.last_error ? `<p class="err">${esc(n.last_error)}</p>` : ''}
+<details${n.last_message_at ? '' : ' open'}><summary class="small">Webhook settings for Meta</summary><p class="small">In your Meta app open <b>WhatsApp → Configuration → Webhook → Edit</b>, paste these two values, click <b>Verify and save</b>, then under <b>Webhook fields</b> subscribe to <b>messages</b>.</p>
+${copy('Callback URL', n.webhook_url)}${copy('Verify token', n.verify_token)}</details></div>`).join('')
+  : `<ol class="small"><li>Go to <b>developers.facebook.com</b> → <b>My Apps → Create app</b> → choose <b>Business</b> type, and add the <b>WhatsApp</b> product.</li>
+<li>In <b>WhatsApp → API Setup</b>, add your business phone number and verify it with the SMS code. Copy the <b>Phone number ID</b> and <b>WhatsApp Business Account ID</b> shown there.</li>
+<li>Create a permanent access token: <b>business.facebook.com → Settings → Users → System users</b> → add one (Admin), <b>Assign assets</b> → your app (full control) and your WhatsApp account, then <b>Generate token</b> with <code>whatsapp_business_messaging</code> and <code>whatsapp_business_management</code>.</li>
+<li>Copy the <b>App secret</b> from <b>App settings → Basic</b>.</li>
+<li>Click <b>Connect a WhatsApp number</b> and paste them. This page then shows the webhook values to paste back into Meta.</li></ol>
+<p class="small muted">Using the WhatsApp Business app on the same number? Choose "Connect WhatsApp Business app" when adding the number in Meta, so the app keeps working too.</p>`}`;
+    content.insertBefore(card, after.nextSibling);
+    const fields = (n = {}) => [
+      { name: 'website_id', label: 'Show these chats under website', type: 'select', value: n.website_id || sites[0]?.[0] || '', options: sites, required: true },
+      { name: 'phone_number_id', label: 'Phone number ID', value: n.phone_number_id || '', required: true, placeholder: '123456789012345', help: 'From WhatsApp → API Setup. It is a long ID, not your phone number.' },
+      { name: 'waba_id', label: 'WhatsApp Business Account ID', value: n.waba_id || '', placeholder: '102345678901234', help: 'Also on API Setup. Needed so Meta sends your messages to this dashboard.' },
+      { name: 'access_token', label: n.id ? 'Access token (leave empty to keep the saved one)' : 'Permanent access token', type: 'password', value: '', required: !n.id },
+      { name: 'app_secret', label: n.id ? 'App secret (leave empty to keep the saved one)' : 'App secret', type: 'password', value: '', required: !n.id, help: 'Meta app → App settings → Basic. Used to check that messages really come from WhatsApp.' },
+    ];
+    const clean = (b) => { for (const k of ['access_token', 'app_secret']) if (!b[k]) delete b[k]; return b; };
+    const add = document.getElementById('wa-add');
+    if (add) add.onclick = () => formModal('Connect a WhatsApp number', fields(), async (b) => {
+      await api(O('/whatsapp'), { method: 'POST', body: clean(b) });
+      toast('✅ WhatsApp number connected. Now paste the webhook values into Meta.'); views.integrations();
+    }, 'Check & save');
+    card.querySelectorAll('[data-wae]').forEach((x) => x.onclick = () => { const n = data.items.find((i) => i.id === x.dataset.wae);
+      formModal(`Edit ${n.display_phone || 'WhatsApp number'}`, fields(n), async (b) => { await api(O(`/whatsapp/${n.id}`), { method: 'PUT', body: clean(b) }); toast('WhatsApp number saved'); views.integrations(); }, 'Check & save'); });
+    card.querySelectorAll('[data-wap]').forEach((x) => x.onclick = () => api(O(`/whatsapp/${x.dataset.wap}`), { method: 'PATCH', body: { is_active: x.dataset.a === '1' } }).then(() => views.integrations()).catch(fail));
+    card.querySelectorAll('[data-wad]').forEach((x) => x.onclick = () => confirm('Remove this WhatsApp number? Existing chats stay in the Inbox, but new WhatsApp messages will not arrive and replies will no longer be sent on WhatsApp.') && api(O(`/whatsapp/${x.dataset.wad}`), { method: 'DELETE' }).then(() => views.integrations()).catch(fail));
+  }
 
   /** Email inboxes (IMAP + SMTP): customer emails arrive in the Inbox; any agent can reply and it is sent from the mailbox. */
   async function mailboxCard(content, after) {

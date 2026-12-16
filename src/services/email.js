@@ -234,10 +234,10 @@ export function initEmail() {
   if (wired) return; wired = true;
   const delay = config.isTest ? 20 : Number(process.env.EMAIL_REPLY_DELAY_MS || 60000); // wait a little so several quick replies go in one email
   bus.on('message.created', ({ conversation, message }) => {
-    if (conversation.mailbox_id) return; // email-channel conversations reply through their own mailbox (emailinbox.js)
+    if (conversation.mailbox_id || conversation.whatsapp_id) return; // email/WhatsApp conversations reply on their own channel; email-channel conversations reply through their own mailbox (emailinbox.js)
     if (message.sender_type === 'agent' && !message.is_internal_note && conversation.visitor_id) later(`r:${conversation.id}`, delay, () => emailPendingReplies(conversation.id));
   });
   bus.on('conversation.updated', ({ conversation }) => {
-    if (conversation.status === 'closed' && !conversation.mailbox_id) later(`t:${conversation.id}`, config.isTest ? 20 : 5000, () => emailTranscript(conversation.id));
+    if (conversation.status === 'closed' && !conversation.mailbox_id && !conversation.whatsapp_id) later(`t:${conversation.id}`, config.isTest ? 20 : 5000, () => emailTranscript(conversation.id));
   });
 }
