@@ -1,6 +1,6 @@
 /* Application 2 — Customer SaaS dashboard (single-page, hash routed). */
 (function () {
-  const { esc, api, toast, fail, modal, formModal, table, money, num, date, dt, ago, tag, stat, meter, timeChart, hbars } = UI;
+  const { esc, ic, api, toast, fail, modal, formModal, table, money, num, date, dt, ago, tag, stat, meter, timeChart, hbars } = UI;
   const S = { me: null, orgs: [], org: null, ent: null, member: null, socket: null, view: null, convId: null, unreadConvs: new Set(), unreadEmails: new Set(), visitors: new Map(), typing: {} };
   const root = document.getElementById('root');
   const inInbox = () => S.view === 'inbox' || S.view === 'email'; // 📧 Email is the inbox filtered to email
@@ -119,19 +119,19 @@
 
   // ------------------------------------------------------------------ shell
   const NAV = [
-    ['Conversations', [['overview', '🏠 Overview'], ['inbox', '💬 Inbox'], ['email', '📧 Email'], ['visitors', '👀 Visitors'], ['contacts', '👥 Contacts (CRM)'], ['analytics', '📈 Analytics']]],
-    ['Engage', [['campaigns', '🎯 Campaigns'], ['automations', '⚙️ Automation'], ['canned', '⚡ Canned responses'], ['ai', '🤖 AI chatbot']]],
-    ['Account', [['billing', '💳 Billing & plan'], ['support', '🛟 Help & support'], ['affiliate', '🤝 Affiliate'], ['settings', '⚙️ Settings']]],
+    ['Conversations', [['overview', 'home', 'Overview'], ['inbox', 'inbox', 'Inbox'], ['email', 'mail', 'Email'], ['visitors', 'eye', 'Visitors'], ['contacts', 'users', 'Contacts'], ['analytics', 'chart', 'Analytics']]],
+    ['Engage', [['campaigns', 'target', 'Campaigns'], ['automations', 'flow', 'Automation'], ['canned', 'quote', 'Canned responses'], ['ai', 'bot', 'AI chatbot']]],
+    ['Account', [['billing', 'card', 'Billing & plan'], ['support', 'help', 'Help & support'], ['affiliate', 'gift', 'Affiliate'], ['settings', 'settings', 'Settings']]],
   ];
   // Personal mode hides everything about plans, payments, platform support and affiliates.
   const HIDDEN_PERSONAL = new Set(['billing', 'support', 'affiliate', 'clients']);
   const navVisible = (k) => (S.personal ? !HIDDEN_PERSONAL.has(k) : k !== 'clients' || S.org.is_agency);
   // Workspace pages live under ⚙️ Settings as tabs (the sidebar stays short).
-  const SETTINGS_TABS = [['settings', '⚙️ General'], ['websites', '🌐 Websites & widget'], ['businesses', '🏢 Businesses'], ['team', '🧑‍💼 Team & departments'],
-    ['integrations', '🔌 Integrations'], ['developers', '🧩 API & webhooks'], ['branding', '🎨 Branding'], ['clients', '🏬 Agency clients']];
+  const SETTINGS_TABS = [['settings', 'settings', 'General'], ['websites', 'globe', 'Websites & widget'], ['businesses', 'building', 'Businesses'], ['team', 'users', 'Team & departments'],
+    ['integrations', 'plug', 'Integrations'], ['developers', 'code', 'API & webhooks'], ['branding', 'palette', 'Branding'], ['clients', 'store', 'Agency clients']];
   const inSettings = () => SETTINGS_TABS.some(([k]) => k === S.view);
   const settingsTabs = () => (inSettings()
-    ? `<nav class="stabs">${SETTINGS_TABS.filter(([k]) => navVisible(k) && views[k]).map(([k, l]) => `<a href="#/${k}" class="${S.view === k ? 'on' : ''}">${l}</a>`).join('')}</nav>` : '');
+    ? `<nav class="stabs">${SETTINGS_TABS.filter(([k]) => navVisible(k) && views[k]).map(([k, i, l]) => `<a href="#/${k}" class="${S.view === k ? 'on' : ''}">${ic(i, 15)}${l}</a>`).join('')}</nav>` : '');
   function shell(content, { flush = false } = {}) {
     const ob = S.org.onboarding || {};
     const sub = S.ent.subscription;
@@ -143,17 +143,17 @@
     if (!S.personal && sub?.status === 'trialing') { const d = Math.max(0, Math.ceil((new Date(sub.trial_ends_at) - Date.now()) / 86400000)); banners.push(['info', `${esc(S.ent.plan.name)} trial — ${d} day${d === 1 ? '' : 's'} left.`, '<a class="btn sm" href="#/billing">Choose a plan</a>']); }
     if (S.org.scheduled_deletion_at) banners.push(['bad', `This workspace will be deleted on ${date(S.org.scheduled_deletion_at)}.`, '<a class="btn sm" href="#/settings">Manage</a>']);
     if (S.usageWarn && !S.personal) banners.push(['warn', esc(S.usageWarn.body), '<a class="btn sm" href="#/billing">Upgrade</a>']);
-    root.innerHTML = `<div class="shell"><aside class="side" id="side"><div class="brand"><i></i>${esc(S.org.branding?.dashboard_title || 'Applantics LiveChat')}</div>
-${(ob.step || 0) < 10 && can('admin') ? '<a href="#/onboarding" class="' + (S.view === 'onboarding' ? 'on' : '') + '">🚀 Setup guide</a>' : ''}
-${NAV.map(([h, items]) => `<h6>${h}</h6>${items.filter(([k]) => navVisible(k)).map(([k, l]) => `<a href="#/${k}" class="${S.view === k || (k === 'settings' && inSettings()) ? 'on' : ''}">${l}<span class="cnt" id="cnt-${k}" style="display:none"></span></a>`).join('')}`).join('')}
-</aside><div class="main"><div class="top"><button class="btn ghost sm mobile-nav" id="menu">☰</button>
-<div class="dropdown"><button class="btn ghost" id="orgsw">🏢 ${esc(S.org.name)} ▾</button><div class="menu" id="orgmenu" style="display:none">${S.orgs.map((o) => `<a href="#" data-org="${o.id}">${o.id === S.org.id ? '✓ ' : ''}${esc(o.name)} <span class="muted small">${esc(o.role)}${o.via_agency ? ' · client' : ''}</span></a>`).join('')}${S.personal ? '' : '<a href="#" id="neworg">＋ New workspace</a>'}</div></div>
+    root.innerHTML = `<div class="shell"><aside class="side" id="side"><div class="brand"><i>${ic('chat', 17)}</i>${esc(S.org.branding?.dashboard_title || 'Applantics LiveChat')}</div>
+${(ob.step || 0) < 10 && can('admin') ? `<a href="#/onboarding" class="${S.view === 'onboarding' ? 'on' : ''}">${ic('rocket')}<span>Setup guide</span></a>` : ''}
+${NAV.map(([h, items]) => `<h6>${h}</h6>${items.filter(([k]) => navVisible(k)).map(([k, i, l]) => `<a href="#/${k}" class="${S.view === k || (k === 'settings' && inSettings()) ? 'on' : ''}">${ic(i)}<span>${l}</span><span class="cnt" id="cnt-${k}" style="display:none"></span></a>`).join('')}`).join('')}
+</aside><div class="main"><div class="top"><button class="btn ghost icon-btn mobile-nav" id="menu" aria-label="Menu">${ic('menu', 18)}</button>
+<div class="dropdown"><button class="btn ghost" id="orgsw">${ic('building')}<span>${esc(S.org.name)}</span>${ic('chevron', 14)}</button><div class="menu" id="orgmenu" style="display:none">${S.orgs.map((o) => `<a href="#" data-org="${o.id}">${o.id === S.org.id ? '✓ ' : ''}${esc(o.name)} <span class="muted small">${esc(o.role)}${o.via_agency ? ' · client' : ''}</span></a>`).join('')}${S.personal ? '' : '<a href="#" id="neworg">＋ New workspace</a>'}</div></div>
 ${S.personal ? '' : `<span class="tag info">${esc(S.ent.plan?.name || 'Free')}</span>`}<div class="sp"></div>
-<button class="btn ghost icon-btn" id="theme" title="Switch light / dark mode" aria-label="Switch light or dark mode">${document.documentElement.dataset.theme === 'dark' ? '☀️' : '🌙'}</button>
-<button class="btn ghost icon-btn" id="snd" title="Message sounds on / off" aria-label="Message sounds on or off">${soundOn() ? '🔊' : '🔇'}</button>
-<select id="avail" style="width:auto" title="Your availability"><option value="online">🟢 Online</option><option value="away">🟡 Away</option><option value="offline">⚫ Offline</option></select>
-<div class="dropdown"><button class="btn ghost" id="bell">🔔<span id="bellc"></span></button><div class="menu" id="bellmenu" style="display:none"></div></div>
-<div class="dropdown"><button class="btn ghost" id="usr">${esc(S.me.name)} ▾</button><div class="menu" id="usrmenu" style="display:none"><a href="#/settings">Account settings</a>${S.me.platform_role && !S.personal ? '<a href="/admin">Platform admin</a>' : ''}<a href="#" id="logout">Log out</a></div></div></div>
+<button class="btn ghost icon-btn" id="theme" title="Switch light / dark mode" aria-label="Switch light or dark mode">${ic(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon', 17)}</button>
+<button class="btn ghost icon-btn" id="snd" title="Message sounds on / off" aria-label="Message sounds on or off">${ic(soundOn() ? 'volume' : 'mute', 17)}</button>
+<label class="avail" title="Your availability"><i id="availdot"></i><select id="avail"><option value="online">Online</option><option value="away">Away</option><option value="offline">Offline</option></select></label>
+<div class="dropdown"><button class="btn ghost icon-btn bell" id="bell" aria-label="Notifications">${ic('bell', 17)}<span id="bellc"></span></button><div class="menu" id="bellmenu" style="display:none"></div></div>
+<div class="dropdown"><button class="btn ghost usr" id="usr">${avatar(S.me.name, { img: S.me.avatar_url, cls: 'xs' })}<span>${esc(S.me.name)}</span>${ic('chevron', 14)}</button><div class="menu" id="usrmenu" style="display:none"><a href="#/settings">Account settings</a>${S.me.platform_role && !S.personal ? '<a href="/admin">Platform admin</a>' : ''}<a href="#" id="logout">Log out</a></div></div></div>
 ${banners.map(([k, t, a]) => `<div class="banner ${k}"><span>${t}</span>${a}</div>`).join('')}
 ${settingsTabs()}<div class="content ${flush ? 'flush' : ''}" id="content">${content}</div></div></div>`;
     const dd = (btn, menu) => { document.getElementById(btn).onclick = (e) => { e.stopPropagation(); const m = document.getElementById(menu); m.style.display = m.style.display === 'none' ? 'block' : 'none'; }; };
@@ -161,11 +161,11 @@ ${settingsTabs()}<div class="content ${flush ? 'flush' : ''}" id="content">${con
     document.getElementById('theme').onclick = (e) => {
       const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
       document.documentElement.dataset.theme = t; localStorage.setItem('al_theme', t);
-      e.currentTarget.textContent = t === 'dark' ? '☀️' : '🌙';
+      e.currentTarget.innerHTML = ic(t === 'dark' ? 'sun' : 'moon', 17);
     };
     document.getElementById('snd').onclick = (e) => {
       const on = !soundOn(); localStorage.setItem('al_sound', on ? 'on' : 'off');
-      e.currentTarget.textContent = on ? '🔊' : '🔇';
+      e.currentTarget.innerHTML = ic(on ? 'volume' : 'mute', 17);
       if (on) chime('in');
     };
     document.addEventListener('click', () => ['orgmenu', 'usrmenu', 'bellmenu'].forEach((m) => { const el = document.getElementById(m); if (el) el.style.display = 'none'; }), { once: true });
@@ -174,7 +174,8 @@ ${settingsTabs()}<div class="content ${flush ? 'flush' : ''}" id="content">${con
     document.getElementById('logout').onclick = async (e) => { e.preventDefault(); await api('/api/auth/logout', { method: 'POST' }); localStorage.removeItem('al_org'); location.href = '/login'; };
     document.getElementById('menu').onclick = () => document.getElementById('side').classList.toggle('open');
     const av = document.getElementById('avail'); av.value = S.member.availability || 'online';
-    av.onchange = async () => { const t = await api(O('/team')); const me = t.members.find((m) => m.user_id === S.me.id); if (me) await api(O(`/team/${me.id}`), { method: 'PATCH', body: { availability: av.value } }).catch(fail); S.member.availability = av.value; };
+    const dot = () => { document.getElementById('availdot').dataset.s = av.value; }; dot();
+    av.onchange = async () => { dot(); const t = await api(O('/team')); const me = t.members.find((m) => m.user_id === S.me.id); if (me) await api(O(`/team/${me.id}`), { method: 'PATCH', body: { availability: av.value } }).catch(fail); S.member.availability = av.value; };
     const rs = document.getElementById('resend'); if (rs) rs.onclick = async () => { await api('/api/auth/resend-verification', { method: 'POST' }); toast('Verification email sent.'); };
     loadBell(); navCounts();
   }
@@ -259,35 +260,35 @@ ${settingsTabs()}<div class="content ${flush ? 'flush' : ''}" id="content">${con
     if (S.view !== 'overview') return;
     const st = d.stats; const h = new Date().getHours();
     const hello = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
-    const kpi = (icon, label, value, sub, { href, alert, live } = {}) => `<${href ? `a href="${href}"` : 'div'} class="kpi${alert ? ' alert' : ''}${live ? ' live' : ''}"><div class="ki">${icon}</div><div class="kl">${esc(label)}</div><div class="kv">${value}</div>${sub ? `<div class="ks">${sub}</div>` : ''}</${href ? 'a' : 'div'}>`;
+    const kpi = (icon, label, value, sub, { href, alert, live } = {}) => `<${href ? `a href="${href}"` : 'div'} class="kpi${alert ? ' alert' : ''}${live ? ' live' : ''}"><div class="ki">${ic(icon, 18)}</div><div class="kl">${esc(label)}</div><div class="kv">${value}</div>${sub ? `<div class="ks">${sub}</div>` : ''}</${href ? 'a' : 'div'}>`;
     const waitCls = (since) => { const m = (Date.now() - new Date(since)) / 60000; return m >= 15 ? 'b' : m >= 5 ? 'w' : ''; };
     const days = d.trend.map((t) => ({ label: new Date(t.from).toLocaleDateString([], { weekday: 'short' }), value: t.value }));
     const weekTotal = d.trend.reduce((a, t) => a + t.value, 0);
 
-    shell(`<div class="hello"><div><h1>${hello}, ${esc((S.me.name || '').split(' ')[0])} 👋</h1><p>Here's what's happening across your ${d.websites.length} website${d.websites.length === 1 ? '' : 's'} right now.</p></div>
-<div class="right row"><span class="muted small" id="ovUpd">Live · updated just now</span><a class="btn" href="#/inbox">💬 Open inbox</a></div></div>
+    shell(`<div class="hello"><div><h1>${hello}, ${esc((S.me.name || '').split(' ')[0])}</h1><p>Here's what's happening across your ${d.websites.length} website${d.websites.length === 1 ? '' : 's'} right now.</p></div>
+<div class="right row"><span class="muted small" id="ovUpd">Live · updated just now</span><a class="btn" href="#/inbox">${ic('inbox')}Open inbox</a></div></div>
 <div class="kpis">
-${kpi('💬', 'Open chats', num(st.open), `${num(st.pending)} pending`, { href: '#/inbox' })}
-${kpi('⏳', 'Waiting for an agent', num(st.unassigned), st.unassigned ? 'Unassigned — take them now' : 'Everyone is being helped ✓', { href: '#/inbox', alert: st.unassigned > 0 })}
-${kpi('🆕', 'New today', num(st.new_today), `${num(st.resolved_today)} resolved today`)}
-${kpi('⚡', 'Avg. first reply today', dur(st.avg_first_response_secs), st.avg_first_response_secs === null ? 'No replies yet today' : 'From first message to first answer')}
-${kpi('👀', 'Visitors on your sites', num(st.visitors_online), 'Right now', { href: '#/visitors', live: st.visitors_online > 0 })}
-${kpi('🧑‍💼', 'Agents online', num(st.agents_online), `${d.team.filter((t) => t.channel === 'telegram').length} handling chats on Telegram`, { href: '#/team' })}
+${kpi('chat', 'Open chats', num(st.open), `${num(st.pending)} pending`, { href: '#/inbox' })}
+${kpi('clock', 'Waiting for an agent', num(st.unassigned), st.unassigned ? 'Unassigned — take them now' : 'Everyone is being helped', { href: '#/inbox', alert: st.unassigned > 0 })}
+${kpi('plus', 'New today', num(st.new_today), `${num(st.resolved_today)} resolved today`)}
+${kpi('timer', 'Avg. first reply today', dur(st.avg_first_response_secs), st.avg_first_response_secs === null ? 'No replies yet today' : 'From first message to first answer')}
+${kpi('eye', 'Visitors on your sites', num(st.visitors_online), 'Right now', { href: '#/visitors', live: st.visitors_online > 0 })}
+${kpi('headset', 'Agents online', num(st.agents_online), `${d.team.filter((t) => t.channel === 'telegram').length} handling chats on Telegram`, { href: '#/team' })}
 </div>
 <div class="ov"><div>
-<div class="card"><h3>🔥 Needs a reply <span class="tag ${d.waiting.length ? 'warn' : 'ok'}">${d.waiting.length}</span><a class="right small" href="#/inbox">View all →</a></h3>
+<div class="card"><h3>Needs a reply <span class="tag ${d.waiting.length ? 'warn' : 'ok'}">${d.waiting.length}</span><a class="right small more" href="#/inbox">View all${ic('arrow', 14)}</a></h3>
 ${d.waiting.length ? `<div class="list">${d.waiting.map((w) => `<a href="#/inbox/${w.id}">${avatar(w.visitor_name || w.visitor_email || 'Visitor')}<div class="grow"><b>${esc(w.visitor_name || w.visitor_email || w.visitor_phone || 'Visitor')}</b><span>${esc(w.preview)}</span>
-<span>🌐 ${esc(w.website_name || '')} · ${w.assignee_name ? `👤 ${esc(w.assignee_name)}` : w.tg_assignee ? `✈️ ${esc(w.tg_assignee)} (Telegram)` : '<b style="display:inline;color:var(--warn)">Unassigned</b>'}</span></div>
-<span class="wait ${waitCls(w.since)}" title="Waiting since ${esc(new Date(w.since).toLocaleTimeString())}">⏱ ${ago(w.since)}</span></a>`).join('')}</div>`
-    : '<div class="empty"><b>🎉</b>All caught up — every customer has an answer.</div>'}</div>
-<div class="card"><h3>📈 Chats this week <span class="muted small" style="font-weight:500">${num(weekTotal)} in the last 7 days</span><a class="right small" href="#/analytics">Analytics →</a></h3>${timeChart(days, { labelHead: 'Day', valueHead: 'New chats', height: 200 })}</div>
+<span class="sub">${ic('globe', 13)}${esc(w.website_name || '')}<i class="sep"></i>${w.assignee_name ? `${ic('user', 13)}${esc(w.assignee_name)}` : w.tg_assignee ? `${ic('send', 13)}${esc(w.tg_assignee)} (Telegram)` : '<b class="unas">Unassigned</b>'}</span></div>
+<span class="wait ${waitCls(w.since)}" title="Waiting since ${esc(new Date(w.since).toLocaleTimeString())}">${ic('clock', 12)}${ago(w.since)}</span></a>`).join('')}</div>`
+    : `<div class="empty"><b>${ic('check', 28)}</b>All caught up. Every customer has an answer.</div>`}</div>
+<div class="card"><h3>Chats this week <span class="muted small" style="font-weight:500">${num(weekTotal)} in the last 7 days</span><a class="right small more" href="#/analytics">Analytics${ic('arrow', 14)}</a></h3>${timeChart(days, { labelHead: 'Day', valueHead: 'New chats', height: 200 })}</div>
 </div><div>
-<div class="card"><h3>🌐 Websites<a class="right small" href="#/websites">Manage →</a></h3>
-${d.websites.length ? d.websites.map((w) => `<div class="site"><div class="fav">${w.installed_at ? '🌐' : '⚠️'}</div><div class="grow" style="flex:1;min-width:0"><b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(w.name)}</b>
+<div class="card"><h3>Websites<a class="right small more" href="#/websites">Manage${ic('arrow', 14)}</a></h3>
+${d.websites.length ? d.websites.map((w) => `<div class="site"><div class="fav${w.installed_at ? '' : ' warn'}">${ic(w.installed_at ? 'globe' : 'alert', 17)}</div><div class="grow" style="flex:1;min-width:0"><b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(w.name)}</b>
 <span class="small muted">${w.installed_at ? (w.visitors_online ? `<span style="color:var(--ok)">● ${w.visitors_online} online now</span>` : 'No visitors right now') : 'Widget not installed yet'}</span></div>
 <div class="nums"><div><b>${num(w.open)}</b><span>open</span></div><div><b>${num(w.today)}</b><span>today</span></div></div></div>`).join('') : '<div class="empty">No websites yet. <a href="#/websites">Add your first website</a></div>'}</div>
-<div class="card"><h3>🧑‍💼 Team<a class="right small" href="#/team">Manage →</a></h3><div class="list">
-${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channel === 'dashboard' ? t.online : undefined, cls: 'sm' })}<div class="grow"><b>${esc(t.name)}</b><span>${t.channel === 'telegram' ? '✈️ Telegram' : `${esc(t.role)} · ${t.online ? 'online' : esc(t.availability || 'offline')}`}</span></div>
+<div class="card"><h3>Team<a class="right small more" href="#/team">Manage${ic('arrow', 14)}</a></h3><div class="list">
+${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channel === 'dashboard' ? t.online : undefined, cls: 'sm' })}<div class="grow"><b>${esc(t.name)}</b><span>${t.channel === 'telegram' ? 'via Telegram' : `${esc(t.role)} · ${t.online ? 'online' : esc(t.availability || 'offline')}`}</span></div>
 <span class="tag ${t.open_chats ? 'info' : ''}">${num(t.open_chats)} open</span></div>`).join('') || '<div class="empty">No team members yet.</div>'}</div></div>
 </div></div>`);
 
@@ -304,10 +305,10 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
   // 💬 Inbox = website chats only; 📧 Email = emails only. Same screen, same filters, separate lists.
   views.inbox = async (id) => {
     shell(`<div class="inbox ${id ? 'has-conv' : ''}" id="inbox"><div class="clist-wrap"><div class="clist-head">
-<input id="q" placeholder="${S.view === 'email' ? '🔍  Search emails by name, address or subject…' : '🔍  Search name, email, WhatsApp…'}">
+<div class="search">${ic('search', 15)}<input id="q" placeholder="${S.view === 'email' ? 'Search emails by name, address or subject' : 'Search by name, email or phone'}"></div>
 <div class="chips" id="flt">${[['open', 'Open'], ['mine', 'Mine'], ['unassigned', 'Unassigned'], ['pending', 'Pending'], ['closed', 'Resolved'], ['', 'All']].map(([v, l]) => `<button type="button" data-v="${v}">${l}</button>`).join('')}</div></div>
 <div class="clist" id="clist"></div></div>
-<div class="chat" id="chat"><div class="muted" style="margin:auto;padding:40px">Select a conversation</div></div><div class="panel-side" id="pside"></div></div>`, { flush: true });
+<div class="chat" id="chat"><div class="chat-empty">${ic('chat', 34)}<b>Select a conversation</b><span>Choose a chat from the list to read and reply.</span></div></div><div class="panel-side" id="pside"></div></div>`, { flush: true });
     const chips = document.querySelectorAll('#flt button');
     const markChips = () => chips.forEach((b) => b.classList.toggle('on', b.dataset.v === listFilter));
     chips.forEach((b) => { b.onclick = () => { listFilter = b.dataset.v; markChips(); refreshList(); }; });
@@ -329,10 +330,10 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
     const statusTag = { open: ['info', 'Open'], pending: ['warn', 'Pending'], closed: ['ok', 'Resolved'] };
     el.innerHTML = conversations.map((c) => { const name = c.visitor_name || c.visitor_email || 'Visitor'; const [k, l] = statusTag[c.status] || ['', c.status];
       return `<a href="#/${S.view === 'email' ? 'email' : 'inbox'}/${c.id}" class="${c.id === S.convId ? 'on' : ''}${S.unreadConvs.has(c.id) || S.unreadEmails.has(c.id) ? ' unread' : ''}">${avatar(name)}<div class="ct"><b><span>${esc(name)}</span><span class="muted small" style="font-weight:500">${ago(c.last_message_at)}</span></b>
-<div class="p">${esc(c.subject || 'New conversation')}</div><div class="meta"><span class="tag">🌐 ${esc(c.website_name || '')}</span>${c.status !== 'open' ? `<span class="tag ${k}">${l}</span>` : ''}<span class="tag ${c.assignee_name || c.tg_assignee ? '' : 'warn'}">${c.assignee_name ? `👤 ${esc(c.assignee_name)}` : c.tg_assignee ? `✈️ ${esc(c.tg_assignee)}` : 'Unassigned'}</span>${c.bot_active ? '<span class="tag">🤖 AI</span>' : ''}${c.channel === 'offline_form' ? '<span class="tag">✉️ Offline</span>' : ''}${c.channel === 'email' ? '<span class="tag info">📧 Email</span>' : ''}${c.channel === 'whatsapp' ? '<span class="tag ok">🟢 WhatsApp</span>' : ''}</div></div></a>`; }).join('')
+<div class="p">${esc(c.subject || 'New conversation')}</div><div class="meta"><span class="tag">${ic('globe', 12)}${esc(c.website_name || '')}</span>${c.status !== 'open' ? `<span class="tag ${k}">${l}</span>` : ''}<span class="tag ${c.assignee_name || c.tg_assignee ? '' : 'warn'}">${c.assignee_name ? `${ic('user', 12)}${esc(c.assignee_name)}` : c.tg_assignee ? `${ic('send', 12)}${esc(c.tg_assignee)}` : 'Unassigned'}</span>${c.bot_active ? `<span class="tag">${ic('bot', 12)}AI</span>` : ''}${c.channel === 'offline_form' ? `<span class="tag">${ic('mail', 12)}Offline</span>` : ''}${c.channel === 'email' ? `<span class="tag info">${ic('mail', 12)}Email</span>` : ''}${c.channel === 'whatsapp' ? `<span class="tag wa">${ic('whatsapp', 12)}WhatsApp</span>` : ''}</div></div></a>`; }).join('')
       || (S.view === 'email'
-        ? '<div class="empty"><b>📧</b>No emails yet. Customer emails to your connected mailboxes appear here within a minute.<br><a href="#/integrations">Manage mailboxes →</a></div>'
-        : '<div class="empty"><b>📭</b>No conversations here. New chats from your websites appear instantly.</div>');
+        ? `<div class="empty"><b>${ic('mail', 28)}</b>No emails yet. Customer emails to your connected mailboxes appear here within a minute.<br><a href="#/integrations">Manage mailboxes</a></div>`
+        : `<div class="empty"><b>${ic('inbox', 28)}</b>No conversations here. New chats from your websites appear instantly.</div>`);
   }
   async function openConversation(id, keepScroll) {
     S.convId = id; S.unreadConvs.delete(id); S.unreadEmails.delete(id); navCounts();
@@ -343,7 +344,7 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
     const canned = await api(O('/canned-responses')).then((r) => r.items).catch(() => []);
     const c = d.conversation; const v = d.visitor || {};
     document.querySelectorAll('#clist a').forEach((a) => a.classList.toggle('on', a.getAttribute('href') === `#/inbox/${id}`));
-    document.getElementById('chat').innerHTML = `<div class="hd"><a href="#/inbox" class="btn ghost sm mobile-nav">←</a><b>${esc(v.name || v.email || v.phone || 'Visitor')}</b>${tag(c.status)}${c.channel === 'email' ? `<span class="tag info" title="Replies are sent by email">📧 ${esc(v.email || 'Email')}</span>` : ''}${c.channel === 'whatsapp' ? `<span class="tag ok" title="Replies are sent on WhatsApp. Free within 24 hours of the customer's last message.">🟢 WhatsApp ${esc(v.phone || '')}</span>` : ''}${d.website?.name ? `<span class="tag" title="Chat came from this website">🌐 ${esc(d.website.name)}</span>` : ''}<span class="right"></span>
+    document.getElementById('chat').innerHTML = `<div class="hd"><a href="#/inbox" class="btn ghost sm mobile-nav">←</a>${avatar(v.name || v.email || v.phone || 'Visitor', { cls: 'sm' })}<b>${esc(v.name || v.email || v.phone || 'Visitor')}</b>${tag(c.status)}${c.channel === 'email' ? `<span class="tag info" title="Replies are sent by email">${ic('mail', 12)}${esc(v.email || 'Email')}</span>` : ''}${c.channel === 'whatsapp' ? `<span class="tag wa" title="Replies are sent on WhatsApp. Free within 24 hours of the customer's last message.">${ic('whatsapp', 12)}WhatsApp ${esc(v.phone || '')}</span>` : ''}${d.website?.name ? `<span class="tag" title="Chat came from this website">${ic('globe', 12)}${esc(d.website.name)}</span>` : ''}<span class="right"></span>
 <select id="asg" style="width:auto"><option value="">Unassigned</option>${team.map((m) => `<option value="${m.user_id}" ${m.user_id === c.assigned_user_id ? 'selected' : ''}>${esc(m.name)}${m.online ? ' 🟢' : ''}</option>`).join('')}</select>
 ${has('chat_takeover') && can('manager') && c.assigned_user_id && c.assigned_user_id !== S.me.id ? '<button class="btn ghost sm" id="take">Take over</button>' : ''}
 ${c.status !== 'closed' ? '<button class="btn ghost sm" id="close">Close</button>' : '<button class="btn ghost sm" id="reopen">Reopen</button>'}</div>
@@ -577,7 +578,7 @@ ${table([['Name', 'name'], ['Description', 'description'], ['Members', (d) => t.
     const sites = await siteOpts();
     const siteName = (id) => (sites.find(([v]) => v === (id || '')) || [null, 'All websites'])[1];
     const card = document.createElement('div'); card.className = 'card';
-    card.innerHTML = `<div class="row"><h3>✈️ Telegram</h3><button class="btn sm right" id="tg-add">Connect a Telegram bot</button></div>
+    card.innerHTML = `<div class="row"><h3><span class="hi tg">${ic('send', 16)}</span>Telegram</h3><button class="btn sm right" id="tg-add">Connect a Telegram bot</button></div>
 <p class="muted">Get every website visitor message in Telegram, and answer by replying to it — the reply appears in the visitor's chat window.</p>
 ${tgData.items.length ? tgData.items.map((i) => `<div class="card" style="margin:10px 0"><div class="row"><b>@${esc(i.bot_username)}</b> ${i.connected ? tag(`linked to ${i.chat_title}`, 'ok') : tag('waiting for /connect', 'warn')} ${i.is_active ? '' : tag('paused')}<span class="muted small">· ${esc(siteName(i.website_id))}</span>
 <span class="right"></span>${i.connected ? `<button class="btn ghost sm" data-tgt="${i.id}">Send test</button>` : ''} <button class="btn ghost sm" data-tgp="${i.id}" data-a="${i.is_active ? 0 : 1}">${i.is_active ? 'Pause' : 'Resume'}</button> <button class="btn ghost sm" data-tgd="${i.id}">Disconnect</button></div>
@@ -602,7 +603,7 @@ ${tgData.mode === 'polling' ? '<p class="muted small">Running in local mode: mes
     const sites = (await siteOpts()).filter(([v]) => v);
     const card = document.createElement('div'); card.className = 'card';
     const copy = (label, value) => `<div style="margin:6px 0"><span class="small muted">${label}</span><pre class="code" style="margin:2px 0;user-select:all">${esc(value)}</pre></div>`;
-    card.innerHTML = `<div class="row"><h3>🟢 WhatsApp</h3><span class="right"></span>${data.available ? '<button class="btn sm" id="wa-add">Connect a WhatsApp number</button>' : ''}</div>
+    card.innerHTML = `<div class="row"><h3><span class="hi wa">${ic('whatsapp', 16)}</span>WhatsApp</h3><span class="right"></span>${data.available ? '<button class="btn sm" id="wa-add">Connect a WhatsApp number</button>' : ''}</div>
 <p class="muted">Customer WhatsApp messages appear in your <a href="#/inbox">Inbox</a> and in Telegram. Any agent can reply, and the reply is sent on WhatsApp. Replies are free within 24 hours of the customer's last message.</p>
 ${!data.available ? '<p>WhatsApp is included in the Business plan. <a href="#/billing">Upgrade →</a></p>' : data.items.length ? data.items.map((n) => `<div class="card" style="margin:10px 0"><div class="row"><b>${esc(n.display_phone || n.phone_number_id)}</b>${n.verified_name ? `<span class="muted small">· ${esc(n.verified_name)}</span>` : ''} ${!n.is_active ? tag('paused') : n.last_error ? '<span class="tag bad">error</span>' : tag('connected', 'ok')}<span class="muted small">· 🌐 ${esc(n.website_name || '—')}</span>
 <span class="right"></span><button class="btn ghost sm" data-wae="${n.id}">Edit</button> <button class="btn ghost sm" data-wap="${n.id}" data-a="${n.is_active ? 0 : 1}">${n.is_active ? 'Pause' : 'Resume'}</button> <button class="btn ghost sm" data-wad="${n.id}">Remove</button></div>
@@ -641,7 +642,7 @@ ${copy('Callback URL', n.webhook_url)}${copy('Verify token', n.verify_token)}</d
     const sites = await siteOpts();
     const card = document.createElement('div'); card.className = 'card';
     const ago = (t) => { if (!t) return 'not yet'; const m = Math.round((Date.now() - new Date(t)) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : dt(t); };
-    card.innerHTML = `<div class="row"><h3>📬 Email inboxes</h3><span class="right"></span><button class="btn sm" id="mb-add">Add mailbox</button></div>
+    card.innerHTML = `<div class="row"><h3><span class="hi">${ic('inbox', 16)}</span>Email inboxes</h3><span class="right"></span><button class="btn sm" id="mb-add">Add mailbox</button></div>
 <p class="muted">Customer emails to these addresses appear in your <a href="#/inbox">Inbox</a>. Any agent can reply, and the reply is sent from the same address. Emails stay unread in webmail, and replies are saved in its Sent folder.</p>
 ${data.items.length ? `<table><thead><tr><th>Mailbox</th><th>Website</th><th>Status</th><th>Last checked</th><th></th></tr></thead><tbody>${data.items.map((m) => `<tr>
 <td><b>${esc(m.email)}</b>${m.display_name ? `<div class="muted small">${esc(m.display_name)}</div>` : ''}</td>
@@ -682,7 +683,7 @@ ${data.items.length ? `<table><thead><tr><th>Mailbox</th><th>Website</th><th>Sta
     const s = await api(O('/email-settings')).catch(() => null); if (!s) return;
     const card = document.createElement('div'); card.className = 'card';
     const yes = (v) => (v ? '✅' : '—');
-    card.innerHTML = `<div class="row"><h3>📧 Email (SMTP)</h3>${s.configured ? `${s.is_active ? tag('connected', 'ok') : tag('paused')}${s.last_error ? tag('last send failed', 'bad') : ''}` : ''}
+    card.innerHTML = `<div class="row"><h3><span class="hi">${ic('mail', 16)}</span>Email (SMTP)</h3>${s.configured ? `${s.is_active ? tag('connected', 'ok') : tag('paused')}${s.last_error ? tag('last send failed', 'bad') : ''}` : ''}
 <span class="right"></span>${s.configured ? `<button class="btn ghost sm" id="em-test">Send test email</button> <button class="btn ghost sm" id="em-pause">${s.is_active ? 'Pause' : 'Resume'}</button> <button class="btn ghost sm" id="em-del">Remove</button> ` : ''}<button class="btn sm" id="em-edit">${s.configured ? 'Edit settings' : 'Connect your mailbox'}</button></div>
 <p class="muted">Send emails from your own address (for example <b>support@yourdomain.com</b> from cPanel). Customers who leave the website get your team's replies by email, and you can send them a copy of the chat.</p>
 ${s.configured ? `<div class="kv" style="max-width:560px">
