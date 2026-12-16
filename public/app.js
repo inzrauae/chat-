@@ -15,6 +15,9 @@
     return `<span class="av ${cls}" style="background:${AV_COLORS[hsh % AV_COLORS.length]}">${img ? `<img alt="" src="${esc(img)}">` : esc(ini)}${dot}</span>`;
   };
   const O = (p = '') => `/api/orgs/${S.org.id}${p}`;
+  // Short-lived cache for data that rarely changes (team list, canned replies), so opening chats needs one request.
+  const cache = new Map();
+  const cached = (k, load, ms = 60000) => { const h = cache.get(k); if (h && Date.now() - h.at < ms) return h.p; const p = load(); cache.set(k, { p, at: Date.now() }); p.catch(() => cache.delete(k)); return p; };
   const can = (role) => ({ agent: 1, manager: 2, admin: 3, owner: 4 }[S.member.role] >= { agent: 1, manager: 2, admin: 3, owner: 4 }[role]);
   const has = (f) => S.ent.features.includes(f);
 
@@ -23,7 +26,10 @@
   // ------------------------------------------------------------------ boot
   async function boot() {
     try {
+      const last = localStorage.getItem('al_org');
+      const early = last ? api(`/api/orgs/${last}`, { allow401: true }).catch(() => null) : null; // usually the workspace you open
       const [me, pub] = await Promise.all([api('/api/auth/me'), api('/api/public/config').catch(() => ({}))]);
+      S.earlyOrg = early;
       S.me = me.user; S.orgs = me.organizations; S.personal = !!pub.personal_mode;
       if (!S.orgs.length) {
         if (S.me.platform_role && !S.personal) { location.href = '/admin'; return; }
@@ -39,7 +45,9 @@
   }
 
   async function loadOrg(id) {
-    const d = await api(`/api/orgs/${id}`);
+    const pre = S.earlyOrg && id === localStorage.getItem('al_org') ? await S.earlyOrg : null; S.earlyOrg = null;
+    const d = pre?.organization?.id === id ? pre : await api(`/api/orgs/${id}`);
+    cache.clear();
     S.org = d.organization; S.ent = d.entitlements; S.member = d.membership;
     localStorage.setItem('al_org', id);
     api(`/api/orgs/${id}/switch`, { method: 'POST' }).catch(() => {});
@@ -50,7 +58,7 @@
     if (S.socket) S.socket.disconnect();
     if (!window.io) return;
     S.visitors.clear();
-    const s = window.io('/agent', { auth: { org_id: S.org.id }, withCredentials: true });
+    const s = window.io('/agent', { auth: { org_id: S.org.id }, withCredentials: true, transports: ['websocket', 'polling'] });
     S.socket = s;
     s.on('connect_error', (e) => { if (e.message === 'connection_quota_exceeded') toast('Too many dashboard connections for your plan. Close other tabs or upgrade.', true); });
     // Website chats → 💬 Inbox with sound. Emails → 📧 Email tab, quietly (no sound, no pop-up).
@@ -323,11 +331,13 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
     chips.forEach((b) => { b.onclick = () => { listFilter = b.dataset.v; markChips(); refreshList(); }; });
     markChips();
     let qt; document.getElementById('q').oninput = () => { clearTimeout(qt); qt = setTimeout(refreshList, 300); };
-    await refreshList();
-    if (id) openConversation(id);
+    await Promise.all([loadList(), id ? openConversation(id) : null]); // list and chat load together
   };
   views.email = (id) => views.inbox(id);
-  async function refreshList() {
+  // Several messages arriving together cause one list reload, not one per message.
+  let listTimer = null;
+  function refreshList() { clearTimeout(listTimer); return new Promise((ok) => { listTimer = setTimeout(() => loadList().then(ok, ok), 250); }); }
+  async function loadList() {
     const el = document.getElementById('clist'); if (!el) return;
     const qs = new URLSearchParams();
     if (['open', 'pending', 'closed'].includes(listFilter)) qs.set('status', listFilter);
@@ -347,10 +357,9 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
   async function openConversation(id, keepScroll) {
     S.convId = id; S.unreadConvs.delete(id); S.unreadEmails.delete(id); navCounts();
     document.getElementById('inbox')?.classList.add('has-conv');
-    const d = await api(O(`/conversations/${id}`));
-    const team = (await api(O('/team'))).members;
+    const [d, team, canned] = await Promise.all([api(O(`/conversations/${id}`)), cached('team', () => api(O('/team')).then((r) => r.members), 20000),
+      cached('canned', () => api(O('/canned-responses')).then((r) => r.items).catch(() => []))]);
     S.memberNames = Object.fromEntries(team.map((m) => [m.user_id, m.name]));
-    const canned = await api(O('/canned-responses')).then((r) => r.items).catch(() => []);
     const c = d.conversation; const v = d.visitor || {};
     document.querySelectorAll('#clist a').forEach((a) => a.classList.toggle('on', a.getAttribute('href') === `#/inbox/${id}`));
     document.getElementById('chat').innerHTML = `<div class="hd"><a href="#/inbox" class="btn ghost sm mobile-nav">←</a>${avatar(v.name || v.email || v.phone || 'Visitor', { cls: 'sm' })}<b>${esc(v.name || v.email || v.phone || 'Visitor')}</b>${tag(c.status)}${c.channel === 'email' ? `<span class="tag info" title="Replies are sent by email">${ic('mail', 12)}${esc(v.email || 'Email')}</span>` : ''}${c.channel === 'whatsapp' ? `<span class="tag wa" title="Replies are sent on WhatsApp. Free within 24 hours of the customer's last message.">${ic('whatsapp', 12)}WhatsApp ${esc(v.phone || '')}</span>` : ''}${d.website?.name ? `<span class="tag" title="Chat came from this website">${ic('globe', 12)}${esc(d.website.name)}</span>` : ''}<span class="right"></span>

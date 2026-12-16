@@ -107,7 +107,8 @@ export function createApp() {
   app.get('/admin', requireUserOrLogin, (_req, res) => res.sendFile(path.join(publicDir, 'admin.html')));
   // Application 4: the embeddable widget (long cache with revalidation)
   app.get('/widget.js', (_req, res) => { res.set('Cache-Control', 'public, max-age=600, stale-while-revalidate=86400'); /* instant from cache; updates load in the background */ res.sendFile(path.join(publicDir, 'widget.js')); });
-  app.use(express.static(publicDir, { maxAge: config.isProd ? '1h' : 0, index: false }));
+  // Files requested with a version (?v=…) never change: browsers keep them for a year and do not re-check.
+  app.use(express.static(publicDir, { maxAge: config.isProd ? '1h' : 0, index: false, setHeaders: (res, _p) => { if (res.req.query.v && config.isProd) res.set('Cache-Control', 'public, max-age=31536000, immutable'); } }));
   // Portal only: no public marketing website. Keep auth pages, legal pages and widget/billing helpers.
   app.use((req, res, next) => {
     if (PORTAL_PATHS.has(req.path) || /^\/r\/[^/]+$/.test(req.path)) return next();
