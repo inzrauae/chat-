@@ -120,7 +120,7 @@
       if (!onClick) return;
       document.querySelectorAll(`#${id} tr[data-i]`).forEach((tr) => { tr.onclick = (e) => { if (!e.target.closest('button,a,input,select')) onClick(rows[tr.dataset.i]); }; });
     });
-    return `<div class="card" style="padding:0;overflow-x:auto"><table class="t" id="${id}"><tr>${cols.map((c) => `<th>${esc(c[0])}</th>`).join('')}</tr>${rows.map((r, i) => `<tr data-i="${i}" ${onClick ? 'class="click"' : ''}>${cols.map((c) => `<td>${typeof c[1] === 'function' ? c[1](r) : esc(r[c[1]])}</td>`).join('')}</tr>`).join('')}</table></div>`;
+    return `<div class="card" style="padding:0;overflow-x:auto"><table class="t" id="${id}"><tr>${cols.map((c) => `<th>${esc(c[0])}</th>`).join('')}</tr>${rows.map((r, i) => `<tr data-i="${i}" ${onClick ? 'class="click"' : ''}>${cols.map((c) => `<td data-label="${esc(c[0])}">${typeof c[1] === 'function' ? c[1](r) : esc(r[c[1]])}</td>`).join('')}</tr>`).join('')}</table></div>`;
   }
 
   const money = (minor, cur = 'USD') => `${cur} ${(Number(minor || 0) / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;

@@ -206,3 +206,56 @@ a.kpi:hover{transform:none;box-shadow:none;border-color:var(--line-2)}
 .clist .ct b,.list .grow b,.site b{font-weight:600}
 @media(max-width:640px){#theme{display:none}#orgsw .ic:first-child{display:none}#orgsw span{max-width:80px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .top .avail select{padding:0 20px 0 24px;max-width:none}.top .btn.ghost{padding-left:8px;padding-right:8px}}
+
+/* ---------- phone: app-style layout (bottom tabs, full-screen chat, sheets) */
+.tabbar,.scrim{display:none}
+@media(max-width:900px){
+  .shell,.main{height:100dvh}
+  .main{padding-bottom:calc(60px + env(safe-area-inset-bottom))}
+  .top{height:56px;padding-top:env(safe-area-inset-top);box-sizing:content-box}
+  #menu{display:none}
+  .tabbar{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:30;height:60px;padding-bottom:env(safe-area-inset-bottom);background:color-mix(in srgb,var(--surface) 92%,transparent);backdrop-filter:saturate(180%) blur(14px);border-top:1px solid var(--line)}
+  .tabbar a,.tabbar button{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:var(--muted);font-size:10.5px;font-weight:600;background:none;border:0;padding:0;position:relative;cursor:pointer;-webkit-tap-highlight-color:transparent}
+  .tabbar .on{color:var(--brand)}
+  .tabbar .cnt{position:absolute;top:6px;left:calc(50% + 6px);min-width:17px;height:17px;padding:0 4px;border-radius:9px;background:var(--bad);color:#fff;font-size:10px;font-weight:700;line-height:17px;text-align:center}
+  .side.open{inset:0 auto 0 0;width:min(300px,84vw);padding-bottom:calc(16px + env(safe-area-inset-bottom));animation:slidein .2s ease}
+  .scrim.on{display:block;position:fixed;inset:0;background:rgba(2,6,23,.5);z-index:35}
+  .side.open{z-index:40}
+  /* full-screen conversation: no top bar or tabs, like a chat app */
+  .shell:has(.inbox.has-conv) .top,.shell:has(.inbox.has-conv) .tabbar,.shell:has(.inbox.has-conv) .banner{display:none}
+  .shell:has(.inbox.has-conv) .main{padding-bottom:0}
+  .chat .hd{flex-wrap:nowrap;padding:8px 10px;padding-top:calc(8px + env(safe-area-inset-top));gap:8px}
+  .chat .hd>b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15.5px}
+  .chat .hd .tag{display:none}.chat .hd .mobile-nav{display:inline-flex;border:0;padding:6px;font-size:20px}
+  .chat .hd select#asg{max-width:142px;height:34px;padding:0 24px 0 10px;font-size:16px}
+  .chat .hd .btn.sm{height:34px}
+  .msgs{padding:14px 12px}.m{max-width:84%}
+  .composer{display:grid;grid-template-columns:1fr auto;gap:6px 8px;padding:8px 10px calc(8px + env(safe-area-inset-bottom));align-items:end}
+  .composer textarea{height:44px;min-height:44px;max-height:130px;border-radius:22px;padding:11px 16px;resize:none;line-height:1.35}
+  .composer .row{display:contents}
+  .composer #send{grid-column:2;grid-row:1;width:44px;height:44px;border-radius:50%;padding:0;justify-content:center}
+  .composer #send span{display:none}
+  .composer label.inline{grid-column:1/3;grid-row:2;font-size:12px;font-weight:500;color:var(--muted);padding-left:6px}
+  .composer #cannedhint{grid-column:1/3;grid-row:3}
+  .typing{padding:0 14px 2px}
+  /* inputs at 16px so phones don't zoom in when typing */
+  input,select,textarea{font-size:16px}
+  /* tables become cards */
+  .card:has(>table.t){background:none;border:0;box-shadow:none;overflow:visible!important}
+  table.t,table.t tbody{display:block;background:none}table.t tr:first-child:has(th){display:none}
+  table.t tr{display:block;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin-bottom:10px}
+  table.t td{display:flex;justify-content:space-between;gap:12px;padding:5px 0;border:0;text-align:right;word-break:break-word}
+  table.t td::before{content:attr(data-label);color:var(--muted);font-size:12px;font-weight:500;text-align:left;flex:none}
+  table.t td:first-child{font-weight:600;font-size:15px;justify-content:flex-start;text-align:left;padding-bottom:7px}table.t td:first-child::before{display:none}
+  table.t td[data-label=""]::before{display:none}table.t td[data-label=""]{justify-content:flex-end}
+  table.t td:empty{display:none}
+  /* dialogs slide up from the bottom */
+  .modal{align-items:flex-end;padding:0}
+  .modal .card{width:100%;margin:0;border-radius:18px 18px 0 0;max-height:92dvh;overflow-y:auto;padding-bottom:calc(20px + env(safe-area-inset-bottom));animation:sheet .22s ease}
+  .toast{left:12px;right:12px;bottom:calc(72px + env(safe-area-inset-bottom));max-width:none}
+  .content{padding:16px 14px}
+  .hello h1{font-size:21px}.kpi .kv{font-size:23px}
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.kpi{padding:14px}.kpi .ki{margin-bottom:10px}
+  .stabs{padding:4px 10px 0}
+}
+@keyframes slidein{from{transform:translateX(-100%)}}@keyframes sheet{from{transform:translateY(40px);opacity:0}}

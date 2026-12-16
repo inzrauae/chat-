@@ -123,6 +123,8 @@
     ['Engage', [['campaigns', 'target', 'Campaigns'], ['automations', 'flow', 'Automation'], ['canned', 'quote', 'Canned responses'], ['ai', 'bot', 'AI chatbot']]],
     ['Account', [['billing', 'card', 'Billing & plan'], ['support', 'help', 'Help & support'], ['affiliate', 'gift', 'Affiliate'], ['settings', 'settings', 'Settings']]],
   ];
+  // Phone: the most used pages sit in a bottom tab bar; everything else is under "More" (the sidebar as a drawer).
+  const TABS = [['overview', 'home', 'Home'], ['inbox', 'inbox', 'Chats'], ['email', 'mail', 'Email'], ['visitors', 'eye', 'Visitors']];
   // Personal mode hides everything about plans, payments, platform support and affiliates.
   const HIDDEN_PERSONAL = new Set(['billing', 'support', 'affiliate', 'clients']);
   const navVisible = (k) => (S.personal ? !HIDDEN_PERSONAL.has(k) : k !== 'clients' || S.org.is_agency);
@@ -155,7 +157,10 @@ ${S.personal ? '' : `<span class="tag info">${esc(S.ent.plan?.name || 'Free')}</
 <div class="dropdown"><button class="btn ghost icon-btn bell" id="bell" aria-label="Notifications">${ic('bell', 17)}<span id="bellc"></span></button><div class="menu" id="bellmenu" style="display:none"></div></div>
 <div class="dropdown"><button class="btn ghost usr" id="usr">${avatar(S.me.name, { img: S.me.avatar_url, cls: 'xs' })}<span>${esc(S.me.name)}</span>${ic('chevron', 14)}</button><div class="menu" id="usrmenu" style="display:none"><a href="#/settings">Account settings</a>${S.me.platform_role && !S.personal ? '<a href="/admin">Platform admin</a>' : ''}<a href="#" id="logout">Log out</a></div></div></div>
 ${banners.map(([k, t, a]) => `<div class="banner ${k}"><span>${t}</span>${a}</div>`).join('')}
-${settingsTabs()}<div class="content ${flush ? 'flush' : ''}" id="content">${content}</div></div></div>`;
+${settingsTabs()}<div class="content ${flush ? 'flush' : ''}" id="content">${content}</div></div>
+<div class="scrim" id="scrim"></div>
+<nav class="tabbar" aria-label="Main">${TABS.filter(([k]) => navVisible(k)).map(([k, i, l]) => `<a href="#/${k}" class="${S.view === k ? 'on' : ''}">${ic(i, 21)}<span>${l}</span><b class="cnt" id="tcnt-${k}" style="display:none"></b></a>`).join('')}
+<button type="button" id="more" class="${TABS.some(([k]) => k === S.view) ? '' : 'on'}">${ic('menu', 21)}<span>More</span></button></nav></div>`;
     const dd = (btn, menu) => { document.getElementById(btn).onclick = (e) => { e.stopPropagation(); const m = document.getElementById(menu); m.style.display = m.style.display === 'none' ? 'block' : 'none'; }; };
     dd('orgsw', 'orgmenu'); dd('usr', 'usrmenu'); dd('bell', 'bellmenu');
     document.getElementById('theme').onclick = (e) => {
@@ -172,7 +177,11 @@ ${settingsTabs()}<div class="content ${flush ? 'flush' : ''}" id="content">${con
     document.querySelectorAll('[data-org]').forEach((a) => a.onclick = async (e) => { e.preventDefault(); await loadOrg(a.dataset.org); location.hash = '#/inbox'; route(); });
     const nw = document.getElementById('neworg'); if (nw) nw.onclick = (e) => { e.preventDefault(); newWorkspace(); };
     document.getElementById('logout').onclick = async (e) => { e.preventDefault(); await api('/api/auth/logout', { method: 'POST' }); localStorage.removeItem('al_org'); location.href = '/login'; };
-    document.getElementById('menu').onclick = () => document.getElementById('side').classList.toggle('open');
+    const drawer = (open) => { document.getElementById('side').classList.toggle('open', open); document.getElementById('scrim').classList.toggle('on', open); };
+    document.getElementById('menu').onclick = () => drawer(!document.getElementById('side').classList.contains('open'));
+    document.getElementById('more').onclick = () => drawer(true);
+    document.getElementById('scrim').onclick = () => drawer(false);
+    document.querySelectorAll('#side a').forEach((a) => a.addEventListener('click', () => drawer(false)));
     const av = document.getElementById('avail'); av.value = S.member.availability || 'online';
     const dot = () => { document.getElementById('availdot').dataset.s = av.value; }; dot();
     av.onchange = async () => { dot(); const t = await api(O('/team')); const me = t.members.find((m) => m.user_id === S.me.id); if (me) await api(O(`/team/${me.id}`), { method: 'PATCH', body: { availability: av.value } }).catch(fail); S.member.availability = av.value; };
@@ -180,7 +189,7 @@ ${settingsTabs()}<div class="content ${flush ? 'flush' : ''}" id="content">${con
     loadBell(); navCounts();
   }
   function navCounts() {
-    const set = (k, n) => { const el = document.getElementById(`cnt-${k}`); if (el) { el.textContent = n; el.style.display = n ? '' : 'none'; } };
+    const set = (k, n) => { for (const id of [`cnt-${k}`, `tcnt-${k}`]) { const el = document.getElementById(id); if (el) { el.textContent = n; el.style.display = n ? '' : 'none'; } } };
     set('inbox', S.unreadConvs.size); set('email', S.unreadEmails.size); set('visitors', S.visitors.size);
   }
   async function loadBell() {
@@ -349,7 +358,7 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
 ${has('chat_takeover') && can('manager') && c.assigned_user_id && c.assigned_user_id !== S.me.id ? '<button class="btn ghost sm" id="take">Take over</button>' : ''}
 ${c.status !== 'closed' ? '<button class="btn ghost sm" id="close">Close</button>' : '<button class="btn ghost sm" id="reopen">Reopen</button>'}</div>
 <div class="msgs" id="msgs">${d.messages.map(msgHtml).join('')}</div><div class="typing" id="typing"></div>
-<div class="composer"><textarea id="reply" placeholder="Type a reply… (Enter to send, Shift+Enter for new line, / for canned responses)"></textarea><div class="row"><label class="inline small" style="margin:0"><input type="checkbox" id="note"> Internal note</label><span class="muted small" id="cannedhint"></span><button class="btn right" id="send">Send</button></div></div>`;
+<div class="composer"><textarea id="reply" rows="1" placeholder="${matchMedia('(max-width:900px)').matches ? 'Message' : 'Type a reply… (Enter to send, Shift+Enter for new line, / for canned responses)'}"></textarea><div class="row"><label class="inline small" style="margin:0"><input type="checkbox" id="note"> Internal note</label><span class="muted small" id="cannedhint"></span><button class="btn right" id="send" aria-label="Send">${ic('send', 16)}<span>Send</span></button></div></div>`;
     document.getElementById('pside').innerHTML = `<h3>Visitor</h3><div class="kv">${[['Name', v.name], ['Email', v.email], ['WhatsApp', v.phone], ['Country', v.country], ['Online', d.visitor_online ? '🟢 yes' : 'no'], ['Current page', v.current_url], ['Referrer', v.referrer], ['Page views', v.page_views], ['Visits', v.visits], ['Browser', (v.user_agent || '').slice(0, 60)]].map(([k, val]) => `<div><span>${k}</span><b>${esc(val ?? '—')}</b></div>`).join('')}</div>
 <h3 style="margin-top:16px">Tags</h3><input id="tags" value="${esc((c.tags || []).join(', '))}" placeholder="billing, vip">${d.contact ? `<p><a href="#/contacts/${d.contact.id}">Open CRM contact →</a></p>` : ''}
 ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}</p>` : ''}${v.id && can('manager') ? `<p><button class="btn ghost sm" id="ban">${v.banned ? 'Unban' : 'Ban'} visitor</button></p>` : ''}`;
@@ -357,12 +366,14 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
     const reply = document.getElementById('reply'); if (!keepScroll) reply.focus();
     const send = async () => {
       const body = reply.value.trim(); if (!body) return;
-      reply.value = '';
+      reply.value = ''; reply.style.height = '';
       try { await api(O(`/conversations/${id}/messages`), { method: 'POST', body: { body, is_internal_note: document.getElementById('note').checked } }); chime('out'); } catch (x) { reply.value = body; fail(x); }
     };
     document.getElementById('send').onclick = send;
     let tt;
     reply.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
+    const grow = () => { if (matchMedia('(max-width:900px)').matches) { reply.style.height = 'auto'; reply.style.height = `${Math.min(reply.scrollHeight, 130)}px`; } };
+    reply.addEventListener('input', grow);
     reply.oninput = () => {
       const m = reply.value.match(/^\/(\S*)$/);
       const hint = document.getElementById('cannedhint');
