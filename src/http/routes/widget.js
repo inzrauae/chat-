@@ -7,6 +7,7 @@ import { forbidden, unauthorized } from '../../lib/errors.js';
 import * as chat from '../../services/chat.js';
 import { hit } from '../../services/ratelimit.js';
 import { tooMany } from '../../lib/errors.js';
+import * as files from '../../services/files.js';
 
 /**
  * Public widget API (also used as a fallback when WebSockets are unavailable).
@@ -17,13 +18,14 @@ import { tooMany } from '../../lib/errors.js';
 const r = Router();
 r.use((req, res, next) => {
   res.set('Access-Control-Allow-Origin', req.headers.origin || '*');
-  res.set('Access-Control-Allow-Headers', 'content-type, x-visitor-token');
+  res.set('Access-Control-Allow-Headers', 'content-type, x-visitor-token, x-file-name');
   res.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.set('Vary', 'Origin');
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
 });
 r.use(express.json({ limit: '64kb' }));
+const rawUpload = express.raw({ type: () => true, limit: files.MAX_BYTES + 1024 });
 
 r.use('/:key', async (req, _res, next) => {
   if (!(await hit(`wip:${clientIp(req)}`, 300)).ok) throw tooMany();
@@ -63,9 +65,19 @@ r.post('/:key/identify', async (req, res) => {
 
 r.get('/:key/messages', async (req, res) => res.json(await chat.visitorHistory(await visitorFromReq(req))));
 
+/** Photo or document from the visitor: the file is the request body, its name in the x-file-name header. Send it with a message next. */
+r.post('/:key/files', rawUpload, async (req, res) => {
+  const v = await visitorFromReq(req);
+  if (!(await hit(`wfile:${v.id}`, 30)).ok) throw tooMany('Too many files. Please wait a few minutes.');
+  const file = await files.saveUpload(req.website.org_id, { type: 'visitor', id: v.id }, { name: decodeURIComponent(req.get('x-file-name') || 'file'), buffer: Buffer.isBuffer(req.body) ? req.body : null });
+  res.status(201).json({ file });
+});
+
 r.post('/:key/messages', async (req, res) => {
-  const b = validate(z.object({ body: z.string().max(5000), email: z.string().email().optional(), name: z.string().max(200).optional() }), req.body);
-  const out = await chat.visitorMessage(req.website, await visitorFromReq(req), b);
+  const b = validate(z.object({ body: z.string().max(5000).default(''), email: z.string().email().optional(), name: z.string().max(200).optional(), attachments: z.array(z.union([z.string(), z.object({ id: z.string() }).passthrough()])).max(10).optional() }), req.body);
+  const visitor = await visitorFromReq(req);
+  b.attachments = await files.resolveAttachments(req.website.org_id, { type: 'visitor', id: visitor.id }, b.attachments);
+  const out = await chat.visitorMessage(req.website, visitor, b);
   res.status(201).json({ conversation_id: out.conversation.id, message: out.message });
 });
 

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
+import { fileForDownload } from '../services/files.js';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import { config } from '../config.js';
@@ -58,6 +59,15 @@ export function createApp() {
   app.use(express.urlencoded({ extended: false }));
   app.use(loadUser);
 
+  // Files shared in chats. The random id in the link is the key; files never run as pages (sandbox) and non-media files download.
+  app.get('/files/:id/:name', async (req, res) => {
+    const f = await fileForDownload(req.params.id);
+    if (!f) return res.status(404).send('File not found');
+    const inline = /^(image\/(jpeg|png|gif|webp)|application\/pdf|audio\/|video\/)/.test(f.mime);
+    res.set({ 'Content-Type': f.mime, 'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.name)}`,
+      'Content-Security-Policy': "sandbox; default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'", 'Cache-Control': 'private, max-age=86400', 'X-Robots-Tag': 'noindex' });
+    res.sendFile(f.abs);
+  });
   app.get('/healthz', async (_req, res) => { await db.raw('select 1'); res.json({ ok: true }); });
   app.use('/api/auth', authRoutes);
   app.use('/api/public', publicRoutes);

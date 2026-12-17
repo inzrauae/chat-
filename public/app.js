@@ -140,7 +140,7 @@
 
   // ------------------------------------------------------------------ shell
   const NAV = [
-    ['Conversations', [['overview', 'home', 'Overview'], ['inbox', 'inbox', 'Inbox'], ['email', 'mail', 'Email'], ['visitors', 'eye', 'Visitors'], ['contacts', 'users', 'Contacts'], ['analytics', 'chart', 'Analytics']]],
+    ['Conversations', [['overview', 'home', 'Overview'], ['inbox', 'inbox', 'Inbox'], ['email', 'mail', 'Email'], ['visitors', 'eye', 'Visitors'], ['contacts', 'users', 'Contacts'], ['pipeline', 'kanban', 'Sales pipeline'], ['tasks', 'task', 'Follow-ups'], ['analytics', 'chart', 'Analytics']]],
     ['Engage', [['campaigns', 'target', 'Campaigns'], ['wacampaigns', 'whatsapp', 'WhatsApp campaigns'], ['automations', 'flow', 'Automation'], ['canned', 'quote', 'Canned responses'], ['ai', 'bot', 'AI chatbot']]],
     ['Account', [['billing', 'card', 'Billing & plan'], ['support', 'help', 'Help & support'], ['affiliate', 'gift', 'Affiliate'], ['settings', 'settings', 'Settings']]],
   ];
@@ -208,11 +208,15 @@ ${settingsTabs()}<div class="content ${flush ? 'flush' : ''}" id="content">${con
     const dot = () => { document.getElementById('availdot').dataset.s = av.value; }; dot();
     av.onchange = async () => { dot(); const t = await api(O('/team')); const me = t.members.find((m) => m.user_id === S.me.id); if (me) await api(O(`/team/${me.id}`), { method: 'PATCH', body: { availability: av.value } }).catch(fail); S.member.availability = av.value; };
     const rs = document.getElementById('resend'); if (rs) rs.onclick = async () => { await api('/api/auth/resend-verification', { method: 'POST' }); toast('Verification email sent.'); };
-    loadBell(); navCounts();
+    loadBell(); navCounts(); refreshTasksDue();
   }
   function navCounts() {
     const set = (k, n) => { for (const id of [`cnt-${k}`, `tcnt-${k}`]) { const el = document.getElementById(id); if (el) { el.textContent = n; el.style.display = n ? '' : 'none'; } } };
-    set('inbox', S.unreadConvs.size); set('email', S.unreadEmails.size); set('visitors', S.visitors.size);
+    set('inbox', S.unreadConvs.size); set('email', S.unreadEmails.size); set('visitors', S.visitors.size); set('tasks', S.tasksDue || 0);
+  }
+  /** Follow-ups due today or overdue (mine): the number beside "Follow-ups". */
+  async function refreshTasksDue() {
+    try { S.tasksDue = (await api(O(`/tasks?end_of_today=${encodeURIComponent(new Date(new Date().setHours(23, 59, 59, 999)).toISOString())}`))).due; navCounts(); } catch { /* not important */ }
   }
   async function loadBell() {
     try {
@@ -291,6 +295,9 @@ ${settingsTabs()}<div class="content ${flush ? 'flush' : ''}" id="content">${con
     if (S.view !== 'overview') return;
     const st = d.stats; const h = new Date().getHours();
     const hello = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
+    // Team members in Sri Lanka (computer set to Sri Lanka time, or Sinhala language) are greeted with ආයුබෝවන්.
+    const inLK = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone === 'Asia/Colombo' || (navigator.languages || []).some((l) => /^si\b/i.test(l)); } catch { return false; } })();
+    const first = esc((S.me.name || '').split(' ')[0]);
     const kpi = (icon, label, value, sub, { href, alert, live } = {}) => `<${href ? `a href="${href}"` : 'div'} class="kpi${alert ? ' alert' : ''}${live ? ' live' : ''}"><div class="ki">${ic(icon, 18)}</div><div class="kl">${esc(label)}</div><div class="kv">${value}</div>${sub ? `<div class="ks">${sub}</div>` : ''}</${href ? 'a' : 'div'}>`;
     const waitCls = (since) => { const m = (Date.now() - new Date(since)) / 60000; return m >= 15 ? 'b' : m >= 5 ? 'w' : ''; };
     const days = d.trend.map((t) => ({ label: new Date(t.from).toLocaleDateString([], { weekday: 'short' }), value: t.value }));
@@ -306,7 +313,7 @@ ${visits ? `<div class="src-bar" role="img" aria-label="Share of visits by sourc
 ${rows.length ? `<table class="src-table"><thead><tr><th>Source</th><th>Visits</th><th>Share</th><th>Chats</th></tr></thead><tbody>${rows.map((k) => `<tr title="${esc(SRC_HELP[k])}"><td><i class="src-dot src-${k}"></i>${esc(SRC[k])}</td><td>${num(src[k].visits)}</td><td>${pct(src[k].visits)}%</td><td>${num(src[k].chats)}</td></tr>`).join('')}</tbody></table>`
   : '<div class="empty">No visits recorded yet. Sources appear here as people visit your websites that have the chat widget.</div>'}</div>`;
     };
-    shell(`<div class="overview-design"><div class="hello"><div><span class="eyebrow">YOUR WORKSPACE, AT A GLANCE</span><h1>A little clarity. A lot of connection.</h1><p>${hello}, ${esc((S.me.name || '').split(' ')[0])}. Here's how your team is doing today.</p></div>
+    shell(`<div class="overview-design"><div class="hello"><div><span class="eyebrow">YOUR WORKSPACE, AT A GLANCE</span>${inLK ? `<div class="ayubowan" lang="si"><span class="si">ආයුබෝවන්</span>${first ? `<span class="nm">${first}</span>` : ''}</div>` : ''}<h1>A little clarity. A lot of connection.</h1><p>${inLK ? '' : `${hello}, ${first}. `}Here's how your team is doing today.</p></div>
 <div class="right row"><span class="muted small" id="ovUpd">Live · updated just now</span><a class="btn" href="#/inbox">${ic('inbox')}Open inbox</a></div></div>
 <div class="kpis">
 ${kpi('chat', 'Conversations this week', num(weekTotal), `${num(st.open)} open · ${num(st.pending)} pending`, { href: '#/inbox' })}
@@ -390,12 +397,13 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
 ${has('chat_takeover') && can('manager') && c.assigned_user_id && c.assigned_user_id !== S.me.id ? '<button class="btn ghost sm" id="take">Take over</button>' : ''}
 ${c.status !== 'closed' ? '<button class="btn ghost sm" id="close">Close</button>' : '<button class="btn ghost sm" id="reopen">Reopen</button>'}</div>
 <div class="msgs" id="msgs">${d.messages.map(msgHtml).join('')}</div><div class="typing" id="typing"></div>
-<div class="composer"><textarea id="reply" rows="1" placeholder="${matchMedia('(max-width:900px)').matches ? 'Message' : 'Type a reply… (Enter to send, Shift+Enter for new line, / for canned responses)'}"></textarea><div class="row"><label class="inline small" style="margin:0"><input type="checkbox" id="note"> Internal note</label><span class="muted small" id="cannedhint"></span><button class="btn right" id="send" aria-label="Send">${ic('send', 16)}<span>Send</span></button></div></div>`;
+<div class="composer"><textarea id="reply" rows="1" placeholder="${matchMedia('(max-width:900px)').matches ? 'Message' : 'Type a reply… (Enter to send, Shift+Enter for new line, / for canned responses)'}"></textarea><div class="row"><button type="button" class="btn ghost icon-btn sm" id="attach" title="Send a photo or file (or paste / drop it here)" aria-label="Send a photo or file">${ic('clip', 16)}</button><input type="file" id="afile" hidden multiple accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.mp3,.m4a,.ogg,.wav,.mp4,.mov"><label class="inline small" style="margin:0"><input type="checkbox" id="note"> Internal note</label><span class="muted small" id="cannedhint"></span><button class="btn right" id="send" aria-label="Send">${ic('send', 16)}<span>Send</span></button></div></div>`;
     const social = { whatsapp: 'WhatsApp', messenger: 'Facebook Messenger', instagram: 'Instagram' }[c.channel];
     const facts = social ? [['Name', v.name], ['Channel', social], ['WhatsApp', v.phone], ['Email', v.email]].filter(([k, val]) => val || k === 'Name')
-      : [['Name', v.name], ['Email', v.email], ['WhatsApp', v.phone], ['Country', v.country], ['Online', d.visitor_online ? '🟢 yes' : 'no'], ['Came from', v.source ? srcText(v) : null], ['Current page', v.current_url], ['Referrer', v.referrer], ['Page views', v.page_views], ['Visits', v.visits], ['Browser', (v.user_agent || '').slice(0, 60)]];
+      : [['Name', v.name], ['Email', v.email], ['WhatsApp', v.phone], ['Location', placeText(v)], ['Online', d.visitor_online ? '🟢 yes' : 'no'], ['Came from', v.source ? srcText(v) : null], ['Current page', v.current_url], ['Referrer', v.referrer], ['Page views', v.page_views], ['Visits', v.visits], ['Browser', (v.user_agent || '').slice(0, 60)]];
     document.getElementById('pside').innerHTML = `<h3>${social ? 'Customer' : 'Visitor'}</h3><div class="kv">${facts.map(([k, val]) => `<div><span>${k}</span><b>${esc(val ?? '—')}</b></div>`).join('')}</div>
 <h3 style="margin-top:16px">Tags</h3><input id="tags" value="${esc((c.tags || []).join(', '))}" placeholder="billing, vip">${d.contact ? `<p><a href="#/contacts/${d.contact.id}">Open CRM contact →</a></p>` : ''}
+<p><button class="btn ghost sm" id="addtask">${ic('task', 14)}Add follow-up</button></p>
 ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}</p>` : ''}${v.id && can('manager') ? `<p><button class="btn ghost sm" id="ban">${v.banned ? 'Unban' : 'Ban'} visitor</button></p>` : ''}`;
     const msgs = document.getElementById('msgs'); msgs.scrollTop = msgs.scrollHeight;
     const reply = document.getElementById('reply'); if (!keepScroll) reply.focus();
@@ -405,6 +413,30 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
       try { await api(O(`/conversations/${id}/messages`), { method: 'POST', body: { body, is_internal_note: document.getElementById('note').checked } }); chime('out'); } catch (x) { reply.value = body; fail(x); }
     };
     document.getElementById('send').onclick = send;
+    // Photos and files: paperclip, paste (Ctrl+V a screenshot) or drag onto the chat. Each is uploaded, then sent with any typed text.
+    const sendFiles = async (list) => {
+      const fl = [...list].slice(0, 10); if (!fl.length) return;
+      const big = fl.find((f) => f.size > 10 * 1024 * 1024); if (big) return toast(`${big.name} is over 10 MB`);
+      const btn = document.getElementById('attach'); btn.disabled = true; toast(`Sending ${fl.length === 1 ? fl[0].name : `${fl.length} files`}…`);
+      try {
+        const ids = [];
+        for (const f of fl) {
+          const r = await fetch(O('/files'), { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/octet-stream', 'x-file-name': encodeURIComponent(f.name || 'photo.png') }, body: f });
+          const j = await r.json(); if (!r.ok) throw new Error(j.error?.message || 'Upload failed');
+          ids.push({ id: j.file.id });
+        }
+        const body = reply.value.trim(); reply.value = '';
+        await api(O(`/conversations/${id}/messages`), { method: 'POST', body: { body, attachments: ids, is_internal_note: document.getElementById('note').checked } }); chime('out');
+      } catch (x) { fail(x); } finally { btn.disabled = false; }
+    };
+    const af = document.getElementById('afile');
+    document.getElementById('attach').onclick = () => af.click();
+    af.onchange = () => { const l = [...af.files]; af.value = ''; sendFiles(l); };
+    reply.addEventListener('paste', (e) => { if (e.clipboardData?.files?.length) { e.preventDefault(); sendFiles(e.clipboardData.files); } });
+    const thread = document.getElementById('msgs').parentElement;
+    thread.addEventListener('dragover', (e) => { if (e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); thread.classList.add('dropping'); } });
+    thread.addEventListener('dragleave', (e) => { if (!thread.contains(e.relatedTarget)) thread.classList.remove('dropping'); });
+    thread.addEventListener('drop', (e) => { if (e.dataTransfer?.files?.length) { e.preventDefault(); thread.classList.remove('dropping'); sendFiles(e.dataTransfer.files); } });
     let tt;
     reply.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
     const grow = () => { if (matchMedia('(max-width:900px)').matches) { reply.style.height = 'auto'; reply.style.height = `${Math.min(reply.scrollHeight, 130)}px`; } };
@@ -422,6 +454,7 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
     const ro = document.getElementById('reopen'); if (ro) ro.onclick = () => patch({ status: 'open' });
     const tk = document.getElementById('take'); if (tk) tk.onclick = () => api(O(`/conversations/${id}/takeover`), { method: 'POST' }).catch(fail);
     document.getElementById('tags').onchange = (e) => patch({ tags: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) });
+    document.getElementById('addtask').onclick = () => taskModal({ conversation_id: c.id, contact_id: c.contact_id || null, title: `Follow up with ${v.name || v.phone || 'this customer'}` });
     const bn = document.getElementById('ban'); if (bn) bn.onclick = async () => { await api(O(`/visitors/${v.id}/ban`), { method: 'POST', body: { banned: !v.banned } }); toast('Updated'); };
   }
   function msgHtml(m) {
@@ -430,7 +463,10 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
     const wa = String(m.body || '').match(/https:\/\/wa\.me\/\S+/g) || [];
     const text = wa.length ? String(m.body).replace(/https:\/\/wa\.me\/\S+/g, '').trim() : m.body;
     const waBtns = wa.map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin-top:8px;padding:6px 12px;border-radius:8px;background:#25D366;color:#fff;font-weight:600;text-decoration:none">💬 WhatsApp</a>`).join(' ');
-    return `<div class="m ${cls}">${esc(text)}${waBtns ? `<div>${waBtns}</div>` : ''}<small>${m.sender_type === 'bot' ? '🤖 ' : ''}${who ? `${esc(who)} · ` : ''}${m.is_internal_note ? 'Internal note · ' : ''}${new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</small></div>`;
+    const files = (m.attachments || []).map((a) => /^image\/(jpeg|png|gif|webp)$/.test(a.type || '')
+      ? `<a class="att-img" href="${esc(a.url)}" target="_blank" rel="noopener"><img src="${esc(a.url)}" alt="${esc(a.name)}" loading="lazy"></a>`
+      : `<a class="att-file" href="${esc(a.url)}" target="_blank" rel="noopener" download>${ic('clip', 15)}<span><b>${esc(a.name)}</b><small>${a.size >= 1048576 ? `${(a.size / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round((a.size || 0) / 1024))} KB`}</small></span></a>`).join('');
+    return `<div class="m ${cls}">${esc(text)}${files ? `<div class="atts">${files}</div>` : ''}${waBtns ? `<div>${waBtns}</div>` : ''}<small>${m.sender_type === 'bot' ? '🤖 ' : ''}${who ? `${esc(who)} · ` : ''}${m.is_internal_note ? 'Internal note · ' : ''}${new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</small></div>`;
   }
   function inboxOnMessage(conv, msg) {
     if (conv.id === S.convId) {
@@ -446,6 +482,10 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
   const SRC = { organic: 'Organic search', meta_ads: 'Facebook / Instagram ads', google_ads: 'Google Ads', social: 'Social media', other_ads: 'Other ads', email: 'Email', referral: 'Other websites', direct: 'Direct' };
   const SRC_HELP = { organic: 'Found you on Google or another search engine', meta_ads: 'Clicked a paid Facebook or Instagram ad', google_ads: 'Clicked a Google ad', social: 'Clicked a link on Facebook, Instagram, WhatsApp, YouTube, TikTok…', other_ads: 'Clicked an ad on Bing, TikTok, LinkedIn or another network', email: 'Clicked a link in an email', referral: 'Clicked a link on another website', direct: 'Typed your address, used a bookmark, or the source is hidden' };
   const srcKey = (k) => (SRC[k] ? k : 'direct');
+  // Visitor location: flag + city, region, country (from the server's IP location database).
+  const countryName = (cc) => { try { return new Intl.DisplayNames(['en'], { type: 'region' }).of(cc); } catch { return cc; } };
+  const placeText = (v) => (v.country && v.country !== '--' ? [v.city, v.region && v.region !== v.city ? v.region : null, countryName(v.country)].filter(Boolean).join(', ') : null);
+  const placeTag = (v) => (v.country && v.country !== '--' ? `<span class="place" title="${esc(placeText(v))}"><span class="cc" title="${esc(countryName(v.country))}">${esc(v.country)}</span><span><b>${esc(v.city || countryName(v.country))}</b>${v.city ? `<small>${esc(v.region && v.region !== v.city ? `${v.region.replace(/ Province$/, '')}, ` : '')}${esc(countryName(v.country))}</small>` : ''}</span></span>` : '<span class="muted small">Unknown</span>');
   const srcText = (v) => [SRC[srcKey(v.source)], v.source_detail && !/^(google ads|facebook)$/i.test(v.source_detail) ? v.source_detail : null, v.utm_campaign ? `campaign “${v.utm_campaign}”` : null].filter(Boolean).join(' · ');
   const srcTag = (v) => { const k = srcKey(v.source); const sub = [v.source_detail && v.source_detail.toLowerCase() !== SRC[k].toLowerCase() ? v.source_detail : null, v.utm_campaign].filter(Boolean).join(' · ');
     return `<span class="src" title="${esc(SRC_HELP[k])}"><i class="src-dot src-${k}"></i><span><b>${esc(SRC[k])}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</span></span>`; };
@@ -467,28 +507,137 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
     shell(`<div class="row"><h1>Live visitors</h1><span class="right muted">${d.visitors.length} online${known ? ` · ${known} known` : ''}${d.limit !== null ? ` · plan tracks up to ${num(d.limit)} concurrently` : ''}</span></div>
 <div class="row vfilter" style="margin-bottom:12px"><label class="inline small" style="margin:0"><input type="checkbox" id="vk" ${onlyKnown ? 'checked' : ''}> Known customers only</label><label class="inline small" style="margin:0"><input type="checkbox" id="va" ${alertsOn ? 'checked' : ''}> Sound when a known customer arrives</label></div>
 ${srcSummary(d.visitors)}
-${table([['Visitor', who], ['', badges], ['Came from', srcTag], ['Website', (v) => esc(sites[v.website_id] || '')], ['Current page', (v) => `<span class="vpage" title="${esc(v.current_url)}">${esc(v.current_title || (v.current_url || '').replace(/^https?:\/\/(www\.)?/, '').replace(/[?#].*$/, '') || '')}</span>`],
+${table([['Visitor', who], ['', badges], ['Came from', srcTag], ['Location', placeTag], ['Website', (v) => esc(sites[v.website_id] || '')], ['Current page', (v) => `<span class="vpage" title="${esc(v.current_url)}">${esc(v.current_title || (v.current_url || '').replace(/^https?:\/\/(www\.)?/, '').replace(/[?#].*$/, '') || '')}</span>`],
       ['Pages', 'page_views'], ['Online', (v) => ago(v.online_since ? new Date(v.online_since).toISOString() : null)], ['', acts]], list,
       { empty: onlyKnown && d.visitors.length ? 'None of the visitors online right now are known customers. Visitors become known when they share their name, email or WhatsApp number in the chat.' : 'No visitors are on your websites right now. This list updates in real time.' })}
+<p class="muted small">Location is approximate, from the visitor's internet address (<a href="https://db-ip.com" target="_blank" rel="noopener">IP Geolocation by DB-IP</a>).</p>
 <p class="muted small">Visitors become <b>known</b> when they share their name, email or WhatsApp number in the chat. Anonymous visitors can only be reached with <b>Invite to chat</b> while they are on your website.</p>`);
     document.getElementById('vk').onchange = (e) => { localStorage.setItem('al_v_known', e.target.checked ? '1' : '0'); views.visitors(); };
     document.getElementById('va').onchange = (e) => { localStorage.setItem('al_known_alert', e.target.checked ? 'on' : 'off'); toast(e.target.checked ? 'You will hear a sound when a known customer arrives' : 'Known-customer sound off'); };
     document.querySelectorAll('[data-inv]').forEach((b) => b.onclick = () => formModal('Send a proactive invitation', [{ name: 'message', label: 'Message', type: 'textarea', value: 'Hi! 👋 Can we help you with anything?' }], (x) => api(O(`/visitors/${b.dataset.inv}/invite`), { method: 'POST', body: x }).then(() => toast('Invitation sent')), 'Send'));
   };
 
+  // ------------------------------------------------------------------ sales pipeline + follow-ups
+  const STAGES = [['new', 'New lead'], ['interested', 'Interested'], ['quotation', 'Quotation sent'], ['won', 'Won'], ['lost', 'Lost']];
+  const stageName = (k) => (STAGES.find(([s]) => s === k) || STAGES[0])[1];
+  const rs = (n) => (n || n === 0 ? `Rs ${Number(n).toLocaleString('en-LK', { maximumFractionDigits: 0 })}` : '');
+  const localInput = (d) => { const x = new Date(d); x.setMinutes(x.getMinutes() - x.getTimezoneOffset()); return x.toISOString().slice(0, 16); };
+  const tomorrow10 = () => { const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(10, 0, 0, 0); return d; };
+  const dueText = (iso) => { const d = new Date(iso); const t = new Date(); const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime(); const diff = Math.round((day(d) - day(t)) / 86400000);
+    const tm = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); return diff === 0 ? `Today ${tm}` : diff === 1 ? `Tomorrow ${tm}` : diff === -1 ? `Yesterday ${tm}` : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${tm}`; };
+  const dueCls = (t) => (t.done ? 'done' : new Date(t.due_at) < new Date() ? 'late' : new Date(t.due_at).toDateString() === new Date().toDateString() ? 'today' : '');
+
+  /** Add (or edit) a follow-up reminder. */
+  async function taskModal(pre = {}, after) {
+    const team = (await api(O('/team')).catch(() => ({ members: [] }))).members || [];
+    const fields = [{ name: 'title', label: 'What to do', value: pre.title || '', required: true, placeholder: 'Call about the quotation' },
+      { name: 'due', label: 'When', type: 'datetime-local', value: localInput(pre.due_at || tomorrow10()), required: true },
+      ...(team.length > 1 ? [{ name: 'assigned_user_id', label: 'Who', type: 'select', value: pre.assigned_user_id || S.me.id, options: team.filter((m) => m.status !== 'invited').map((m) => [m.user_id, m.user_id === S.me.id ? `${m.name} (me)` : m.name]) }] : [])];
+    formModal(pre.id ? 'Edit follow-up' : 'Add a follow-up reminder', fields, async (x) => {
+      const body = { title: x.title, due_at: new Date(x.due).toISOString(), ...(x.assigned_user_id ? { assigned_user_id: x.assigned_user_id } : {}) };
+      if (pre.id) await api(O(`/tasks/${pre.id}`), { method: 'PATCH', body });
+      else await api(O('/tasks'), { method: 'POST', body: { ...body, contact_id: pre.contact_id || null, conversation_id: pre.conversation_id || null } });
+      toast(pre.id ? 'Follow-up updated' : `Reminder set for ${dueText(body.due_at)}`); refreshTasksDue(); after?.();
+    }, pre.id ? 'Save' : 'Add reminder');
+  }
+  const taskRow = (t, opts = {}) => `<div class="task ${dueCls(t)}" data-t="${t.id}"><button class="tk" data-done="${t.id}" title="${t.done ? 'Mark as not done' : 'Mark as done'}" aria-label="${t.done ? 'Mark as not done' : 'Mark as done'}">${t.done ? ic('check', 14) : ''}</button>
+<div class="grow"><b>${esc(t.title)}</b><span>${ic('clock', 12)}${esc(dueText(t.due_at))}${!opts.noContact && t.contact_id ? ` · <a href="#/contacts/${t.contact_id}">${esc(t.contact_name || t.contact_phone || 'Contact')}</a>` : ''}${t.assigned_name && t.assigned_user_id !== S.me.id ? ` · ${esc(t.assigned_name)}` : ''}</span></div>
+<button class="btn ghost sm icon-btn" data-edit="${t.id}" title="Change" aria-label="Change">${ic('settings', 14)}</button></div>`;
+  function bindTasks(root, list, reload) {
+    root.querySelectorAll('[data-done]').forEach((b) => b.onclick = async () => { const t = list.find((x) => x.id === b.dataset.done); await api(O(`/tasks/${t.id}`), { method: 'PATCH', body: { done: !t.done } }).catch(fail); if (!t.done) toast('Done ✓'); refreshTasksDue(); reload(); });
+    root.querySelectorAll('[data-edit]').forEach((b) => b.onclick = () => { const t = list.find((x) => x.id === b.dataset.edit);
+      modal('Follow-up', `<p><b>${esc(t.title)}</b><br><span class="muted">${esc(dueText(t.due_at))}</span></p><div class="row"><button class="btn" id="te">Change</button><button class="btn ghost" id="tp">Postpone 1 day</button><button class="btn danger" id="td">Delete</button></div>`, (body, close) => {
+        body.querySelector('#te').onclick = () => { close(); taskModal(t, reload); };
+        body.querySelector('#tp').onclick = async () => { await api(O(`/tasks/${t.id}`), { method: 'PATCH', body: { due_at: new Date(Date.parse(t.due_at) + 86400000).toISOString() } }).catch(fail); close(); refreshTasksDue(); reload(); };
+        body.querySelector('#td').onclick = async () => { await api(O(`/tasks/${t.id}`), { method: 'DELETE' }).catch(fail); close(); refreshTasksDue(); reload(); };
+      }); });
+  }
+
+  views.tasks = async () => {
+    const scope = localStorage.getItem('al_task_scope') === 'all' ? 'all' : 'mine';
+    const [{ tasks }, { tasks: done }] = await Promise.all([api(O(`/tasks?scope=${scope}`)), api(O(`/tasks?scope=${scope}&status=done`))]);
+    if (S.view !== 'tasks') return;
+    const now = new Date(); const endToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+    const groups = [['Overdue', tasks.filter((t) => new Date(t.due_at) < now)], ['Today', tasks.filter((t) => new Date(t.due_at) >= now && new Date(t.due_at) <= endToday)], ['Coming up', tasks.filter((t) => new Date(t.due_at) > endToday)]];
+    shell(`<div class="row"><h1>Follow-ups</h1><span class="right"></span><select id="tscope" style="width:auto"><option value="mine">My follow-ups</option><option value="all" ${scope === 'all' ? 'selected' : ''}>Everyone's</option></select><button class="btn" id="tadd">${ic('plus', 16)}Add follow-up</button></div>
+<p class="muted">Reminders to call or message a customer. When one is due you get a 🔔 notification and an email. Add one from any chat or contact.</p>
+${groups.filter(([, l]) => l.length).map(([h, l]) => `<div class="card tasks-card"><h3>${h} <span class="tag ${h === 'Overdue' ? 'warn' : ''}">${l.length}</span></h3>${l.map((t) => taskRow(t)).join('')}</div>`).join('') || `<div class="card"><div class="empty"><b>${ic('check', 28)}</b>No follow-ups waiting. Add one from a chat or a contact so nobody is forgotten.</div></div>`}
+${done.length ? `<details class="card tasks-card"><summary><b>Done</b> <span class="muted small">(last ${done.length})</span></summary>${done.map((t) => taskRow(t)).join('')}</details>` : ''}`);
+    document.getElementById('tscope').onchange = (e) => { localStorage.setItem('al_task_scope', e.target.value); views.tasks(); };
+    document.getElementById('tadd').onclick = () => taskModal({}, () => views.tasks());
+    bindTasks(document.getElementById('content'), [...tasks, ...done], () => views.tasks());
+  };
+
+  views.pipeline = async () => {
+    const days = Number(localStorage.getItem('al_pipe_days') || 30); const q = S.pipeQ || '';
+    const d = await api(O(`/pipeline?days=${days}${q ? `&q=${encodeURIComponent(q)}` : ''}`));
+    if (S.view !== 'pipeline') return;
+    const rep = d.report; const keys = [...Object.keys(SRC), 'none'].filter((k) => rep[k]);
+    const name = (k) => (k === 'none' ? 'WhatsApp, email or added by hand' : SRC[k]);
+    const tot = keys.reduce((a, k) => ({ leads: a.leads + rep[k].leads, won: a.won + rep[k].won, value: a.value + rep[k].won_value }), { leads: 0, won: 0, value: 0 });
+    const card = (c) => `<div class="pcard" draggable="true" data-c="${c.id}"><a href="#/contacts/${c.id}" class="pn">${esc(c.name || c.phone || c.email || 'Customer')}</a>
+${c.name && c.phone ? `<span class="pp">${esc(c.phone)}</span>` : ''}
+<div class="pmeta">${c.source ? `<span class="src-mini" title="${esc(SRC_HELP[srcKey(c.source)])}"><i class="src-dot src-${srcKey(c.source)}"></i>${esc(SRC[srcKey(c.source)])}${c.utm_campaign ? ` · ${esc(c.utm_campaign)}` : ''}</span>` : ''}${c.deal_value ? `<b class="pv">${rs(c.deal_value)}</b>` : ''}</div>
+${c.next_task ? `<div class="pt ${dueCls(c.next_task)}">${ic('clock', 12)}${esc(dueText(c.next_task.due_at))} · ${esc(c.next_task.title)}</div>` : ''}
+<select class="pmove" aria-label="Move to stage">${STAGES.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></div>`;
+    shell(`<div class="row"><h1>Sales pipeline</h1><span class="right"></span><input id="pq" type="search" placeholder="Search name or phone" value="${esc(q)}" style="width:220px"></div>
+<div class="card pipe-report"><h3>Which sources bring sales<select id="pdays" class="right" style="width:auto">${[[30, 'Last 30 days'], [90, 'Last 90 days'], [365, 'Last 12 months'], [0, 'All time']].map(([v, l]) => `<option value="${v}" ${v === d.days ? 'selected' : ''}>${l}</option>`).join('')}</select></h3>
+<p class="muted chart-subtitle">New leads in this period, by where they first came from: how many became sales, and the sales value</p>
+${keys.length ? `<table class="src-table"><thead><tr><th>Source</th><th>Leads</th><th>Won</th><th>Lost</th><th>Win rate</th><th>Sales value</th></tr></thead><tbody>
+${keys.sort((a, b) => rep[b].won_value - rep[a].won_value || rep[b].won - rep[a].won || rep[b].leads - rep[a].leads).map((k) => `<tr><td>${k === 'none' ? '<i class="src-dot" style="--c:var(--line-2)"></i>' : `<i class="src-dot src-${k}"></i>`}${esc(name(k))}</td><td>${num(rep[k].leads)}</td><td>${num(rep[k].won)}</td><td>${num(rep[k].lost)}</td><td>${rep[k].won + rep[k].lost ? `${Math.round((rep[k].won / (rep[k].won + rep[k].lost)) * 100)}%` : '—'}</td><td>${rep[k].won_value ? rs(rep[k].won_value) : '—'}</td></tr>`).join('')}
+<tr class="tot"><td>Total</td><td>${num(tot.leads)}</td><td>${num(tot.won)}</td><td></td><td></td><td>${tot.value ? rs(tot.value) : '—'}</td></tr></tbody></table>`
+  : '<div class="empty">No leads in this period yet. A lead is created when a customer shares their name, phone or email in a chat.</div>'}
+<p class="muted small" style="margin:10px 0 0">Win rate = won ÷ (won + lost). Move a customer to <b>Won</b> and enter the sale value to see which ads really pay off.</p></div>
+<div class="board">${STAGES.map(([k, l]) => `<section class="col st-${k}" data-stage="${k}"><header><b>${l}</b><span>${num(d.stages[k].total)}${d.stages[k].value ? ` · ${rs(d.stages[k].value)}` : ''}</span></header>
+<div class="cards">${d.stages[k].contacts.map(card).join('') || '<p class="muted small none">Drag customers here</p>'}${d.stages[k].total > d.stages[k].contacts.length ? `<p class="muted small none">+ ${num(d.stages[k].total - d.stages[k].contacts.length)} more (search to find them)</p>` : ''}</div></section>`).join('')}</div>`);
+    document.getElementById('pdays').onchange = (e) => { localStorage.setItem('al_pipe_days', e.target.value); views.pipeline(); };
+    let qt; document.getElementById('pq').oninput = (e) => { clearTimeout(qt); qt = setTimeout(() => { S.pipeQ = e.target.value.trim(); views.pipeline(); }, 400); };
+    const all = Object.values(d.stages).flatMap((s) => s.contacts);
+    const move = async (id, stage) => {
+      const c = all.find((x) => x.id === id); const from = Object.keys(d.stages).find((k) => d.stages[k].contacts.some((x) => x.id === id));
+      if (!c || from === stage) return;
+      const save = (extra = {}) => api(O(`/contacts/${id}`), { method: 'PATCH', body: { stage, ...extra } }).then(() => { toast(`${c.name || c.phone || 'Customer'} → ${stageName(stage)}`); views.pipeline(); }).catch(fail);
+      if (stage === 'won' || stage === 'quotation') formModal(stage === 'won' ? '🎉 Sale won! How much was it?' : 'Quotation value', [{ name: 'deal_value', label: 'Amount (Rs)', type: 'number', min: 0, step: '1', value: c.deal_value ?? '', nullable: true, help: 'Optional. Used for the sales-by-source report.' }], (x) => save(x.deal_value === null || x.deal_value === undefined ? {} : { deal_value: x.deal_value }), 'Save');
+      else save();
+    };
+    const board = document.querySelector('.board');
+    board.querySelectorAll('.pcard').forEach((el) => {
+      const st = el.closest('.col').dataset.stage; el.querySelector('.pmove').value = st;
+      el.querySelector('.pmove').onchange = (e) => move(el.dataset.c, e.target.value);
+      el.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', el.dataset.c); el.classList.add('dragging'); });
+      el.addEventListener('dragend', () => el.classList.remove('dragging'));
+    });
+    board.querySelectorAll('.col').forEach((col) => {
+      col.addEventListener('dragover', (e) => { e.preventDefault(); col.classList.add('over'); });
+      col.addEventListener('dragleave', (e) => { if (!col.contains(e.relatedTarget)) col.classList.remove('over'); });
+      col.addEventListener('drop', (e) => { e.preventDefault(); col.classList.remove('over'); const id = e.dataTransfer.getData('text/plain'); if (id) move(id, col.dataset.stage); });
+    });
+  };
+
   // ------------------------------------------------------------------ contacts (CRM)
   views.contacts = async (id) => {
     if (id) {
       const d = await api(O(`/contacts/${id}`)); const c = d.contact;
-      shell(`<a href="#/contacts">← Contacts</a><h1>${esc(c.name || c.email || 'Contact')}</h1><div class="grid g2"><div class="card"><form id="f">${[{ name: 'name', label: 'Name', value: c.name }, { name: 'email', label: 'Email', type: 'email', value: c.email }, { name: 'phone', label: 'Phone', value: c.phone },
+      shell(`<a href="#/contacts">← Contacts</a><h1>${esc(c.name || c.email || 'Contact')}</h1>
+<div class="card lead-bar"><label>Sales stage<select id="cstage">${STAGES.map(([k, l]) => `<option value="${k}" ${k === c.stage ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+<label>Deal value (Rs)<input id="cvalue" type="number" min="0" step="1" value="${c.deal_value ?? ''}" placeholder="0"></label>
+<div class="lead-src"><span class="muted small">First came from</span>${c.source ? srcTag(c) : '<span class="muted">Not from the website</span>'}</div>
+<button class="btn" id="ctask">${ic('task', 15)}Add follow-up</button></div>
+<div class="card tasks-card" id="ctasks"><h3>Follow-ups</h3>${d.tasks.map((t) => taskRow(t, { noContact: true })).join('') || '<p class="muted">No follow-ups yet.</p>'}</div>
+<div class="grid g2"><div class="card"><form id="f">${[{ name: 'name', label: 'Name', value: c.name }, { name: 'email', label: 'Email', type: 'email', value: c.email }, { name: 'phone', label: 'Phone', value: c.phone },
         { name: 'tags', label: 'Tags (comma separated)', value: c.tags.join(', ') }, { name: 'notes', label: 'Notes', type: 'textarea', value: c.notes }].map(UI.fieldHtml).join('')}<button class="btn">Save</button> <button type="button" class="btn danger" id="del">Delete</button></form></div>
 <div class="card"><h3>Conversations</h3>${d.conversations.map((x) => `<p><a href="#/inbox/${x.id}">${esc(x.subject || 'Conversation')}</a> ${tag(x.status)} <span class="muted small">${date(x.created_at)}</span></p>`).join('') || '<p class="muted">None</p>'}<h3>Attributes</h3><pre class="code">${esc(JSON.stringify(c.attributes, null, 2))}</pre></div></div>`);
       document.getElementById('f').onsubmit = async (e) => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); b.tags = b.tags.split(',').map((s) => s.trim()).filter(Boolean); for (const k of ['email', 'name', 'phone', 'notes']) if (!b[k]) b[k] = null; await api(O(`/contacts/${id}`), { method: 'PATCH', body: b }).then(() => toast('Saved')).catch(fail); };
+      const patchC = (b, msg) => api(O(`/contacts/${id}`), { method: 'PATCH', body: b }).then(() => toast(msg)).catch(fail);
+      document.getElementById('cstage').onchange = (e) => patchC({ stage: e.target.value }, `Moved to ${stageName(e.target.value)}`);
+      document.getElementById('cvalue').onchange = (e) => patchC({ deal_value: e.target.value === '' ? null : Number(e.target.value) }, 'Deal value saved');
+      document.getElementById('ctask').onclick = () => taskModal({ contact_id: id, title: `Follow up with ${c.name || c.phone || 'customer'}` }, () => views.contacts(id));
+      bindTasks(document.getElementById('ctasks'), d.tasks, () => views.contacts(id));
       document.getElementById('del').onclick = async () => { if (confirm('Delete this contact?')) { await api(O(`/contacts/${id}`), { method: 'DELETE' }).catch(fail); location.hash = '#/contacts'; } };
       return;
     }
     const { contacts } = await api(O('/contacts'));
-    shell(`<div class="row"><h1>Contacts</h1><span class="right"></span><button class="btn ghost" id="imp">${ic('users', 16)}Import numbers</button> <button class="btn" id="add">Add contact</button></div>${table([['Name', 'name'], ['Email', 'email'], ['Phone', (c) => `${esc(c.phone || '')}${c.wa_opt_out ? ' <span class="tag warn" title="Replied STOP: left out of WhatsApp campaigns">unsubscribed</span>' : ''}`], ['Tags', (c) => c.tags.map((t) => tag(t)).join(' ')], ['Created', (c) => date(c.created_at)]], contacts, { onClick: (c) => location.hash = `#/contacts/${c.id}`, empty: 'Contacts are created automatically when visitors share their email.' })}`);
+    shell(`<div class="row"><h1>Contacts</h1><span class="right"></span><button class="btn ghost" id="imp">${ic('users', 16)}Import numbers</button> <button class="btn" id="add">Add contact</button></div>${table([['Name', 'name'], ['Stage', (c) => `<span class="stage-tag st-${c.stage}">${esc(stageName(c.stage))}</span>`], ['Came from', (c) => (c.source ? srcTag(c) : '<span class="muted small">—</span>')], ['Email', 'email'], ['Phone', (c) => `${esc(c.phone || '')}${c.wa_opt_out ? ' <span class="tag warn" title="Replied STOP: left out of WhatsApp campaigns">unsubscribed</span>' : ''}`], ['Tags', (c) => c.tags.map((t) => tag(t)).join(' ')], ['Created', (c) => date(c.created_at)]], contacts, { onClick: (c) => location.hash = `#/contacts/${c.id}`, empty: 'Contacts are created automatically when visitors share their email.' })}`);
     document.getElementById('imp').onclick = () => importContactsModal(() => views.contacts());
     document.getElementById('add').onclick = () => formModal('Add contact', [{ name: 'name', label: 'Name' }, { name: 'email', label: 'Email', type: 'email' }, { name: 'phone', label: 'Phone' }], (b) => api(O('/contacts'), { method: 'POST', body: b }).then(() => views.contacts()));
   };

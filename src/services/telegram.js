@@ -6,6 +6,9 @@ import { audit } from '../lib/audit.js';
 import { bus } from '../lib/bus.js';
 import { getEntitlements } from './entitlements.js';
 import { postMessage } from './chat.js';
+import { filesAsText } from './files.js';
+/** A message as text for Telegram: its words plus links to any photos or files. */
+const tgBody = (m) => [String(m?.body ?? ''), filesAsText(typeof m?.attachments === 'string' ? fromJson(m.attachments, []) : m?.attachments, config.appUrl)].filter(Boolean).join('\n');
 
 /**
  * Telegram integration (two-way).
@@ -202,7 +205,7 @@ async function buildCard(integration, conv, ref, message, { first = false } = {}
   ];
   if (visitor?.email) lines.push(`<b>Email:</b> ${h(visitor.email)}`);
   if (visitor?.phone) lines.push(`<b>WhatsApp:</b> <a href="https://wa.me/${h(visitor.phone.replace(/\D/g, ''))}">${h(visitor.phone)}</a>`);
-  lines.push(`<b>Message:</b> ${h(String(message?.body ?? '').slice(0, 3000))}`);
+  lines.push(`<b>Message:</b> ${h(tgBody(message).slice(0, 3000))}`);
   if (visitor?.current_url) lines.push(`<b>Page:</b> ${h(visitor.current_url.slice(0, 300))}`);
   lines.push('', `<i>Conversation #${ref}</i>`, await statusLine(integration, conv));
   return { text: lines.join('\n'), reply_markup: cardKeyboard(ref, conv) };
@@ -217,7 +220,7 @@ export async function forwardToTelegram(orgId, conversation, message) {
   const toGroup = await deliverPrivately(list, conv, async (i, owner, ref) => {
     const site = await db('websites').where({ id: conv.website_id }).select('name').first();
     const v = conv.visitor_id ? await db('visitors').where({ id: conv.visitor_id }).first() : null;
-    return sendPrivate(i, i.cfg, owner.tg_user_id, conv, ref, `💬 <b>${h(v?.name || visitorLabel(v))}</b> · ${h(siteLabel(site?.name, conv.channel))} · #${ref}\n${h(String(message.body ?? '').slice(0, 3500))}`,
+    return sendPrivate(i, i.cfg, owner.tg_user_id, conv, ref, `💬 <b>${h(v?.name || visitorLabel(v))}</b> · ${h(siteLabel(site?.name, conv.channel))} · #${ref}\n${h(tgBody(message).slice(0, 3500))}`,
       { html: true, messageId: message.id, reply_markup: privateKeyboard(ref) });
   });
   await sendToChats(toGroup, orgId, conv, async (i, ref) => buildCard(i, conv, ref, message, { first: visitorMsgs <= 1 }), { kind: 'message', messageId: message.id });

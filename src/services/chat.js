@@ -12,6 +12,7 @@ import { notifyOrgAdmins, notifyUser } from './notifications.js';
 import { sendVisitorPush } from './webpush.js';
 import { config } from '../config.js';
 import { classifySource, isBot } from '../lib/traffic.js';
+import { lookup as geoLookup } from './geo.js';
 
 export const DEFAULT_WIDGET = {
   brand_color: '#2563eb', position: 'right', welcome_message: 'Hi there! 👋 How can we help you today?',
@@ -79,10 +80,12 @@ export async function identifyVisitor(website, { token, url, title, referrer, us
   const src = bot ? { source: 'bot', detail: null, campaign: null, internal: false } : classifySource({ url, referrer, userAgent });
   const landing = { source: src.source, source_detail: src.detail, utm_campaign: src.campaign, landing_url: url?.slice(0, 1000) || null };
   let entry = false; // a new visit starts: record it for the traffic-source reports
+  // Location from the IP address (local database, see services/geo.js): looked up for new visitors and when the address changes.
+  const geoFor = async () => { const g = bot ? null : await geoLookup(ip).catch(() => null); return g ? { country: g.country, region: g.region, city: g.city } : {}; };
   if (!visitor) {
     newToken = `vt_${randomString(32)}`;
     visitor = { id: uuid(), org_id: website.org_id, website_id: website.id, token_hash: sha256(newToken), ip: ip || null, user_agent: userAgent?.slice(0, 500) || null,
-      current_url: url?.slice(0, 1000) || null, current_title: title?.slice(0, 300) || null, referrer: referrer?.slice(0, 1000) || null, page_views: 1, visits: 1, last_seen_at: now(), created_at: now(), ...landing };
+      current_url: url?.slice(0, 1000) || null, current_title: title?.slice(0, 300) || null, referrer: referrer?.slice(0, 1000) || null, page_views: 1, visits: 1, last_seen_at: now(), created_at: now(), ...landing, ...(await geoFor()) };
     await db('visitors').insert(visitor);
     entry = true;
   } else {
@@ -91,6 +94,7 @@ export async function identifyVisitor(website, { token, url, title, referrer, us
     const reentry = returning || (!src.internal && src.source !== 'direct' && (src.source !== visitor.source || src.campaign !== visitor.utm_campaign));
     await db('visitors').where({ id: visitor.id }).update({ current_url: url?.slice(0, 1000) || visitor.current_url, current_title: title?.slice(0, 300) || visitor.current_title,
       page_views: visitor.page_views + 1, visits: visitor.visits + (returning ? 1 : 0), last_seen_at: now(), ip: ip || visitor.ip,
+      ...(ip && (ip !== visitor.ip || !visitor.country) ? await geoFor() : {}),
       ...(reentry ? (src.internal ? {} : { ...landing, referrer: referrer?.slice(0, 1000) || null }) : {}) });
     entry = reentry;
     if (reentry && src.internal) Object.assign(landing, { source: visitor.source || 'direct', source_detail: visitor.source_detail, utm_campaign: visitor.utm_campaign });
@@ -111,13 +115,15 @@ export async function updateVisitorIdentity(visitor, { name, email, phone, exter
   if (email || phone) {
     let contact = email ? await db('contacts').where({ org_id: visitor.org_id, email }).first() : await db('contacts').where({ org_id: visitor.org_id, phone }).whereNull('email').first();
     if (!contact) {
-      contact = { id: uuid(), org_id: visitor.org_id, website_id: visitor.website_id, email, name: name || null, phone: phone || null, external_id: external_id || null, attributes: toJson(attributes || {}), tags: toJson([]), created_at: now() };
+      contact = { id: uuid(), org_id: visitor.org_id, website_id: visitor.website_id, email, name: name || null, phone: phone || null, external_id: external_id || null, attributes: toJson(attributes || {}), tags: toJson([]), created_at: now(),
+        stage: 'new', ...(visitor.source && visitor.source !== 'bot' ? { source: visitor.source, source_detail: visitor.source_detail || null, utm_campaign: visitor.utm_campaign || null } : {}) }; // the lead remembers which traffic source brought them
       await db('contacts').insert(contact);
       bus.emit('contact.created', { orgId: visitor.org_id, contact });
     } else {
       const patch = {};
       if (name && !contact.name) patch.name = name;
       if (phone && !contact.phone) patch.phone = phone;
+      if (!contact.source && visitor.source && visitor.source !== 'bot') Object.assign(patch, { source: visitor.source, source_detail: visitor.source_detail || null, utm_campaign: visitor.utm_campaign || null });
       if (Object.keys(patch).length) await db('contacts').where({ id: contact.id }).update(patch);
     }
     contactId = contact.id;
@@ -182,18 +188,19 @@ export async function visitorMessage(website, visitor, { body, attachments, emai
   const ent = await getEntitlements(website.org_id);
   if (ent.restricted) throw forbidden('Chat is temporarily unavailable.');
   await guardVisitorMessage(website, visitor, body);
+  const summary = body || (attachments || []).map((a) => `📎 ${a.name}`).join(', '); // photo-only messages still get a subject and a preview
   if (email || name) visitor = await updateVisitorIdentity(visitor, { email, name });
 
   const { conversation, created } = await openConversation(website, visitor, 'widget');
   const msg = { id: uuid(), org_id: website.org_id, conversation_id: conversation.id, sender_type: 'visitor', sender_id: visitor.id, body, attachments: toJson(attachments || []), created_at: now() };
   await db('messages').insert(msg);
-  await db('conversations').where({ id: conversation.id }).update({ last_message_at: now(), status: conversation.status === 'pending' ? 'open' : conversation.status, subject: conversation.subject || body.slice(0, 120) });
+  await db('conversations').where({ id: conversation.id }).update({ last_message_at: now(), status: conversation.status === 'pending' ? 'open' : conversation.status, subject: conversation.subject || summary.slice(0, 120) });
   const conv = await db('conversations').where({ id: conversation.id }).first();
   if (created) {
     bus.emit('conversation.created', { orgId: website.org_id, conversation: conv });
     await runAutomations(website.org_id, 'conversation.created', { conversation: conv, message: msg, visitor, website });
     if (conv.channel === 'offline_form') {
-      await notifyOrgAdmins(website.org_id, 'offline_message', { title: `New offline message on ${website.name}`, body: `${visitor.name || visitor.email || 'A visitor'} wrote: "${body.slice(0, 300)}"`, action_url: `/app#/inbox/${conv.id}`, action_label: 'Reply' });
+      await notifyOrgAdmins(website.org_id, 'offline_message', { title: `New offline message on ${website.name}`, body: `${visitor.name || visitor.email || 'A visitor'} wrote: "${summary.slice(0, 300)}"`, action_url: `/app#/inbox/${conv.id}`, action_label: 'Reply' });
     }
   }
   bus.emit('message.created', { orgId: website.org_id, conversation: conv, message: publicMessage(msg) });

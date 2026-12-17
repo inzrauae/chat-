@@ -9,6 +9,8 @@ import { runLifecycleJobs } from './services/lifecycle.js';
 import { startTelegramPolling } from './services/telegram.js';
 import { startEmailPolling } from './services/emailinbox.js';
 import { startWaCampaigns } from './services/wacampaigns.js';
+import { startGeo } from './services/geo.js';
+import { startReminders } from './services/crm.js';
 
 const db = initDb();
 await migrate(db);
@@ -20,6 +22,8 @@ startWebhookDispatcher();
 startTelegramPolling(); // only active in local development (no https APP_URL)
 startEmailPolling(); // connected email inboxes (IMAP)
 startWaCampaigns(); // WhatsApp marketing campaigns send in the background
+startGeo(); // visitor location database (downloaded monthly), fills in older visitors
+startReminders(); // follow-up reminders: notify the agent when a follow-up is due
 
 // In a single-node setup the web process also runs lifecycle jobs. In production run
 // `npm run worker` separately and set RUN_JOBS_IN_WEB=false.

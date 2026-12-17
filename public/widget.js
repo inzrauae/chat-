@@ -46,6 +46,8 @@
     wa: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17.5 14.4c-.3-.1-1.8-.9-2-1-.3-.1-.5-.1-.7.1-.2.3-.8 1-.9 1.2-.2.2-.3.2-.6.1-.3-.1-1.3-.5-2.4-1.5-.9-.8-1.5-1.8-1.7-2.1-.2-.3 0-.5.1-.6l.4-.5c.2-.2.2-.3.3-.5.1-.2 0-.4 0-.5l-.9-2.2c-.2-.6-.5-.5-.7-.5h-.6c-.2 0-.5.1-.8.4-.3.3-1 1-1 2.5s1.1 2.9 1.2 3.1c.1.2 2.1 3.2 5.1 4.5.7.3 1.3.5 1.7.6.7.2 1.4.2 1.9.1.6-.1 1.8-.7 2-1.4.2-.7.2-1.3.2-1.4-.1-.1-.3-.2-.6-.3zM12 2a10 10 0 00-8.6 15.1L2 22l5-1.3A10 10 0 1012 2zm0 18.2c-1.5 0-3-.4-4.2-1.2l-.3-.2-3 .8.8-2.9-.2-.3A8.2 8.2 0 1112 20.2z"/></svg>',
     smile: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5s1.3 1.8 3.5 1.8 3.5-1.8 3.5-1.8"/><path d="M9 9.5h.01M15 9.5h.01" stroke-width="3"/></svg>',
   };
+  ICON.clip = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.4 11.1l-8.5 8.5a5.5 5.5 0 01-7.8-7.8l8.5-8.5a3.7 3.7 0 015.2 5.2l-8.5 8.5a1.8 1.8 0 01-2.6-2.6l7.8-7.8"/></svg>';
+  var FILE_ACCEPT = 'image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.mp3,.m4a,.ogg,.wav,.mp4,.mov';
   var EMOJI = ['👍', '🙏', '😊', '😂', '❤️', '👋', '🎉', '🤔', '😢', '👌', '🔥', '✅'];
 
   /** Darker shade of the brand colour for the header gradient (hex like #2563eb). */
@@ -113,6 +115,9 @@
       '.m{padding:10px 14px;border-radius:18px;font-size:14px;line-height:1.45;word-wrap:break-word;overflow-wrap:anywhere;white-space:normal}.m a{color:inherit;text-decoration:underline}' +
       '.row.them .m{background:#fff;color:#0f172a;box-shadow:0 1px 2px rgba(15,23,42,.06),0 0 0 1px rgba(15,23,42,.05);border-bottom-left-radius:6px}' +
       '.row.me .m{background:linear-gradient(135deg,' + B + ',' + B2 + ');color:' + INK + ';border-bottom-right-radius:6px}' +
+      '.m.pics{padding:4px;background:transparent!important;box-shadow:none!important}.att-img{display:block;margin:6px 0 2px}.m.pics .att-img{margin:0}.att-img+.att-img{margin-top:4px}.att-img img{display:block;max-width:220px;max-height:240px;width:auto;height:auto;border-radius:14px;object-fit:cover;background:#e2e8f0}' +
+      '.att-file{display:flex!important;align-items:center;gap:10px;margin:6px 0 2px;padding:9px 12px;border-radius:12px;background:rgba(15,23,42,.06);text-decoration:none!important;color:inherit;max-width:240px}.row.me .att-file{background:rgba(255,255,255,.18)}.att-file .fic{flex:none;width:30px;height:30px;border-radius:9px;background:rgba(15,23,42,.08);display:flex;align-items:center;justify-content:center}.att-file .fic svg{width:16px;height:16px}.att-file b{display:block;font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:170px}.att-file small{display:block;opacity:.75;font-size:11.5px}' +
+      '.ib.ab:disabled{opacity:.4;cursor:wait}' +
       '.who{font-size:11.5px;font-weight:600;color:#64748b;margin:10px 0 3px 36px}' +
       '.tm{font-size:10.5px;color:#94a3b8;margin:3px 4px 6px;align-self:flex-start;padding-left:36px}.tm.me{align-self:flex-end;padding:0}' +
       '.wa-btn{display:flex!important;align-items:center;justify-content:center;gap:8px;margin-top:10px;padding:10px 14px;border-radius:12px;background:#25D366;color:#fff!important;font-weight:600;text-decoration:none!important;box-shadow:0 4px 12px rgba(37,211,102,.35)}.wa-btn:hover{background:#1ebe5b}.wa-btn svg{flex:none}' +
@@ -172,6 +177,7 @@
       '<div class="typing" aria-live="polite"><span class="dots"><i></i><i></i><i></i></span><span class="tn"></span></div>' +
       '<div class="ft"><div class="emo" role="menu">' + EMOJI.map(function (e) { return '<button type="button" aria-label="' + e + '">' + e + '</button>'; }).join('') + '</div>' +
       '<div class="box"><button type="button" class="ib eb" aria-label="Emoji">' + ICON.smile + '</button>' +
+      '<button type="button" class="ib ab" aria-label="Send a photo or file" title="Send a photo or file">' + ICON.clip + '</button><input type="file" class="fi" hidden accept="' + FILE_ACCEPT + '">' +
       '<textarea rows="1" placeholder="Write a message…" aria-label="Message"></textarea>' +
       '<button type="button" class="ib send" aria-label="Send" disabled>' + ICON.send + '</button></div></div>' +
       (c.powered_by ? '<div class="pw"><a target="_blank" rel="noopener" href="' + esc(c.powered_by.url && c.powered_by.url.charAt(0) === '/' ? BASE + c.powered_by.url : c.powered_by.url || '#') + '">⚡ ' + esc(c.powered_by.text) + '</a></div>' : '') +
@@ -193,6 +199,10 @@
     });
     els.panel.addEventListener('click', function (e) { if (!e.target.closest || !e.target.closest('.emo,.eb')) els.emo.classList.remove('on'); });
     els.panel.addEventListener('keydown', function (e) { if (e.key === 'Escape') { if (els.emo.classList.contains('on')) els.emo.classList.remove('on'); else close(); } });
+    els.attach = root.querySelector('.ab'); els.file = root.querySelector('.fi');
+    els.attach.onclick = function () { els.file.click(); };
+    els.file.onchange = function () { var f = els.file.files && els.file.files[0]; els.file.value = ''; if (f) sendFile(f); };
+    els.input.addEventListener('paste', function (e) { var f = e.clipboardData && e.clipboardData.files && e.clipboardData.files[0]; if (f) { e.preventDefault(); sendFile(f); } });
     els.input.addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); } });
     var t; els.input.addEventListener('input', function () {
       grow();
@@ -313,7 +323,8 @@
       if (m.sender_type === 'agent' && m.author && m.author.name && !joined[m.author.name]) { joined[m.author.name] = 1; html += '<div class="sys">👤 ' + esc(m.author.name) + ' joined the chat</div>'; prevKey = null; }
       if (!mine && prevKey !== key) html += '<div class="who">' + esc(m.author && m.author.name || (m.sender_type === 'bot' ? 'Assistant' : c.agent_name)) + '</div>';
       var lastOfGroup = nextKey !== key;
-      html += '<div class="row ' + (mine ? 'me' : 'them') + '">' + (mine ? '' : themAv(m, lastOfGroup)) + '<div class="m">' + linkify(m.body) + '</div></div>';
+      var atts = attHtml(m); var onlyPics = !m.body && atts && !/att-file/.test(atts);
+      html += '<div class="row ' + (mine ? 'me' : 'them') + '">' + (mine ? '' : themAv(m, lastOfGroup)) + '<div class="m' + (onlyPics ? ' pics' : '') + '">' + (m.body ? linkify(m.body) : '') + atts + '</div></div>';
       if (lastOfGroup && m.created_at) html += '<div class="tm' + (mine ? ' me' : '') + '">' + esc(time(m.created_at)) + '</div>';
     });
     if (state.conv && state.conv.status === 'closed' && !state.rated) html += '<div class="sys">How was this conversation?</div><div class="rate">' + [1, 2, 3, 4, 5].map(function (n) { return '<button data-r="' + n + '" aria-label="Rate ' + n + ' of 5">' + ['😞', '🙁', '😐', '🙂', '😍'][n - 1] + '</button>'; }).join('') + '</div>';
@@ -362,6 +373,36 @@
     render(); status(); emit('message', m);
   }
 
+  /** Photos show as pictures (tap to open full size); other files as a download link with their size. */
+  function attHtml(m) {
+    return (m.attachments || []).map(function (a) {
+      var url = /^https?:/.test(a.url || '') ? a.url : BASE + (a.url || '');
+      if (/^image\/(jpeg|png|gif|webp)$/.test(a.type || '')) return '<a class="att-img" href="' + esc(url) + '" target="_blank" rel="noopener"><img src="' + esc(url) + '" alt="' + esc(a.name) + '" loading="lazy"></a>';
+      var kb = a.size ? (a.size >= 1048576 ? (a.size / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(a.size / 1024)) + ' KB') : '';
+      return '<a class="att-file" href="' + esc(url) + '" target="_blank" rel="noopener" download><span class="fic">' + ICON.clip + '</span><span><b>' + esc(a.name) + '</b>' + (kb ? '<small>' + kb + '</small>' : '') + '</span></a>';
+    }).join('');
+  }
+
+  /** Upload a photo or file, then send it as a message (with any text typed so far). */
+  function sendFile(f) {
+    if (f.size > 10 * 1024 * 1024) { addMessage({ id: 'err' + Date.now(), sender_type: 'system', body: 'Files can be up to 10 MB.' }); return; }
+    var emEl = root.querySelector('.em'); var email = emEl && emEl.value.trim();
+    if (emEl && els.offline.style.display !== 'none' && !email) { emEl.focus(); emEl.style.borderColor = '#ef4444'; return; }
+    var tmp = { id: 'up' + Date.now(), sender_type: 'system', body: '📎 Sending ' + f.name + '…' };
+    addMessage(tmp); els.attach.disabled = true;
+    var h = { 'content-type': 'application/octet-stream', 'x-file-name': encodeURIComponent(f.name || 'photo.jpg') };
+    if (state.token) h['x-visitor-token'] = state.token;
+    fetch(API + '/files', { method: 'POST', headers: h, body: f }).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error((j.error && j.error.message) || 'Upload failed'); return j; }); })
+      .then(function (j) {
+        state.messages = state.messages.filter(function (x) { return x.id !== tmp.id; });
+        var text = els.input.value.trim(); els.input.value = ''; grow();
+        send(text, email || undefined, [{ id: j.file.id }]);
+      }, function (e) {
+        state.messages = state.messages.filter(function (x) { return x.id !== tmp.id; });
+        addMessage({ id: 'err' + Date.now(), sender_type: 'system', body: e.message || 'The file could not be sent.' });
+      }).then(function () { els.attach.disabled = false; });
+  }
+
   function submit() {
     var text = els.input.value.trim();
     if (!text) return;
@@ -371,8 +412,8 @@
     send(text, email || undefined);
   }
 
-  function send(text, email) {
-    var payload = { body: text, email: email };
+  function send(text, email, attachments) {
+    var payload = { body: text, email: email, attachments: attachments };
     var done = function (res) {
       if (!res || !res.ok && res.error) { addMessage({ id: 'err' + Date.now(), sender_type: 'system', body: res && res.error || 'Message could not be sent.' }); return; }
       if (email) { state.emailKnown = true; status(); }

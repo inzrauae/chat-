@@ -7,6 +7,7 @@ import { userFromToken, SESSION_COOKIE } from '../services/auth.js';
 import { resolveMembership } from '../services/orgs.js';
 import { getEntitlements } from '../services/entitlements.js';
 import * as presence from '../services/presence.js';
+import * as files from '../services/files.js';
 import * as chat from '../services/chat.js';
 import { hit } from '../services/ratelimit.js';
 
@@ -82,7 +83,8 @@ export async function attachRealtime(httpServer) {
     socket.on('message', async (m = {}, ack) => {
       try {
         const fresh = await db('visitors').where({ id: visitor.id }).first();
-        const out = await chat.visitorMessage(website, fresh, { body: m.body, email: m.email, name: m.name });
+        const attachments = await files.resolveAttachments(website.org_id, { type: 'visitor', id: visitor.id }, Array.isArray(m.attachments) ? m.attachments : []);
+        const out = await chat.visitorMessage(website, fresh, { body: typeof m.body === 'string' ? m.body.slice(0, 5000) : '', email: m.email, name: m.name, attachments });
         ack?.({ ok: true, message: out.message, conversation_id: out.conversation.id });
       } catch (e) { ack?.({ ok: false, error: e.message, code: e.code }); }
     });

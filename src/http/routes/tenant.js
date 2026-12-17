@@ -27,6 +27,9 @@ import * as mailboxes from '../../services/emailinbox.js';
 import * as whatsapp from '../../services/whatsapp.js';
 import * as metamsg from '../../services/metamsg.js';
 import * as wacampaigns from '../../services/wacampaigns.js';
+import * as files from '../../services/files.js';
+import * as crm from '../../services/crm.js';
+import express from 'express';
 
 const r = Router();
 r.use('/:orgId', requireOrg);
@@ -327,8 +330,14 @@ r.get(`${base}/conversations/:id`, async (req, res) => {
   res.json({ conversation: { ...c, tags: fromJson(c.tags, []), bot_active: !!c.bot_active }, messages: messages.map(chat.publicMessage), visitor, contact, website,
     visitor_online: visitor ? presence.isVisitorOnline(c.website_id, visitor.id) : false });
 });
+// Photo or document from an agent (body = the file, x-file-name = its name); sent with the next message.
+r.post(`${base}/files`, express.raw({ type: () => true, limit: files.MAX_BYTES + 1024 }), async (req, res) => {
+  const file = await files.saveUpload(req.org.id, { type: 'agent', id: req.user.id }, { name: decodeURIComponent(req.get('x-file-name') || 'file'), buffer: Buffer.isBuffer(req.body) ? req.body : null });
+  res.status(201).json({ file });
+});
 r.post(`${base}/conversations/:id/messages`, async (req, res) => {
-  const b = validate(z.object({ body: z.string().max(10000), is_internal_note: z.boolean().optional() }), req.body);
+  const b = validate(z.object({ body: z.string().max(10000).default(''), is_internal_note: z.boolean().optional(), attachments: z.array(z.union([z.string(), z.object({ id: z.string() }).passthrough()])).max(10).optional() }), req.body);
+  b.attachments = await files.resolveAttachments(req.org.id, { type: 'agent' }, b.attachments);
   res.status(201).json({ message: await chat.agentMessage(req.org.id, { ...req.member, user_id: req.user.id }, req.user, req.params.id, b) });
 });
 r.patch(`${base}/conversations/:id`, async (req, res) => {
@@ -361,7 +370,7 @@ r.get(`${base}/visitors`, async (req, res) => {
       return { id: v.id, website_id: v.website_id, name: v.name || c?.name || null, email: v.email || c?.email || null, phone, contact_id: v.contact_id || null,
         known: !!(v.name || v.email || v.phone || c), whatsapp_url: phone ? chat.whatsappLink(phone) : null,
         chats: mine.length, last_conversation_id: mine[0]?.id || null, last_chat_at: mine[0]?.last_message_at || null, open_conversation_id: mine.find((x) => x.status !== 'closed')?.id || null,
-        country: v.country, current_url: v.current_url, current_title: v.current_title, referrer: v.referrer, page_views: v.page_views, visits: v.visits, online_since: since(v.id), user_agent: v.user_agent,
+        country: v.country && v.country !== '--' ? v.country : null, region: v.region || null, city: v.city || null, current_url: v.current_url, current_title: v.current_title, referrer: v.referrer, page_views: v.page_views, visits: v.visits, online_since: since(v.id), user_agent: v.user_agent,
         source: v.source || 'direct', source_detail: v.source_detail || null, utm_campaign: v.utm_campaign || null, landing_url: v.landing_url || null };
     }).sort((a, b) => (b.known - a.known) || ((b.online_since || 0) - (a.online_since || 0))) });
 });
@@ -380,8 +389,9 @@ r.post(`${base}/visitors/:id/invite`, async (req, res) => { // proactive chat in
 // ------------------------------------------------------------------ CRM contacts
 
 const contactSchema = z.object({ name: z.string().max(200).optional().nullable(), email: z.string().email().optional().nullable(), phone: z.string().max(50).optional().nullable(),
-  tags: z.array(z.string().max(50)).max(30).optional(), notes: z.string().max(10000).optional().nullable(), attributes: z.record(z.any()).optional(), website_id: z.string().optional().nullable() });
-const serializeContact = (c) => ({ ...c, wa_opt_out: !!c.wa_opt_out, tags: fromJson(c.tags, []), attributes: fromJson(c.attributes, {}) });
+  tags: z.array(z.string().max(50)).max(30).optional(), notes: z.string().max(10000).optional().nullable(), attributes: z.record(z.any()).optional(), website_id: z.string().optional().nullable(),
+  stage: z.enum(crm.STAGES).optional(), deal_value: z.number().min(0).max(1e12).nullable().optional(), owner_user_id: z.string().nullable().optional() });
+const serializeContact = (c) => ({ ...c, wa_opt_out: !!c.wa_opt_out, tags: fromJson(c.tags, []), attributes: fromJson(c.attributes, {}), stage: c.stage || 'new', deal_value: c.deal_value === null || c.deal_value === undefined ? null : Number(c.deal_value) });
 r.get(`${base}/contacts`, async (req, res) => {
   const q = db('contacts').where({ org_id: req.org.id }).orderBy('created_at', 'desc').limit(Math.min(Number(req.query.limit) || 100, 500));
   if (req.query.q) q.andWhere((x) => x.where('email', 'like', `%${req.query.q}%`).orWhere('name', 'like', `%${req.query.q}%`).orWhere('phone', 'like', `%${req.query.q}%`));
@@ -391,24 +401,59 @@ r.get(`${base}/contacts`, async (req, res) => {
 r.get(`${base}/contacts/:id`, async (req, res) => {
   const c = await owned(req.org.id, 'contacts', req.params.id, 'contact');
   const conversations = await db('conversations').where({ org_id: req.org.id, contact_id: c.id }).orderBy('created_at', 'desc').limit(50);
-  res.json({ contact: serializeContact(c), conversations });
+  res.json({ contact: serializeContact(c), conversations, tasks: await crm.listTasks(req.org.id, { contactId: c.id, scope: 'all', status: 'all' }) });
 });
 r.post(`${base}/contacts`, async (req, res) => {
   const b = validate(contactSchema, req.body);
   if (b.website_id) await owned(req.org.id, 'websites', b.website_id, 'website');
-  const row = { id: uuid(), org_id: req.org.id, ...b, email: b.email?.toLowerCase() || null, tags: toJson(b.tags || []), attributes: toJson(b.attributes || {}), created_at: now() };
+  const row = { id: uuid(), org_id: req.org.id, ...b, email: b.email?.toLowerCase() || null, tags: toJson(b.tags || []), attributes: toJson(b.attributes || {}), created_at: now(), stage: b.stage || 'new', ...(b.stage === 'won' ? { won_at: now() } : {}) };
   await db('contacts').insert(row);
   res.status(201).json({ contact: serializeContact(row) });
 });
 r.patch(`${base}/contacts/:id`, async (req, res) => {
-  await owned(req.org.id, 'contacts', req.params.id, 'contact');
+  const contact = await owned(req.org.id, 'contacts', req.params.id, 'contact');
   const b = validate(contactSchema.partial(), req.body);
-  const upd = { ...b, updated_at: now() };
+  if (b.owner_user_id && !(await db('memberships').where({ org_id: req.org.id, user_id: b.owner_user_id, status: 'active' }).first())) throw badRequest('That person is not in this workspace');
+  const { stage, deal_value, owner_user_id, ...rest } = b;
+  const upd = { ...rest, ...crm.stagePatch(contact, { stage, deal_value, owner_user_id }), updated_at: now() };
   if (b.tags) upd.tags = toJson(b.tags);
   if (b.attributes) upd.attributes = toJson(b.attributes);
   await db('contacts').where({ id: req.params.id, org_id: req.org.id }).update(upd);
   res.json({ ok: true });
 });
+
+// ------------------------------------------------------------------ sales pipeline + follow-up reminders
+/** Board: contacts per stage (newest activity first, up to 150 each) with their next follow-up, and leads / sales per traffic source. */
+r.get(`${base}/pipeline`, async (req, res) => {
+  const days = [30, 90, 365].includes(Number(req.query.days)) ? Number(req.query.days) : 0;
+  const search = String(req.query.q || '').trim();
+  const stages = {};
+  for (const st of crm.STAGES) {
+    const q = db('contacts').where({ org_id: req.org.id, stage: st }).orderByRaw('coalesce(stage_changed_at, created_at) desc').limit(150);
+    if (search) q.andWhere((x) => x.where('name', 'like', `%${search}%`).orWhere('phone', 'like', `%${search}%`).orWhere('email', 'like', `%${search}%`));
+    const [rows, total, value] = await Promise.all([q, db('contacts').where({ org_id: req.org.id, stage: st }).count({ n: '*' }).first(), db('contacts').where({ org_id: req.org.id, stage: st }).sum({ v: 'deal_value' }).first()]);
+    stages[st] = { total: Number(total.n), value: Number(value.v) || 0, contacts: rows.map((c) => ({ id: c.id, name: c.name, phone: c.phone, email: c.email, source: c.source, source_detail: c.source_detail, utm_campaign: c.utm_campaign, deal_value: c.deal_value === null ? null : Number(c.deal_value), stage_changed_at: c.stage_changed_at, created_at: c.created_at })) };
+  }
+  const ids = Object.values(stages).flatMap((s) => s.contacts.map((c) => c.id));
+  const next = ids.length ? await db('tasks').where({ org_id: req.org.id }).whereIn('contact_id', ids).whereNull('done_at').orderBy('due_at', 'asc').select('contact_id', 'title', 'due_at') : [];
+  const nextBy = {}; for (const t of next) nextBy[t.contact_id] ||= t;
+  for (const s of Object.values(stages)) for (const c of s.contacts) c.next_task = nextBy[c.id] || null;
+  res.json({ stages, report: await crm.sourceReport(req.org.id, days), days });
+});
+const taskSchema = z.object({ title: z.string().min(1).max(300), due_at: z.string().refine((d) => !Number.isNaN(Date.parse(d)), 'Choose a date and time'), contact_id: z.string().nullable().optional(),
+  conversation_id: z.string().nullable().optional(), assigned_user_id: z.string().nullable().optional() });
+r.get(`${base}/tasks`, async (req, res) => {
+  const endOfToday = !Number.isNaN(Date.parse(req.query.end_of_today)) ? new Date(req.query.end_of_today).toISOString() : new Date(new Date().setHours(23, 59, 59, 999)).toISOString();
+  res.json({ tasks: await crm.listTasks(req.org.id, { userId: req.user.id, scope: req.query.scope === 'all' ? 'all' : 'mine', status: ['done', 'all'].includes(req.query.status) ? req.query.status : 'open',
+    contactId: req.query.contact_id, conversationId: req.query.conversation_id }), due: await crm.dueCount(req.org.id, req.user.id, endOfToday) });
+});
+r.post(`${base}/tasks`, async (req, res) => res.status(201).json({ task: await crm.createTask(req.org.id, req.user, validate(taskSchema, req.body)) }));
+r.patch(`${base}/tasks/:id`, async (req, res) => {
+  const b = validate(taskSchema.partial().extend({ done: z.boolean().optional() }), req.body);
+  res.json({ task: await crm.updateTask(req.org.id, req.params.id, b) });
+});
+r.delete(`${base}/tasks/:id`, async (req, res) => { await crm.deleteTask(req.org.id, req.params.id); res.json({ ok: true }); });
+
 r.delete(`${base}/contacts/:id`, requireRole('manager'), async (req, res) => {
   if (!await db('contacts').where({ id: req.params.id, org_id: req.org.id }).delete()) throw notFound();
   res.json({ ok: true });
