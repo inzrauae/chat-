@@ -6,6 +6,7 @@
  * other_ads (Bing, TikTok, LinkedIn… ads), email, referral (other websites), direct (typed in, bookmark, app with no referrer).
  */
 export const SOURCES = ['organic', 'meta_ads', 'google_ads', 'social', 'other_ads', 'email', 'referral', 'direct'];
+// 'bot' is also stored on visitors (search engines, ad checkers…): never counted as traffic or shown as live visitors.
 
 const SEARCH = [/(^|\.)google\.[a-z.]+$/, /(^|\.)bing\.com$/, /(^|\.)yahoo\.[a-z.]+$/, /(^|\.)duckduckgo\.com$/, /(^|\.)yandex\.[a-z.]+$/, /(^|\.)baidu\.com$/,
   /(^|\.)ecosia\.org$/, /(^|\.)search\.brave\.com$/, /(^|\.)startpage\.com$/, /(^|\.)naver\.com$/, /(^|\.)qwant\.com$/, /(^|\.)ask\.com$/, /(^|\.)aol\.com$/, /(^|\.)perplexity\.ai$/,
@@ -25,12 +26,21 @@ const params = (u) => { try { return new URL(u).searchParams; } catch { return n
 const socialName = (h) => Object.keys(SOCIAL).find((k) => SOCIAL[k].test(h)) || null;
 const cut = (s, n = 200) => (s ? String(s).slice(0, n) : null);
 
+/** Search engines, ad checkers, SEO tools and other robots that load pages (and the chat widget) without a person behind them. */
+const BOT = /(?<!cu)bot[\/\-;+_ )]|bot$|crawl|spider|slurp|headless|lighthouse|pagespeed|python-|python\/|curl\/|wget|java\/|go-http|okhttp|axios\/|node-fetch|facebookexternalhit|facebookcatalog|preview|mediapartners|adsbot|google-inspectiontool|google-read-aloud|bytespider|petalbot|yandex|ahrefs|semrush|mj12|dotbot|gptbot|claudebot|perplexitybot|applebot|bingpreview|phantomjs|selenium|puppeteer|playwright/i;
+export const isBot = (ua) => !!ua && BOT.test(ua);
+
+/** In-app browsers: a link opened inside the Facebook, Instagram, TikTok… app hides the referrer, but the app names itself. */
+const IN_APP = [['facebook', /FBAN|FBAV|FB_IAB|FBIOS|\[FB/], ['instagram', /Instagram/], ['tiktok', /TikTok|musical_ly|BytedanceWebview|ByteLocale/i], ['whatsapp', /WhatsApp/i],
+  ['linkedin', /LinkedInApp/i], ['snapchat', /Snapchat/i], ['pinterest', /Pinterest/i], ['telegram', /Telegram/i], ['line', /\bLine\//], ['x', /Twitter/i]];
+export const inAppSocial = (ua) => (ua ? IN_APP.find(([, re]) => re.test(ua))?.[0] || null : null);
+
 /**
- * @param {{ url?: string, referrer?: string }} visit  landing page URL (with its query string) and document.referrer
+ * @param {{ url?: string, referrer?: string, userAgent?: string }} visit  landing page URL (with its query string), document.referrer and the browser's user agent
  * @returns {{ source: string, detail: string|null, campaign: string|null, internal: boolean }}
  *   `internal` = the referrer is the same website and nothing else marks the visit: not a new entry, keep the previous source.
  */
-export function classifySource({ url, referrer } = {}) {
+export function classifySource({ url, referrer, userAgent } = {}) {
   const q = params(url);
   const utmSource = (q.get('utm_source') || '').trim(); const utmMedium = (q.get('utm_medium') || '').trim();
   const campaign = cut(q.get('utm_campaign') || q.get('campaign') || null);
@@ -38,7 +48,7 @@ export function classifySource({ url, referrer } = {}) {
   const out = (source, detail) => ({ source, detail: cut(detail), campaign, internal: false });
 
   // 1. Ad click IDs added automatically by the ad platforms.
-  if (q.get('gclid') || q.get('gbraid') || q.get('wbraid') || q.get('gad_source')) return out('google_ads', utmSource || 'Google Ads');
+  if (q.get('gclid') || q.get('gbraid') || q.get('wbraid') || q.get('gad_source') || q.get('gad_campaignid')) return out('google_ads', utmSource || 'Google Ads');
   if (q.get('msclkid')) return out('other_ads', 'Microsoft (Bing) Ads');
   if (q.get('ttclid')) return out('other_ads', 'TikTok Ads');
   if (q.get('li_fat_id')) return out('other_ads', 'LinkedIn Ads');
@@ -62,8 +72,8 @@ export function classifySource({ url, referrer } = {}) {
   // 3. Facebook / Instagram add fbclid to every outgoing link (ads and normal posts alike); without UTM tags it is social.
   if (q.get('fbclid')) return out('social', socialName(ref) || 'facebook');
 
-  // 4. The referring website.
-  if (!ref) return out('direct', null);
+  // 4. The referring website. With no referrer, an in-app browser still tells which social app the link was opened in.
+  if (!ref) { const app = inAppSocial(userAgent); return app ? out('social', app) : out('direct', null); }
   if (ref === self) return { source: 'direct', detail: null, campaign, internal: true };
   if (GOOGLE_ADS_HOSTS.test(ref)) return out('google_ads', ref);
   if (MAIL_HOSTS.test(ref)) return out('email', ref === 'com.google.android.gm' ? 'Gmail app' : ref);

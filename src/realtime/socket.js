@@ -57,8 +57,8 @@ export async function attachRealtime(httpServer) {
     const { website, visitor } = socket.data;
     const limit = socket.data.visitorLimit;
     const already = presence.isVisitorOnline(website.id, visitor.id);
-    // Visitors beyond the plan's concurrent limit can still chat, but are not live-tracked.
-    socket.data.tracked = already || limit === null || limit === undefined || presence.orgVisitorCount(website.org_id) < limit;
+    // Visitors beyond the plan's concurrent limit can still chat, but are not live-tracked. Robots are never live-tracked.
+    socket.data.tracked = visitor.source !== 'bot' && (already || limit === null || limit === undefined || presence.orgVisitorCount(website.org_id) < limit);
     socket.join(`visitor:${visitor.id}`);
     socket.join(`org:${website.org_id}`);
     if (socket.data.tracked) {

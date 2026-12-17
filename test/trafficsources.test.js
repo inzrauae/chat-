@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { teardown, setup, newTenant, addWebsite } from './helpers.js';
-import { classifySource } from '../src/lib/traffic.js';
+import { classifySource, isBot } from '../src/lib/traffic.js';
 
 let c;
 before(async () => { c = await setup(); });
@@ -22,6 +22,13 @@ test('traffic source classifier: ads, organic, social, email, referral, direct',
   assert.equal(src(S, ''), 'direct');
   assert.equal(classifySource({ url: `${S}pricing`, referrer: 'https://www.possystem.lk/' }).internal, true);
   assert.equal(classifySource({ url: `${S}?utm_source=facebook&utm_medium=paid&utm_campaign=dec-sale`, referrer: '' }).campaign, 'dec-sale');
+  assert.equal(src(`${S}?gad_campaignid=123`, ''), 'google_ads');
+  // A link opened inside the Facebook app has no referrer, but the app names itself.
+  assert.equal(classifySource({ url: S, referrer: '', userAgent: 'Mozilla/5.0 (Linux; Android 14; wv) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/450.0]' }).source, 'social');
+  for (const ua of ['AdsBot-Google (+http://www.google.com/adsbot.html)', 'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Googlebot/2.1; +http://www.google.com/bot.html) Chrome/120 Safari/537.36',
+    'Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)', 'Mozilla/5.0 (compatible; Baiduspider-render/2.0)', 'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ShapBot/0.1.0']) assert.equal(isBot(ua), true, ua);
+  for (const ua of ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36', 'Mozilla/5.0 (Linux; Android 13; CUBOT X30) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36',
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1']) assert.equal(isBot(ua), false, ua);
 });
 
 test('visits are recorded with their source; visitors list and overview show them', async () => {
@@ -36,6 +43,8 @@ test('visits are recorded with their source; visitors list and overview show the
   await session({ url: 'https://possystem.lk/', referrer: 'https://www.google.lk/' });
   await session({ url: 'https://possystem.lk/?utm_source=facebook&utm_medium=paid&utm_campaign=dec', referrer: 'https://m.facebook.com/' });
   await session({ url: 'https://possystem.lk/', referrer: '' });
+  // Google's crawler is not counted as a visit.
+  await c.request.post(`/widget/v1/${site.widget_key}/session`).set('user-agent', 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)').send({ url: 'https://possystem.lk/', referrer: '' });
 
   // The Google Ads visitor starts a chat: the chat is counted for Google Ads.
   assert.equal((await c.request.post(`/widget/v1/${site.widget_key}/messages`).set('x-visitor-token', tok).send({ body: 'Hi' })).status, 201);

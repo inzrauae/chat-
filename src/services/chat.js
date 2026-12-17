@@ -11,7 +11,7 @@ import { runAutomations } from './automation.js';
 import { notifyOrgAdmins, notifyUser } from './notifications.js';
 import { sendVisitorPush } from './webpush.js';
 import { config } from '../config.js';
-import { classifySource } from '../lib/traffic.js';
+import { classifySource, isBot } from '../lib/traffic.js';
 
 export const DEFAULT_WIDGET = {
   brand_color: '#2563eb', position: 'right', welcome_message: 'Hi there! 👋 How can we help you today?',
@@ -74,7 +74,9 @@ export async function identifyVisitor(website, { token, url, title, referrer, us
   let visitor = token ? await db('visitors').where({ token_hash: sha256(token), website_id: website.id }).first() : null;
   let newToken = null;
   // Where this visit came from (organic search, Google Ads, Facebook ads, social, direct…), see lib/traffic.js.
-  const src = classifySource({ url, referrer });
+  // Robots (Googlebot, Google's ad checker…) get a session so the page works, but are never counted as traffic.
+  const bot = isBot(userAgent);
+  const src = bot ? { source: 'bot', detail: null, campaign: null, internal: false } : classifySource({ url, referrer, userAgent });
   const landing = { source: src.source, source_detail: src.detail, utm_campaign: src.campaign, landing_url: url?.slice(0, 1000) || null };
   let entry = false; // a new visit starts: record it for the traffic-source reports
   if (!visitor) {
@@ -93,7 +95,7 @@ export async function identifyVisitor(website, { token, url, title, referrer, us
     entry = reentry;
     if (reentry && src.internal) Object.assign(landing, { source: visitor.source || 'direct', source_detail: visitor.source_detail, utm_campaign: visitor.utm_campaign });
   }
-  if (entry) await db('visits').insert({ id: uuid(), org_id: website.org_id, website_id: website.id, visitor_id: visitor.id, ...landing, created_at: now() });
+  if (entry && !bot) await db('visits').insert({ id: uuid(), org_id: website.org_id, website_id: website.id, visitor_id: visitor.id, ...landing, created_at: now() });
   if (name || email) await updateVisitorIdentity(visitor, { name, email });
   return { visitor: await db('visitors').where({ id: visitor.id }).first(), token: newToken || token };
 }
