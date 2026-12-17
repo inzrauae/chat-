@@ -141,7 +141,7 @@
   // ------------------------------------------------------------------ shell
   const NAV = [
     ['Conversations', [['overview', 'home', 'Overview'], ['inbox', 'inbox', 'Inbox'], ['email', 'mail', 'Email'], ['visitors', 'eye', 'Visitors'], ['contacts', 'users', 'Contacts'], ['analytics', 'chart', 'Analytics']]],
-    ['Engage', [['campaigns', 'target', 'Campaigns'], ['automations', 'flow', 'Automation'], ['canned', 'quote', 'Canned responses'], ['ai', 'bot', 'AI chatbot']]],
+    ['Engage', [['campaigns', 'target', 'Campaigns'], ['wacampaigns', 'whatsapp', 'WhatsApp campaigns'], ['automations', 'flow', 'Automation'], ['canned', 'quote', 'Canned responses'], ['ai', 'bot', 'AI chatbot']]],
     ['Account', [['billing', 'card', 'Billing & plan'], ['support', 'help', 'Help & support'], ['affiliate', 'gift', 'Affiliate'], ['settings', 'settings', 'Settings']]],
   ];
   // Phone: the most used pages sit in a bottom tab bar; everything else is under "More" (the sidebar as a drawer).
@@ -467,7 +467,8 @@ ${table([['Visitor', who], ['', badges], ['Website', (v) => esc(sites[v.website_
       return;
     }
     const { contacts } = await api(O('/contacts'));
-    shell(`<div class="row"><h1>Contacts</h1><button class="btn right" id="add">Add contact</button></div>${table([['Name', 'name'], ['Email', 'email'], ['Phone', 'phone'], ['Tags', (c) => c.tags.map((t) => tag(t)).join(' ')], ['Created', (c) => date(c.created_at)]], contacts, { onClick: (c) => location.hash = `#/contacts/${c.id}`, empty: 'Contacts are created automatically when visitors share their email.' })}`);
+    shell(`<div class="row"><h1>Contacts</h1><span class="right"></span><button class="btn ghost" id="imp">${ic('users', 16)}Import numbers</button> <button class="btn" id="add">Add contact</button></div>${table([['Name', 'name'], ['Email', 'email'], ['Phone', (c) => `${esc(c.phone || '')}${c.wa_opt_out ? ' <span class="tag warn" title="Replied STOP: left out of WhatsApp campaigns">unsubscribed</span>' : ''}`], ['Tags', (c) => c.tags.map((t) => tag(t)).join(' ')], ['Created', (c) => date(c.created_at)]], contacts, { onClick: (c) => location.hash = `#/contacts/${c.id}`, empty: 'Contacts are created automatically when visitors share their email.' })}`);
+    document.getElementById('imp').onclick = () => importContactsModal(() => views.contacts());
     document.getElementById('add').onclick = () => formModal('Add contact', [{ name: 'name', label: 'Name' }, { name: 'email', label: 'Email', type: 'email' }, { name: 'phone', label: 'Phone' }], (b) => api(O('/contacts'), { method: 'POST', body: b }).then(() => views.contacts()));
   };
 
@@ -595,6 +596,156 @@ ${table([['Name', 'name'], ['Description', 'description'], ['Members', (d) => t.
     document.querySelectorAll('[data-d]').forEach((x) => x.onclick = () => confirm('Delete?') && api(O(`/${path}/${x.dataset.d}`), { method: 'DELETE' }).then(go).catch(fail));
   }
   const siteOpts = async () => [['', 'All websites'], ...(await api(O('/websites'))).websites.map((w) => [w.id, w.name])];
+
+  // ------------------------------------------------------------------ WhatsApp marketing campaigns
+  const CSTATUS = { draft: ['', 'Draft'], scheduled: ['info', 'Scheduled'], sending: ['info', 'Sending'], paused: ['warn', 'Paused'], done: ['ok', 'Completed'], cancelled: ['', 'Cancelled'] };
+  const RSTATUS = { queued: ['', 'Waiting'], sent: ['info', 'Sent'], delivered: ['ok', 'Delivered'], read: ['ok', 'Read'], failed: ['bad', 'Failed'] };
+  const ctag = (st, map = CSTATUS) => { const [k, l] = map[st] || ['', st]; return `<span class="tag ${k}">${st === 'sending' ? '<i class="pulse-dot"></i>' : ''}${l}</span>`; };
+  const pct = (a, b) => (b ? `${Math.round((a / b) * 100)}%` : '—');
+  const fillPreview = (body, vars) => esc(body || '').replace(/\{\{\s*(\d+)\s*\}\}/g, (_, i) => `<mark>${esc(vars?.[Number(i) - 1] || `{{${i}}}`)}</mark>`).replace(/\n/g, '<br>');
+  const numLabel = (n) => `${n.display_phone || 'WhatsApp'}${n.website_name ? ` · ${n.website_name}` : ''}`;
+
+  views.wacampaigns = async (param) => {
+    if (param === 'templates') return waTemplates();
+    if (param) return waCampaign(param);
+    const d = await api(O('/wa-campaigns'));
+    if (S.view !== 'wacampaigns') return;
+    const head = `<div class="row"><h1>${ic('whatsapp', 22)} WhatsApp campaigns</h1><span class="right"></span>${d.numbers.length ? `<a class="btn ghost" href="#/wacampaigns/templates">${ic('quote', 16)}Templates</a> <button class="btn ghost" id="wc-imp">${ic('users', 16)}Import contacts</button> <button class="btn" id="wc-new">${ic('plus', 16)}New campaign</button>` : ''}</div>`;
+    if (!d.available) return shell(`${head}<div class="card"><p>WhatsApp campaigns are included in the Business plan. <a href="#/billing">Upgrade →</a></p></div>`);
+    if (!d.numbers.length) return shell(`${head}<div class="card"><h3>Connect a WhatsApp number first</h3><p class="muted">Campaigns are sent from your own WhatsApp Business number through Meta's WhatsApp Cloud API.</p><a class="btn" href="#/integrations">Connect WhatsApp</a></div>`);
+    const totals = d.items.reduce((a, c) => { for (const k of ['sent', 'delivered', 'read', 'replied']) a[k] += c[`${k}_count`]; return a; }, { sent: 0, delivered: 0, read: 0, replied: 0 });
+    shell(`${head}
+<div class="grid g4 wa-stats" style="margin-bottom:14px">${stat('Messages sent', num(totals.sent))}${stat('Delivered', num(totals.delivered), pct(totals.delivered, totals.sent))}${stat('Read', num(totals.read), pct(totals.read, totals.delivered))}${stat('Replied', num(totals.replied), pct(totals.replied, totals.delivered))}</div>
+${table([['Campaign', (c) => `<b>${esc(c.name)}</b><div class="muted small">${esc(c.template_name)} · ${esc((c.audience.tags || []).join(', ') || 'all contacts')}</div>`], ['Status', (c) => `${ctag(c.status)}${c.last_error ? ` <span class="tag bad" title="${esc(c.last_error)}">${ic('alert', 12)}</span>` : ''}`],
+      ['Progress', (c) => c.total_count ? `${meterHtml(c.sent_count + c.failed_count, c.total_count)}` : c.status === 'scheduled' ? `<span class="small">${esc(dt(c.scheduled_at))}</span>` : '—'],
+      ['Delivered', (c) => `${num(c.delivered_count)} <span class="muted small">${pct(c.delivered_count, c.sent_count)}</span>`], ['Read', (c) => `${num(c.read_count)} <span class="muted small">${pct(c.read_count, c.delivered_count)}</span>`],
+      ['Replied', (c) => `${num(c.replied_count)}`], ['Failed', (c) => (c.failed_count ? `<span class="err">${num(c.failed_count)}</span>` : '0')], ['Created', (c) => date(c.created_at)]], d.items,
+      { onClick: (c) => location.hash = `#/wacampaigns/${c.id}`, empty: 'No campaigns yet. Create a template, import your customers\' numbers, then start a campaign.' })}
+<div class="card small muted" style="margin-top:14px"><b>Before you send:</b> only message customers who agreed to hear from you on WhatsApp. Meta charges a fee for each delivered marketing message (see Meta's WhatsApp pricing for Sri Lanka), and limits how many new customers a number can message per day. Customers can reply <b>STOP</b> to unsubscribe; they are then left out of future campaigns automatically.</div>`);
+    document.getElementById('wc-new').onclick = () => newCampaignModal(d.numbers);
+    document.getElementById('wc-imp').onclick = () => importContactsModal();
+  };
+  const meterHtml = (done, total) => { const p = total ? Math.min(100, Math.round((done / total) * 100)) : 0; return `<div class="meter" style="min-width:90px"><i style="width:${p}%"></i></div><span class="muted small">${num(done)} / ${num(total)}</span>`; };
+
+  async function importContactsModal(after) {
+    formModal('Import WhatsApp contacts', [
+      { name: 'text', label: 'One customer per line: number, name', type: 'textarea', rows: 9, required: true, placeholder: '0771234567, Kasun Silva\n+94 70 123 4567, Nimali' },
+      { name: 'tags', label: 'Tag these contacts (comma separated)', value: 'whatsapp', help: 'Use a tag to choose them as a campaign audience, e.g. "pos customers".' },
+      { name: 'website_id', label: 'Website', type: 'select', options: await siteOpts(), nullable: true },
+    ], async (b) => {
+      const r = await api(O('/contacts/import'), { method: 'POST', body: { text: b.text, tags: String(b.tags || '').split(',').map((x) => x.trim()).filter(Boolean), website_id: b.website_id || null } });
+      toast(`✅ ${r.created} added, ${r.updated} updated${r.invalid.length ? `, ${r.invalid.length} skipped (not a phone number)` : ''}`);
+      after ? after() : route();
+    }, 'Import');
+  }
+
+  async function newCampaignModal(numbers) {
+    const sites = await siteOpts();
+    modal('New WhatsApp campaign', `<form id="ncf">
+<label>Campaign name<input name="name" required placeholder="New year offer"></label>
+<label>Send from<select name="integration_id">${numbers.map((n) => `<option value="${n.id}">${esc(numLabel(n))}</option>`).join('')}</select></label>
+<label>Message template<select name="tpl" required><option value="">Loading templates…</option></select><span class="muted small" style="font-weight:400">Only templates Meta has approved can be sent. <a href="#/wacampaigns/templates">Manage templates</a></span></label>
+<div id="nc-prev" class="wa-prev" hidden></div><div id="nc-vars"></div>
+<label>Audience: contacts tagged (comma separated, empty = all contacts with a WhatsApp number)<input name="tags" placeholder="pos customers, vip"></label>
+<label>Website<select name="website_id">${sites.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('')}</select></label>
+<p class="small" id="nc-count">Counting contacts…</p>
+<label>When<select name="send"><option value="now">Send now</option><option value="schedule">Schedule for later</option><option value="draft">Save as draft</option></select></label>
+<label id="nc-when" hidden>Date and time<input name="scheduled_at" type="datetime-local"></label>
+<label class="inline"><input type="checkbox" name="consent"> These customers agreed to receive WhatsApp messages from us</label>
+<p class="muted small">Meta charges for each delivered marketing message. Customers who reply STOP are unsubscribed automatically.</p>
+<div class="row"><button class="btn">${ic('send', 16)}Create campaign</button></div></form>`, (body, close) => {
+      const f = body.querySelector('#ncf'); let tpls = [];
+      const cur = () => tpls.find((t) => `${t.name}|${t.language}` === f.tpl.value);
+      const vals = () => [...body.querySelectorAll('#nc-vars input[data-v]')].map((i) => i.value);
+      const preview = () => { const t = cur(); const el = body.querySelector('#nc-prev'); el.hidden = !t; if (t) el.innerHTML = `${t.header?.text ? `<b>${esc(t.header.text)}</b><br>` : ''}${fillPreview(t.body, vals())}${t.footer ? `<div class="muted small">${esc(t.footer)}</div>` : ''}${t.buttons.map((b) => `<div class="wa-btn">${esc(b.text)}</div>`).join('')}`; };
+      const drawVars = () => { const t = cur(); const box = body.querySelector('#nc-vars');
+        box.innerHTML = t ? [...Array(t.params)].map((_, i) => `<label>Value for {{${i + 1}}}<input data-v value="${i === 0 ? '{name}' : ''}" required placeholder="${i === 0 ? '{name}' : 'e.g. 20%'}"><span class="muted small" style="font-weight:400">${i === 0 ? 'Use {name} for each customer\'s first name.' : 'Same for everyone, or {name}.'}</span></label>`).join('')
+          + (t.header && ['IMAGE', 'VIDEO', 'DOCUMENT'].includes(t.header.format) ? `<label>${t.header.format === 'IMAGE' ? 'Image' : t.header.format === 'VIDEO' ? 'Video' : 'Document'} link (public https URL)<input name="header_image_url" required placeholder="https://possystem.lk/offer.jpg"></label>` : '') : '';
+        box.querySelectorAll('input').forEach((i) => i.oninput = preview); preview(); };
+      const loadTpls = async () => {
+        f.tpl.innerHTML = '<option value="">Loading templates…</option>';
+        try {
+          tpls = (await api(O(`/wa-templates?integration_id=${f.integration_id.value}`))).items.filter((t) => t.status === 'APPROVED');
+          f.tpl.innerHTML = tpls.length ? tpls.map((t) => `<option value="${esc(`${t.name}|${t.language}`)}">${esc(t.name)} (${esc(t.language)}, ${esc(String(t.category).toLowerCase())})</option>`).join('') : '<option value="">No approved templates yet: create one under Templates</option>';
+        } catch (e) { f.tpl.innerHTML = `<option value="">${esc(e.message)}</option>`; }
+        drawVars();
+      };
+      let ct; const count = () => { clearTimeout(ct); ct = setTimeout(async () => {
+        const r = await api(O('/wa-campaigns/audience'), { method: 'POST', body: { tags: f.tags.value.split(',').map((x) => x.trim()).filter(Boolean), website_id: f.website_id.value || null } }).catch(() => null);
+        const el = body.querySelector('#nc-count'); if (!r || !el) return;
+        el.innerHTML = r.count ? `<b>${num(r.count)}</b> contact${r.count === 1 ? '' : 's'} will receive this${r.sample.length ? ` <span class="muted">(${r.sample.map((p) => esc(p.name || p.phone)).join(', ')}${r.count > r.sample.length ? '…' : ''})</span>` : ''}` : '<span class="err">No contacts match. Import numbers or change the tags.</span>';
+      }, 300); };
+      f.integration_id.onchange = loadTpls; f.tpl.onchange = drawVars; f.tags.oninput = count; f.website_id.onchange = count;
+      f.send.onchange = () => { body.querySelector('#nc-when').hidden = f.send.value !== 'schedule'; };
+      loadTpls(); count();
+      f.onsubmit = async (e) => {
+        e.preventDefault(); const t = cur(); if (!t) return toast('Choose an approved template');
+        const btn = f.querySelector('button'); btn.disabled = true;
+        try {
+          const c = await api(O('/wa-campaigns'), { method: 'POST', body: { name: f.elements.name.value, integration_id: f.integration_id.value, template_name: t.name, template_language: t.language, variables: vals(),
+            header_image_url: f.header_image_url?.value || null, tags: f.tags.value.split(',').map((x) => x.trim()).filter(Boolean), website_id: f.website_id.value || null,
+            send: f.send.value, scheduled_at: f.send.value === 'schedule' && f.scheduled_at.value ? new Date(f.scheduled_at.value).toISOString() : null, consent: f.consent.checked } });
+          close(); toast(c.status === 'sending' ? `📣 Sending to ${num(c.total_count)} customers` : c.status === 'scheduled' ? 'Campaign scheduled' : 'Draft saved');
+          location.hash = `#/wacampaigns/${c.id}`;
+        } catch (x) { fail(x); } finally { btn.disabled = false; }
+      };
+    });
+  }
+
+  async function waCampaign(id) {
+    const { campaign: c, recipients } = await api(O(`/wa-campaigns/${id}`));
+    if (S.view !== 'wacampaigns') return;
+    const acts = [['draft', 'start', 'Start sending', 'btn'], ['scheduled', 'start', 'Send now', 'btn'], ['sending', 'pause', 'Pause', 'btn ghost'], ['paused', 'resume', 'Resume', 'btn'],
+      ['draft|scheduled|sending|paused', 'cancel', 'Cancel', 'btn ghost']].filter(([st]) => st.split('|').includes(c.status)).map(([, a, l, k]) => `<button class="${k} sm" data-act="${a}">${l}</button>`).join(' ');
+    const sent = c.sent_count;
+    shell(`<a href="#/wacampaigns">← WhatsApp campaigns</a>
+<div class="row"><h1>${esc(c.name)}</h1>${ctag(c.status)}<span class="right"></span>${acts} ${['draft', 'done', 'cancelled'].includes(c.status) ? '<button class="btn ghost sm" data-act="delete">Delete</button>' : ''}</div>
+${c.last_error ? `<div class="card" style="border-color:var(--bad)"><p class="err" style="margin:0">${ic('alert', 14)} ${esc(c.last_error)}</p></div>` : ''}
+<div class="grid g4 wa-stats" style="margin:12px 0">${stat('Sent', `${num(sent)}<span class="muted small" style="font-weight:500"> / ${num(c.total_count)}</span>`, c.failed_count ? `${num(c.failed_count)} failed` : '')}${stat('Delivered', num(c.delivered_count), pct(c.delivered_count, sent))}${stat('Read', num(c.read_count), pct(c.read_count, c.delivered_count))}${stat('Replied', num(c.replied_count), `${pct(c.replied_count, c.delivered_count)} · replies arrive in the Inbox`)}</div>
+<div class="grid g2"><div class="card"><h3>Message</h3><div class="wa-prev">${fillPreview(c.template_body, c.variables)}</div>${c.header_image_url ? `<p class="small">Header: <a href="${esc(c.header_image_url)}" target="_blank" rel="noopener">${esc(c.header_image_url)}</a></p>` : ''}</div>
+<div class="card"><h3>Details</h3><div class="kv">${[['Template', `${c.template_name} (${c.template_language})`], ['Audience', (c.audience.tags || []).length ? `Tagged ${c.audience.tags.join(', ')}` : 'All contacts with WhatsApp'], ['Scheduled', c.scheduled_at ? dt(c.scheduled_at) : null], ['Started', c.started_at ? dt(c.started_at) : null], ['Finished', c.finished_at ? dt(c.finished_at) : null]].filter(([, v]) => v).map(([k, v]) => `<div><span>${k}</span><b>${esc(v)}</b></div>`).join('')}</div></div></div>
+<h3 style="margin-top:18px">Recipients</h3>
+${table([['Customer', (r) => `<b>${esc(r.name || '—')}</b><div class="muted small">+${esc(r.phone)}</div>`], ['Status', (r) => `${ctag(r.status, RSTATUS)}${r.replied_at ? ` <span class="tag wa">${ic('chat', 12)}Replied</span>` : ''}`], ['Sent', (r) => (r.sent_at ? ago(r.sent_at) : '—')], ['Note', (r) => (r.error ? `<span class="err small">${esc(r.error)}</span>` : '')]], recipients,
+      { empty: c.status === 'draft' || c.status === 'scheduled' ? 'Recipients are chosen when the campaign starts.' : 'No recipients.' })}`);
+    document.querySelectorAll('[data-act]').forEach((b) => b.onclick = async () => {
+      const a = b.dataset.act;
+      if (a === 'delete') { if (!confirm('Delete this campaign and its results?')) return; await api(O(`/wa-campaigns/${id}`), { method: 'DELETE' }).catch(fail); location.hash = '#/wacampaigns'; return; }
+      if (a === 'cancel' && !confirm('Cancel this campaign? Messages not sent yet will not be sent.')) return;
+      if (a === 'start' && !confirm('Start sending now? Meta charges for each delivered marketing message.')) return;
+      await api(O(`/wa-campaigns/${id}/${a}`), { method: 'POST' }).then(() => waCampaign(id)).catch(fail);
+    });
+    if (['sending', 'scheduled'].includes(c.status)) setTimeout(() => { if (location.hash === `#/wacampaigns/${id}`) waCampaign(id).catch(() => {}); }, 5000);
+  }
+
+  async function waTemplates() {
+    const d = await api(O('/wa-campaigns'));
+    if (S.view !== 'wacampaigns') return;
+    const numbers = d.numbers; const pick = localStorage.getItem('al_wa_tplnum');
+    const n = numbers.find((x) => x.id === pick) || numbers[0];
+    if (!n) return shell('<a href="#/wacampaigns">← WhatsApp campaigns</a><h1>Templates</h1><div class="card">Connect a WhatsApp number first. <a href="#/integrations">Integrations →</a></div>');
+    let items = []; let err = '';
+    try { items = (await api(O(`/wa-templates?integration_id=${n.id}`))).items; } catch (e) { err = e.message; }
+    const st = (t) => ({ APPROVED: tag('approved', 'ok'), PENDING: tag('in review', 'warn'), REJECTED: `<span class="tag bad" title="${esc(t.rejected_reason || '')}">rejected</span>`, PAUSED: tag('paused', 'warn'), DISABLED: tag('disabled', 'bad') }[t.status] || tag(String(t.status).toLowerCase()));
+    shell(`<a href="#/wacampaigns">← WhatsApp campaigns</a>
+<div class="row"><h1>Message templates</h1><span class="right"></span>${numbers.length > 1 ? `<select id="tn" style="width:auto">${numbers.map((x) => `<option value="${x.id}" ${x.id === n.id ? 'selected' : ''}>${esc(numLabel(x))}</option>`).join('')}</select>` : ''} <button class="btn" id="tc">${ic('plus', 16)}Create template</button></div>
+<p class="muted">WhatsApp only lets businesses start a conversation with an approved template. New templates are reviewed by Meta, usually within minutes (sometimes up to a day). Refresh this page to see the result.</p>
+${err ? `<div class="card"><p class="err">${esc(err)}</p></div>` : table([['Name', (t) => `<b>${esc(t.name)}</b><div class="muted small">${esc(t.language)} · ${esc(String(t.category).toLowerCase())}</div>`], ['Status', (t) => `${st(t)}${t.rejected_reason && t.rejected_reason !== 'NONE' ? `<div class="err small">${esc(t.rejected_reason)}</div>` : ''}`], ['Message', (t) => `<span class="small">${esc(t.body.slice(0, 160))}${t.body.length > 160 ? '…' : ''}</span>`]], items, { empty: 'No templates yet. Click Create template.' })}`);
+    const tn = document.getElementById('tn'); if (tn) tn.onchange = () => { localStorage.setItem('al_wa_tplnum', tn.value); waTemplates(); };
+    document.getElementById('tc').onclick = () => formModal('Create a WhatsApp template', [
+      { name: 'name', label: 'Template name', required: true, placeholder: 'new_year_offer', help: 'Lowercase letters, numbers and underscores.' },
+      { name: 'category', label: 'Type', type: 'select', value: 'MARKETING', options: [['MARKETING', 'Marketing (offers, news, promotions)'], ['UTILITY', 'Utility (order updates, reminders)']] },
+      { name: 'language', label: 'Language', type: 'select', value: 'en', options: [['en', 'English'], ['en_US', 'English (US)'], ['si', 'Sinhala'], ['ta', 'Tamil']] },
+      { name: 'header_text', label: 'Title (optional, bold first line)', placeholder: '🎉 New year offer' },
+      { name: 'body', label: 'Message', type: 'textarea', rows: 5, required: true, value: 'Hi {{1}}! 🎉 Get {{2}} off POS System this week only. Reply to this message to order.', help: 'Use {{1}}, {{2}}… for values that change. In a campaign, {{1}} is usually the customer\'s name.' },
+      { name: 'examples', label: 'Example values for {{1}}, {{2}}… separated by |', value: 'Kasun | 20%', help: 'Meta needs examples to review the template.' },
+      { name: 'footer', label: 'Footer (optional)', value: 'Reply STOP to unsubscribe' },
+      { name: 'button_text', label: 'Website button text (optional)', placeholder: 'View offer' },
+      { name: 'button_url', label: 'Website button link (optional)', placeholder: 'https://possystem.lk/offer' },
+    ], async (b) => {
+      await api(O('/wa-templates'), { method: 'POST', body: { ...b, integration_id: n.id, examples: String(b.examples || '').split('|').map((x) => x.trim()).filter(Boolean) } });
+      toast('✅ Template sent to Meta for review'); waTemplates();
+    }, 'Submit to Meta');
+  }
   views.campaigns = () => collectionView({
     title: 'Proactive campaigns', path: 'campaigns', feature: 'campaigns', intro: 'Start conversations automatically based on visitor behaviour.',
     columns: [['Name', 'name'], ['Trigger', (c) => `${esc(c.trigger?.type)} ${esc(c.trigger?.value ?? '')}`], ['Shown', 'shown_count'], ['Engaged', 'engaged_count'], ['Active', (c) => (c.is_active ? tag('active') : tag('paused'))]],

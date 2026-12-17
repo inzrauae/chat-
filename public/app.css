@@ -272,3 +272,10 @@ a.kpi:hover{transform:none;box-shadow:none;border-color:var(--line-2)}
 .btn.wa{background:#25D366;border-color:#25D366;color:#fff}.btn.wa:hover{filter:brightness(.95)}
 .vfilter{display:flex;gap:8px 18px;align-items:center;flex-wrap:wrap}
 @media(max-width:900px){.vacts{justify-content:flex-start;flex-wrap:wrap}.vfilter{flex-direction:column;align-items:flex-start}}
+
+/* ---------- WhatsApp campaigns ---------- */
+.wa-prev{background:color-mix(in srgb,#25D366 10%,var(--surface));border:1px solid color-mix(in srgb,#25D366 30%,var(--line));border-radius:12px 12px 12px 4px;padding:12px 14px;margin:8px 0 12px;font-size:14px;line-height:1.5;max-width:460px;white-space:normal}
+.wa-prev mark{background:color-mix(in srgb,#25D366 25%,transparent);color:inherit;border-radius:4px;padding:0 3px}
+.wa-prev .wa-btn{margin-top:8px;padding:7px;border-top:1px solid var(--line);text-align:center;color:#0a84ff;font-weight:600}
+.pulse-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-right:6px;animation:livepulse 1.6s infinite}
+@media(max-width:900px){.grid.g4.wa-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.wa-stats .stat{padding:12px 14px}.wa-stats .stat b{font-size:22px}}

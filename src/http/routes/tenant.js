@@ -26,6 +26,7 @@ import * as webpush from '../../services/webpush.js';
 import * as mailboxes from '../../services/emailinbox.js';
 import * as whatsapp from '../../services/whatsapp.js';
 import * as metamsg from '../../services/metamsg.js';
+import * as wacampaigns from '../../services/wacampaigns.js';
 
 const r = Router();
 r.use('/:orgId', requireOrg);
@@ -379,10 +380,11 @@ r.post(`${base}/visitors/:id/invite`, async (req, res) => { // proactive chat in
 
 const contactSchema = z.object({ name: z.string().max(200).optional().nullable(), email: z.string().email().optional().nullable(), phone: z.string().max(50).optional().nullable(),
   tags: z.array(z.string().max(50)).max(30).optional(), notes: z.string().max(10000).optional().nullable(), attributes: z.record(z.any()).optional(), website_id: z.string().optional().nullable() });
-const serializeContact = (c) => ({ ...c, tags: fromJson(c.tags, []), attributes: fromJson(c.attributes, {}) });
+const serializeContact = (c) => ({ ...c, wa_opt_out: !!c.wa_opt_out, tags: fromJson(c.tags, []), attributes: fromJson(c.attributes, {}) });
 r.get(`${base}/contacts`, async (req, res) => {
   const q = db('contacts').where({ org_id: req.org.id }).orderBy('created_at', 'desc').limit(Math.min(Number(req.query.limit) || 100, 500));
-  if (req.query.q) q.andWhere((x) => x.where('email', 'like', `%${req.query.q}%`).orWhere('name', 'like', `%${req.query.q}%`));
+  if (req.query.q) q.andWhere((x) => x.where('email', 'like', `%${req.query.q}%`).orWhere('name', 'like', `%${req.query.q}%`).orWhere('phone', 'like', `%${req.query.q}%`));
+  if (req.query.tag) q.andWhere('tags', 'like', `%${JSON.stringify(String(req.query.tag)).slice(1, -1)}%`);
   res.json({ contacts: (await q).map(serializeContact) });
 });
 r.get(`${base}/contacts/:id`, async (req, res) => {
@@ -562,6 +564,39 @@ r.post(`${base}/meta-pages`, requireRole('admin'), requireFeature('whatsapp'), a
 r.put(`${base}/meta-pages/:id`, requireRole('admin'), requireFeature('whatsapp'), async (req, res) => res.json(await metamsg.savePage(req.org.id, validate(metaSchema, req.body), req.user, req.params.id)));
 r.patch(`${base}/meta-pages/:id`, requireRole('admin'), async (req, res) => res.json(await metamsg.setPageActive(req.org.id, req.params.id, validate(z.object({ is_active: z.boolean() }), req.body).is_active)));
 r.delete(`${base}/meta-pages/:id`, requireRole('admin'), async (req, res) => { await metamsg.deletePage(req.org.id, req.params.id, req.user); res.json({ ok: true }); });
+
+// WhatsApp marketing campaigns (approved Meta templates to CRM contacts). Same plan feature as WhatsApp.
+const campaignSchema = z.object({
+  name: z.string().max(200), integration_id: z.string().max(36), template_name: z.string().max(512), template_language: z.string().max(20),
+  variables: z.array(z.string().max(500)).max(20).optional(), header_image_url: z.string().max(1000).optional().nullable(),
+  tags: z.array(z.string().max(50)).max(20).optional(), website_id: z.string().max(36).optional().nullable(),
+  send: z.enum(['now', 'schedule', 'draft']).optional(), scheduled_at: z.string().max(40).optional().nullable(), consent: z.boolean().optional(),
+});
+const templateSchema = z.object({
+  integration_id: z.string().max(36), name: z.string().max(512), language: z.string().max(20).optional(), category: z.enum(['MARKETING', 'UTILITY']).optional(),
+  body: z.string().max(1100), examples: z.array(z.string().max(200)).max(20).optional(), header_text: z.string().max(80).optional().nullable(),
+  footer: z.string().max(80).optional().nullable(), button_text: z.string().max(40).optional().nullable(), button_url: z.string().max(1000).optional().nullable(),
+});
+const waNumbers = async (orgId) => (await whatsapp.listNumbers(orgId)).map((n) => ({ id: n.id, display_phone: n.display_phone, verified_name: n.verified_name, website_name: n.website_name, is_active: n.is_active, has_waba: !!n.waba_id }));
+r.get(`${base}/wa-campaigns`, requireRole('manager'), async (req, res) => res.json({ items: await wacampaigns.listCampaigns(req.org.id), numbers: await waNumbers(req.org.id), available: (await getEntitlements(req.org.id)).features.has('whatsapp') }));
+r.get(`${base}/wa-campaigns/:id`, requireRole('manager'), async (req, res) => res.json(await wacampaigns.getCampaign(req.org.id, req.params.id)));
+r.post(`${base}/wa-campaigns`, requireRole('manager'), requireFeature('whatsapp'), async (req, res) => res.status(201).json(await wacampaigns.createCampaign(req.org.id, validate(campaignSchema, req.body), req.user)));
+r.post(`${base}/wa-campaigns/audience`, requireRole('manager'), async (req, res) => {
+  const b = validate(z.object({ tags: z.array(z.string().max(50)).max(20).optional(), website_id: z.string().max(36).optional().nullable() }), req.body);
+  const people = await wacampaigns.buildAudience(req.org.id, b);
+  res.json({ count: people.length, sample: people.slice(0, 5).map((p) => ({ name: p.name, phone: `+${p.phone}` })) });
+});
+r.post(`${base}/wa-campaigns/:id/:action(start|pause|resume|cancel)`, requireRole('manager'), requireFeature('whatsapp'), async (req, res) => {
+  res.json(req.params.action === 'start' ? await wacampaigns.startCampaign(req.org.id, req.params.id) : await wacampaigns.setCampaignState(req.org.id, req.params.id, req.params.action));
+});
+r.delete(`${base}/wa-campaigns/:id`, requireRole('manager'), async (req, res) => { await wacampaigns.deleteCampaign(req.org.id, req.params.id); res.json({ ok: true }); });
+r.get(`${base}/wa-templates`, requireRole('manager'), async (req, res) => res.json({ items: await wacampaigns.listTemplates(req.org.id, String(req.query.integration_id || '')) }));
+r.post(`${base}/wa-templates`, requireRole('manager'), requireFeature('whatsapp'), async (req, res) => res.status(201).json(await wacampaigns.createTemplate(req.org.id, validate(templateSchema, req.body), req.user)));
+r.post(`${base}/contacts/import`, requireRole('manager'), async (req, res) => {
+  const b = validate(z.object({ text: z.string().max(400000), tags: z.array(z.string().max(50)).max(10).optional(), website_id: z.string().max(36).optional().nullable() }), req.body);
+  if (b.website_id) await owned(req.org.id, 'websites', b.website_id, 'website');
+  res.json(await wacampaigns.importContacts(req.org.id, { text: b.text, tags: b.tags || [], website_id: b.website_id || null }));
+});
 r.delete(`${base}/mailboxes/:id`, requireRole('admin'), async (req, res) => { await mailboxes.deleteMailbox(req.org.id, req.params.id, req.user); res.json({ ok: true }); });
 
 collection('integrations', 'integrations', {

@@ -8,6 +8,7 @@ import { seedDefaults } from './db/seed.js';
 import { runLifecycleJobs } from './services/lifecycle.js';
 import { startTelegramPolling } from './services/telegram.js';
 import { startEmailPolling } from './services/emailinbox.js';
+import { startWaCampaigns } from './services/wacampaigns.js';
 
 const db = initDb();
 await migrate(db);
@@ -18,6 +19,7 @@ const io = await attachRealtime(server);
 startWebhookDispatcher();
 startTelegramPolling(); // only active in local development (no https APP_URL)
 startEmailPolling(); // connected email inboxes (IMAP)
+startWaCampaigns(); // WhatsApp marketing campaigns send in the background
 
 // In a single-node setup the web process also runs lifecycle jobs. In production run
 // `npm run worker` separately and set RUN_JOBS_IN_WEB=false.

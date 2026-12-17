@@ -22,11 +22,17 @@ export const webhookUrl = () => `${config.appUrl}/api/webhooks/whatsapp`;
 
 /** Requests "sent" to Meta while running tests. */
 export const testOutbox = [];
+/** Other features (marketing campaigns) plug in here: `incoming(row, info)` for each customer message, `status(row, s)` for each delivery status. */
+export const waHooks = { incoming: [], status: [] };
 
-async function graph(token, method, path, body) {
+export async function graph(token, method, path, body) {
   if (config.isTest) {
     testOutbox.push({ method, path, body });
-    if (method === 'GET') return { id: path.split('/')[1]?.split('?')[0], display_phone_number: '+94 70 139 0139', verified_name: 'Test Shop' };
+    if (method === 'GET' && path.includes('/message_templates')) return { data: testTemplates };
+    if (method === 'GET') return { id: path.split('/')[1]?.split('?')[0], display_phone_number: '+94 70 139 0139', verified_name: 'Test Shop', messaging_limit_tier: 'TIER_1K' };
+    if (method === 'POST' && path.endsWith('/message_templates')) { testTemplates.push({ name: body.name, language: body.language, category: body.category, status: 'PENDING', components: body.components }); return { id: `tpl-${uuid()}`, status: 'PENDING', category: body.category }; }
+    if (body?.type === 'template' && body.to === '94000000001') { const e = new Error('Message undeliverable'); e.code = 131026; throw e; }
+    if (body?.type === 'template' && body.to === '94000000002') { const e = new Error('Business eligibility payment issue'); e.code = 131042; throw e; }
     if (body?.to === '94000000000') { const e = new Error('Re-engagement message'); e.code = 131047; throw e; }
     return { success: true, messages: [{ id: `wamid.test-${uuid()}` }] };
   }
@@ -43,13 +49,24 @@ async function graph(token, method, path, body) {
   return data;
 }
 
+/** Message templates "stored at Meta" while running tests. */
+export const testTemplates = [];
+
 /** A short explanation of a WhatsApp API error for the dashboard. */
-function friendly(e) {
+export function friendly(e) {
   if (e.code === 190 || e.status === 401) return 'The access token is invalid or has expired. Create a permanent token (System User) in Meta Business settings and save it here.';
   if (e.code === 131047) return 'More than 24 hours have passed since the customer last wrote, so WhatsApp only allows approved template messages. Ask the customer to send you a message, then reply again.';
   if (e.code === 131026) return 'The message could not be delivered (the number may not use WhatsApp, or has an old app version).';
   if (e.code === 100 || e.code === 33) return 'WhatsApp did not accept the Phone number ID. Copy it again from Meta → WhatsApp → API Setup.';
   if (e.code === 10 || e.code === 200) return 'The access token does not have the whatsapp_business_messaging permission.';
+  if (e.code === 131042) return 'Meta needs a payment method before it sends marketing messages. Add one in WhatsApp Manager → Account tools → Payment methods, then resume the campaign.';
+  if (e.code === 131049) return 'Meta did not deliver this marketing message, to protect the customer from receiving too many (it may succeed in a later campaign).';
+  if (e.code === 131050) return 'This customer has stopped marketing messages from businesses on WhatsApp.';
+  if (e.code === 131048) return 'Meta is limiting this number because too many customers blocked or reported its messages. Pause, review your template and audience, and try again later.';
+  if (e.code === 132000) return 'The number of values does not match the {{placeholders}} in the template.';
+  if (e.code === 132001) return 'Meta cannot find this template in the chosen language. Check that it is approved for this WhatsApp number.';
+  if (e.code === 132015 || e.code === 132016) return 'Meta paused or disabled this template because of low quality. Create a new template.';
+  if (e.code === 130429 || e.code === 131056 || e.code === 80007) return 'WhatsApp is limiting how fast this number can send. Sending continues automatically.';
   return String(e.message || e).slice(0, 300);
 }
 
@@ -63,6 +80,13 @@ const allNumbers = (where = {}) => db('integrations').where({ type: TYPE, ...whe
 export async function listNumbers(orgId) {
   const sites = Object.fromEntries((await db('websites').where({ org_id: orgId }).select('id', 'name')).map((w) => [w.id, w.name]));
   return (await allNumbers({ org_id: orgId }).orderBy('created_at')).map((r) => ({ ...publicNumber(r), website_name: sites[r.website_id] || null }));
+}
+/** A connected number of this workspace, with its decrypted token (server-side use only). */
+export async function numberForOrg(orgId, id) {
+  const r = await allNumbers({ org_id: orgId, id }).first();
+  if (!r) return null;
+  const c = fromJson(r.config, {});
+  return { row: r, config: c, token: decryptSecret(c.access_token_enc) };
 }
 async function numberRow(orgId, id) {
   const r = await allNumbers({ org_id: orgId, id }).first();
@@ -155,7 +179,10 @@ export async function handleWebhook(raw, signature) {
       for (const m of v.messages || []) {
         try { await ingestMessage(row, m, names[m.from]); } catch (e) { console.error('[whatsapp] incoming message failed:', e.message); }
       }
-      for (const s of v.statuses || []) if (s.status === 'failed') await deliveryFailed(row, s).catch(() => {});
+      for (const s of v.statuses || []) {
+        for (const fn of waHooks.status) await Promise.resolve(fn(row, s)).catch((e) => console.error('[whatsapp] status hook failed:', e.message));
+        if (s.status === 'failed') await deliveryFailed(row, s).catch(() => {});
+      }
     }
   }
   return ok;
@@ -212,7 +239,9 @@ export async function ingestMessage(row, m, profileName) {
   await db('conversations').where({ id: conv.id }).update({ last_message_at: now(), status: 'open', closed_at: null });
   await db('visitors').where({ id: visitor.id }).update({ last_seen_at: now() });
   await saveConfig(row.id, { last_message_at: now() }); // the dashboard folds the webhook help away once messages arrive
-  const fresh = await db('conversations').where({ id: conv.id }).first();
+  let fresh = await db('conversations').where({ id: conv.id }).first();
+  for (const fn of waHooks.incoming) await Promise.resolve(fn(row, { phone: String(m.from).replace(/\D/g, ''), text: body, conversation: fresh, created, visitor })).catch((e) => console.error('[whatsapp] incoming hook failed:', e.message));
+  fresh = await db('conversations').where({ id: conv.id }).first();
   if (created) bus.emit('conversation.created', { orgId: row.org_id, conversation: fresh });
   bus.emit('message.created', { orgId: row.org_id, conversation: fresh, message: publicMessage(msg) });
   return msg;
