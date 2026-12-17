@@ -361,7 +361,8 @@ r.get(`${base}/visitors`, async (req, res) => {
       return { id: v.id, website_id: v.website_id, name: v.name || c?.name || null, email: v.email || c?.email || null, phone, contact_id: v.contact_id || null,
         known: !!(v.name || v.email || v.phone || c), whatsapp_url: phone ? chat.whatsappLink(phone) : null,
         chats: mine.length, last_conversation_id: mine[0]?.id || null, last_chat_at: mine[0]?.last_message_at || null, open_conversation_id: mine.find((x) => x.status !== 'closed')?.id || null,
-        country: v.country, current_url: v.current_url, current_title: v.current_title, referrer: v.referrer, page_views: v.page_views, visits: v.visits, online_since: since(v.id), user_agent: v.user_agent };
+        country: v.country, current_url: v.current_url, current_title: v.current_title, referrer: v.referrer, page_views: v.page_views, visits: v.visits, online_since: since(v.id), user_agent: v.user_agent,
+        source: v.source || 'direct', source_detail: v.source_detail || null, utm_campaign: v.utm_campaign || null, landing_url: v.landing_url || null };
     }).sort((a, b) => (b.known - a.known) || ((b.online_since || 0) - (a.online_since || 0))) });
 });
 r.post(`${base}/visitors/:id/ban`, requireRole('manager'), async (req, res) => {
@@ -732,9 +733,18 @@ r.get(`${base}/overview`, async (req, res) => {
   const weekRows = await conv().where('c.created_at', '>=', week).select('c.created_at');
   const trend = days.map((d) => ({ from: d.from, value: weekRows.filter((r) => r.created_at >= d.from && r.created_at < d.to).length }));
 
+  // Traffic sources, last 7 days: website visits and chats started, per source (organic, Google Ads, Facebook ads, social, direct…).
+  const [visitRows, chatRows] = await Promise.all([
+    db('visits').where({ org_id: orgId }).where('created_at', '>=', week).select('source').count({ k: '*' }).groupBy('source'),
+    conv().where('c.created_at', '>=', week).whereNotNull('c.visitor_id').select('c.source').count({ k: '*' }).groupBy('c.source'),
+  ]);
+  const sources = {};
+  for (const r of visitRows) (sources[r.source || 'direct'] ||= { visits: 0, chats: 0 }).visits += Number(r.k);
+  for (const r of chatRows) (sources[r.source || 'direct'] ||= { visits: 0, chats: 0 }).chats += Number(r.k);
+
   res.json({
     stats: { open, pending, unassigned, new_today: newToday, resolved_today: resolvedToday, avg_first_response_secs: avgFirstResponse, visitors_online: online.length, agents_online: team.filter((t) => t.online).length },
-    waiting, websites, team, trend,
+    waiting, websites, team, trend, sources,
   });
 });
 

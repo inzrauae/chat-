@@ -11,6 +11,7 @@ import { runAutomations } from './automation.js';
 import { notifyOrgAdmins, notifyUser } from './notifications.js';
 import { sendVisitorPush } from './webpush.js';
 import { config } from '../config.js';
+import { classifySource } from '../lib/traffic.js';
 
 export const DEFAULT_WIDGET = {
   brand_color: '#2563eb', position: 'right', welcome_message: 'Hi there! 👋 How can we help you today?',
@@ -72,16 +73,27 @@ export async function markInstalled(website, pageUrl) {
 export async function identifyVisitor(website, { token, url, title, referrer, userAgent, ip, name, email }) {
   let visitor = token ? await db('visitors').where({ token_hash: sha256(token), website_id: website.id }).first() : null;
   let newToken = null;
+  // Where this visit came from (organic search, Google Ads, Facebook ads, social, direct…), see lib/traffic.js.
+  const src = classifySource({ url, referrer });
+  const landing = { source: src.source, source_detail: src.detail, utm_campaign: src.campaign, landing_url: url?.slice(0, 1000) || null };
+  let entry = false; // a new visit starts: record it for the traffic-source reports
   if (!visitor) {
     newToken = `vt_${randomString(32)}`;
     visitor = { id: uuid(), org_id: website.org_id, website_id: website.id, token_hash: sha256(newToken), ip: ip || null, user_agent: userAgent?.slice(0, 500) || null,
-      current_url: url?.slice(0, 1000) || null, current_title: title?.slice(0, 300) || null, referrer: referrer?.slice(0, 1000) || null, page_views: 1, visits: 1, last_seen_at: now(), created_at: now() };
+      current_url: url?.slice(0, 1000) || null, current_title: title?.slice(0, 300) || null, referrer: referrer?.slice(0, 1000) || null, page_views: 1, visits: 1, last_seen_at: now(), created_at: now(), ...landing };
     await db('visitors').insert(visitor);
+    entry = true;
   } else {
     const returning = visitor.last_seen_at && (Date.now() - new Date(visitor.last_seen_at).getTime()) > 30 * 60000;
+    // A new visit, or the same visitor arriving again from an ad or tagged link: update the source. A page-to-page click inside the site keeps it.
+    const reentry = returning || (!src.internal && src.source !== 'direct' && (src.source !== visitor.source || src.campaign !== visitor.utm_campaign));
     await db('visitors').where({ id: visitor.id }).update({ current_url: url?.slice(0, 1000) || visitor.current_url, current_title: title?.slice(0, 300) || visitor.current_title,
-      page_views: visitor.page_views + 1, visits: visitor.visits + (returning ? 1 : 0), last_seen_at: now(), ip: ip || visitor.ip });
+      page_views: visitor.page_views + 1, visits: visitor.visits + (returning ? 1 : 0), last_seen_at: now(), ip: ip || visitor.ip,
+      ...(reentry ? (src.internal ? {} : { ...landing, referrer: referrer?.slice(0, 1000) || null }) : {}) });
+    entry = reentry;
+    if (reentry && src.internal) Object.assign(landing, { source: visitor.source || 'direct', source_detail: visitor.source_detail, utm_campaign: visitor.utm_campaign });
   }
+  if (entry) await db('visits').insert({ id: uuid(), org_id: website.org_id, website_id: website.id, visitor_id: visitor.id, ...landing, created_at: now() });
   if (name || email) await updateVisitorIdentity(visitor, { name, email });
   return { visitor: await db('visitors').where({ id: visitor.id }).first(), token: newToken || token };
 }
@@ -142,7 +154,7 @@ async function openConversation(website, visitor, channel) {
   const conv = {
     id: uuid(), org_id: website.org_id, website_id: website.id, visitor_id: visitor.id, contact_id: visitor.contact_id, department_id: website.department_id,
     assigned_user_id: await chooseAgent(website.org_id, website.department_id), status: 'open', channel: agentsOnline ? channel : 'offline_form',
-    bot_active: !agentsOnline && hasFeature(ent, 'ai_chatbot'), tags: toJson([]), last_message_at: now(), created_at: now(),
+    bot_active: !agentsOnline && hasFeature(ent, 'ai_chatbot'), tags: toJson([]), last_message_at: now(), created_at: now(), source: visitor.source || null,
   };
   await db('conversations').insert(conv);
   return { conversation: conv, created: true };

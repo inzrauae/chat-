@@ -296,6 +296,16 @@ ${settingsTabs()}<div class="content ${flush ? 'flush' : ''}" id="content">${con
     const days = d.trend.map((t) => ({ label: new Date(t.from).toLocaleDateString([], { weekday: 'short' }), value: t.value }));
     const weekTotal = d.trend.reduce((a, t) => a + t.value, 0);
 
+    const trafficCard = (src) => {
+      const keys = Object.keys(SRC); const tot = (f) => keys.reduce((a, k) => a + (src[k]?.[f] || 0), 0);
+      const visits = tot('visits'); const chats = tot('chats'); const pct = (n) => (visits ? Math.round((n / visits) * 100) : 0);
+      const rows = keys.filter((k) => src[k]?.visits || src[k]?.chats).sort((a, b) => (src[b].visits - src[a].visits) || (src[b].chats - src[a].chats));
+      return `<div class="card sources-card"><h3>Traffic sources<a class="right small more" href="#/visitors">Last 7 days ${ic('arrow', 14)}</a></h3>
+<p class="muted chart-subtitle">${num(visits)} visit${visits === 1 ? '' : 's'} · ${num(chats)} chat${chats === 1 ? '' : 's'} from your websites</p>
+${visits ? `<div class="src-bar" role="img" aria-label="Share of visits by source">${keys.filter((k) => src[k]?.visits).map((k) => `<span class="src-${k}" style="flex:${src[k].visits}" title="${esc(SRC[k])}: ${num(src[k].visits)} visits (${pct(src[k].visits)}%)"></span>`).join('')}</div>` : ''}
+${rows.length ? `<table class="src-table"><thead><tr><th>Source</th><th>Visits</th><th>Share</th><th>Chats</th></tr></thead><tbody>${rows.map((k) => `<tr title="${esc(SRC_HELP[k])}"><td><i class="src-dot src-${k}"></i>${esc(SRC[k])}</td><td>${num(src[k].visits)}</td><td>${pct(src[k].visits)}%</td><td>${num(src[k].chats)}</td></tr>`).join('')}</tbody></table>`
+  : '<div class="empty">No visits recorded yet. Sources appear here as people visit your websites that have the chat widget.</div>'}</div>`;
+    };
     shell(`<div class="overview-design"><div class="hello"><div><span class="eyebrow">YOUR WORKSPACE, AT A GLANCE</span><h1>A little clarity. A lot of connection.</h1><p>${hello}, ${esc((S.me.name || '').split(' ')[0])}. Here's how your team is doing today.</p></div>
 <div class="right row"><span class="muted small" id="ovUpd">Live · updated just now</span><a class="btn" href="#/inbox">${ic('inbox')}Open inbox</a></div></div>
 <div class="kpis">
@@ -305,13 +315,14 @@ ${kpi('timer', 'Avg. first reply today', dur(st.avg_first_response_secs), st.avg
 ${kpi('headset', 'Team availability', num(st.agents_online), `${num(st.unassigned)} chats waiting for an agent`, { href: '#/team', alert: st.unassigned > 0 })}
 </div>
 <div class="ov"><div>
-<div class="card reply-card"><h3>Conversations needing a reply <span class="tag ${d.waiting.length ? 'warn' : 'ok'}">${d.waiting.length}</span><a class="right small more" href="#/inbox">View conversations${ic('arrow', 14)}</a></h3>
+<div class="card reply-card"><h3>Waiting for a reply <span class="tag ${d.waiting.length ? 'warn' : 'ok'}">${d.waiting.length}</span><a class="right small more" href="#/inbox">View all${ic('arrow', 14)}</a></h3>
 ${d.waiting.length ? `<div class="list">${d.waiting.map((w) => `<a href="#/inbox/${w.id}">${avatar(w.visitor_name || w.visitor_email || 'Visitor')}<div class="grow"><b>${esc(w.visitor_name || w.visitor_email || w.visitor_phone || 'Visitor')}</b><span>${esc(w.preview)}</span>
 <span class="sub">${ic('globe', 13)}${esc(w.website_name || '')}<i class="sep"></i>${w.assignee_name ? `${ic('user', 13)}${esc(w.assignee_name)}` : w.tg_assignee ? `${ic('send', 13)}${esc(w.tg_assignee)} (Telegram)` : '<b class="unas">Unassigned</b>'}</span></div>
 <span class="wait ${waitCls(w.since)}" title="Waiting since ${esc(new Date(w.since).toLocaleTimeString())}">${ic('clock', 12)}${ago(w.since)}</span></a>`).join('')}</div>`
     : `<div class="empty"><b>${ic('check', 28)}</b>All caught up. Every customer has an answer.</div>`}</div>
 <div class="card activity-card"><h3>Conversation activity<a class="right small more" href="#/analytics">Last 7 days ${ic('arrow', 14)}</a></h3><p class="muted chart-subtitle">${num(weekTotal)} new conversations across your workspace</p>${timeChart(days, { kind: 'line', color: 'var(--brand)', labelHead: 'Day', valueHead: 'New chats', height: innerWidth > 1000 ? 150 : 230 })}</div>
 </div><div>
+${trafficCard(d.sources || {})}
 <div class="card channels-card"><h3>Your websites<a class="right small more" href="#/websites">Manage${ic('arrow', 14)}</a></h3><p class="muted chart-subtitle">Live customer support across your websites</p>
 ${d.websites.length ? d.websites.map((w) => `<div class="site"><div class="fav${w.installed_at ? '' : ' warn'}">${ic(w.installed_at ? 'globe' : 'alert', 17)}</div><div class="grow" style="flex:1;min-width:0"><b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(w.name)}</b>
 <span class="small muted">${w.installed_at ? (w.visitors_online ? `<span style="color:var(--ok)">● ${w.visitors_online} online now</span>` : 'No visitors right now') : 'Widget not installed yet'}</span></div>
@@ -382,7 +393,7 @@ ${c.status !== 'closed' ? '<button class="btn ghost sm" id="close">Close</button
 <div class="composer"><textarea id="reply" rows="1" placeholder="${matchMedia('(max-width:900px)').matches ? 'Message' : 'Type a reply… (Enter to send, Shift+Enter for new line, / for canned responses)'}"></textarea><div class="row"><label class="inline small" style="margin:0"><input type="checkbox" id="note"> Internal note</label><span class="muted small" id="cannedhint"></span><button class="btn right" id="send" aria-label="Send">${ic('send', 16)}<span>Send</span></button></div></div>`;
     const social = { whatsapp: 'WhatsApp', messenger: 'Facebook Messenger', instagram: 'Instagram' }[c.channel];
     const facts = social ? [['Name', v.name], ['Channel', social], ['WhatsApp', v.phone], ['Email', v.email]].filter(([k, val]) => val || k === 'Name')
-      : [['Name', v.name], ['Email', v.email], ['WhatsApp', v.phone], ['Country', v.country], ['Online', d.visitor_online ? '🟢 yes' : 'no'], ['Current page', v.current_url], ['Referrer', v.referrer], ['Page views', v.page_views], ['Visits', v.visits], ['Browser', (v.user_agent || '').slice(0, 60)]];
+      : [['Name', v.name], ['Email', v.email], ['WhatsApp', v.phone], ['Country', v.country], ['Online', d.visitor_online ? '🟢 yes' : 'no'], ['Came from', v.source ? srcText(v) : null], ['Current page', v.current_url], ['Referrer', v.referrer], ['Page views', v.page_views], ['Visits', v.visits], ['Browser', (v.user_agent || '').slice(0, 60)]];
     document.getElementById('pside').innerHTML = `<h3>${social ? 'Customer' : 'Visitor'}</h3><div class="kv">${facts.map(([k, val]) => `<div><span>${k}</span><b>${esc(val ?? '—')}</b></div>`).join('')}</div>
 <h3 style="margin-top:16px">Tags</h3><input id="tags" value="${esc((c.tags || []).join(', '))}" placeholder="billing, vip">${d.contact ? `<p><a href="#/contacts/${d.contact.id}">Open CRM contact →</a></p>` : ''}
 ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}</p>` : ''}${v.id && can('manager') ? `<p><button class="btn ghost sm" id="ban">${v.banned ? 'Unban' : 'Ban'} visitor</button></p>` : ''}`;
@@ -431,6 +442,14 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
   }
 
   // ------------------------------------------------------------------ visitors
+  // Traffic sources (fixed order and color per source; see src/lib/traffic.js and the --src-* colors in app.css).
+  const SRC = { organic: 'Organic search', meta_ads: 'Facebook / Instagram ads', google_ads: 'Google Ads', social: 'Social media', other_ads: 'Other ads', email: 'Email', referral: 'Other websites', direct: 'Direct' };
+  const SRC_HELP = { organic: 'Found you on Google or another search engine', meta_ads: 'Clicked a paid Facebook or Instagram ad', google_ads: 'Clicked a Google ad', social: 'Clicked a link on Facebook, Instagram, WhatsApp, YouTube, TikTok…', other_ads: 'Clicked an ad on Bing, TikTok, LinkedIn or another network', email: 'Clicked a link in an email', referral: 'Clicked a link on another website', direct: 'Typed your address, used a bookmark, or the source is hidden' };
+  const srcKey = (k) => (SRC[k] ? k : 'direct');
+  const srcText = (v) => [SRC[srcKey(v.source)], v.source_detail && !/^(google ads|facebook)$/i.test(v.source_detail) ? v.source_detail : null, v.utm_campaign ? `campaign “${v.utm_campaign}”` : null].filter(Boolean).join(' · ');
+  const srcTag = (v) => { const k = srcKey(v.source); const sub = [v.source_detail && v.source_detail.toLowerCase() !== SRC[k].toLowerCase() ? v.source_detail : null, v.utm_campaign].filter(Boolean).join(' · ');
+    return `<span class="src" title="${esc(SRC_HELP[k])}"><i class="src-dot src-${k}"></i><span><b>${esc(SRC[k])}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</span></span>`; };
+
   views.visitors = async () => {
     const d = await api(O('/visitors'));
     if (S.view !== 'visitors') return; // left the page while loading
@@ -440,12 +459,15 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
     const alertsOn = localStorage.getItem('al_known_alert') !== 'off';
     const list = onlyKnown ? d.visitors.filter((v) => v.known) : d.visitors;
     const known = d.visitors.filter((v) => v.known).length;
+    const srcSummary = (vs) => { if (!vs.length) return ''; const c = {}; vs.forEach((v) => { const k = srcKey(v.source); c[k] = (c[k] || 0) + 1; });
+      return `<div class="src-chips" aria-label="Visitors online by source">${Object.keys(SRC).filter((k) => c[k]).map((k) => `<span class="src-chip" title="${esc(SRC_HELP[k])}"><i class="src-dot src-${k}"></i>${esc(SRC[k])} <b>${num(c[k])}</b></span>`).join('')}</div>`; };
     const who = (v) => `<div class="vname">${avatar(v.name || v.email || v.phone || 'Visitor', { online: true, cls: 'sm' })}<div class="who"><b>${esc(v.name || v.email || v.phone || `Visitor ${v.id.slice(0, 6)}`)}</b>${v.known ? `<span>${[v.phone, v.email && v.email !== v.name ? v.email : null].filter(Boolean).map(esc).join(' · ') || 'Known customer'}</span>` : `<span>${v.visits > 1 ? `Returning · visit ${num(v.visits)}` : 'New visitor'}</span>`}</div></div>`;
     const badges = (v) => [v.known ? `<span class="tag known">${ic('star', 12)}Known</span>` : '', v.chats ? `<span class="tag" title="Last chat ${esc(dt(v.last_chat_at))}">${ic('history', 12)}${num(v.chats)} chat${v.chats === 1 ? '' : 's'}</span>` : ''].join(' ');
     const acts = (v) => `<div class="vacts">${v.open_conversation_id ? `<a class="btn ghost sm" href="#/inbox/${v.open_conversation_id}">${ic('chat', 14)}Open chat</a>` : `<button class="btn sm" data-inv="${v.id}">${ic('chat', 14)}Invite to chat</button>`}${v.whatsapp_url ? `<a class="btn sm wa" href="${esc(v.whatsapp_url)}" target="_blank" rel="noopener" title="Message ${esc(v.phone)} on WhatsApp">${ic('whatsapp', 14)}WhatsApp</a>` : ''}${v.email ? `<a class="btn ghost sm" href="mailto:${esc(v.email)}" title="Email ${esc(v.email)}">${ic('mail', 14)}</a>` : ''}${v.contact_id ? `<a class="btn ghost sm" href="#/contacts/${v.contact_id}" title="Open CRM contact">${ic('user', 14)}</a>` : ''}</div>`;
     shell(`<div class="row"><h1>Live visitors</h1><span class="right muted">${d.visitors.length} online${known ? ` · ${known} known` : ''}${d.limit !== null ? ` · plan tracks up to ${num(d.limit)} concurrently` : ''}</span></div>
 <div class="row vfilter" style="margin-bottom:12px"><label class="inline small" style="margin:0"><input type="checkbox" id="vk" ${onlyKnown ? 'checked' : ''}> Known customers only</label><label class="inline small" style="margin:0"><input type="checkbox" id="va" ${alertsOn ? 'checked' : ''}> Sound when a known customer arrives</label></div>
-${table([['Visitor', who], ['', badges], ['Website', (v) => esc(sites[v.website_id] || '')], ['Current page', (v) => `<span title="${esc(v.current_url)}">${esc(v.current_title || v.current_url || '')}</span>`],
+${srcSummary(d.visitors)}
+${table([['Visitor', who], ['', badges], ['Came from', srcTag], ['Website', (v) => esc(sites[v.website_id] || '')], ['Current page', (v) => `<span class="vpage" title="${esc(v.current_url)}">${esc(v.current_title || (v.current_url || '').replace(/^https?:\/\/(www\.)?/, '').replace(/[?#].*$/, '') || '')}</span>`],
       ['Pages', 'page_views'], ['Online', (v) => ago(v.online_since ? new Date(v.online_since).toISOString() : null)], ['', acts]], list,
       { empty: onlyKnown && d.visitors.length ? 'None of the visitors online right now are known customers. Visitors become known when they share their name, email or WhatsApp number in the chat.' : 'No visitors are on your websites right now. This list updates in real time.' })}
 <p class="muted small">Visitors become <b>known</b> when they share their name, email or WhatsApp number in the chat. Anonymous visitors can only be reached with <b>Invite to chat</b> while they are on your website.</p>`);

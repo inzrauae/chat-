@@ -15,6 +15,7 @@ import * as m010 from './migrations/010_email_inbox.js';
 import * as m011 from './migrations/011_whatsapp.js';
 import * as m012 from './migrations/012_meta_messaging.js';
 import * as m013 from './migrations/013_wa_campaigns.js';
+import * as m014 from './migrations/014_traffic_sources.js';
 
 /** Live binding: every module imports `db` and sees the active connection. */
 export let db = null;
@@ -42,7 +43,7 @@ export function initDb(opts) {
   return db;
 }
 
-const migrations = { '001_core': m001, '002_telegram': m002, '003_telegram_assign': m003, '004_telegram_cards': m004, '005_telegram_focus': m005, '006_visitor_phone': m006, '007_message_sender_name': m007, '008_email_tracking': m008, '009_web_push': m009, '010_email_inbox': m010, '011_whatsapp': m011, '012_meta_messaging': m012, '013_wa_campaigns': m013 };
+const migrations = { '001_core': m001, '002_telegram': m002, '003_telegram_assign': m003, '004_telegram_cards': m004, '005_telegram_focus': m005, '006_visitor_phone': m006, '007_message_sender_name': m007, '008_email_tracking': m008, '009_web_push': m009, '010_email_inbox': m010, '011_whatsapp': m011, '012_meta_messaging': m012, '013_wa_campaigns': m013, '014_traffic_sources': m014 };
 const migrationSource = {
   getMigrations: async () => Object.keys(migrations),
   getMigrationName: (n) => n,

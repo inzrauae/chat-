@@ -1,0 +1,73 @@
+/**
+ * Traffic source of a website visit: where the visitor came from.
+ * Reads, in order: ad click IDs (gclid, fbclid…), UTM tags, then the referrer's domain.
+ *
+ * Sources: organic (search engines), google_ads, meta_ads (Facebook / Instagram ads), social (unpaid social media),
+ * other_ads (Bing, TikTok, LinkedIn… ads), email, referral (other websites), direct (typed in, bookmark, app with no referrer).
+ */
+export const SOURCES = ['organic', 'meta_ads', 'google_ads', 'social', 'other_ads', 'email', 'referral', 'direct'];
+
+const SEARCH = [/(^|\.)google\.[a-z.]+$/, /(^|\.)bing\.com$/, /(^|\.)yahoo\.[a-z.]+$/, /(^|\.)duckduckgo\.com$/, /(^|\.)yandex\.[a-z.]+$/, /(^|\.)baidu\.com$/,
+  /(^|\.)ecosia\.org$/, /(^|\.)search\.brave\.com$/, /(^|\.)startpage\.com$/, /(^|\.)naver\.com$/, /(^|\.)qwant\.com$/, /(^|\.)ask\.com$/, /(^|\.)aol\.com$/, /(^|\.)perplexity\.ai$/,
+  /(^|\.)chatgpt\.com$/, /(^|\.)com\.google\.android\.googlequicksearchbox$/];
+const SOCIAL = { facebook: /(^|\.)(facebook\.com|fb\.com|fb\.me|messenger\.com|com\.facebook\.(katana|orca|lite))$/, instagram: /(^|\.)(instagram\.com|com\.instagram\.android)$/,
+  whatsapp: /(^|\.)(whatsapp\.com|wa\.me|com\.whatsapp)$/, youtube: /(^|\.)(youtube\.com|youtu\.be)$/, tiktok: /(^|\.)tiktok\.com$/, linkedin: /(^|\.)(linkedin\.com|lnkd\.in)$/,
+  x: /(^|\.)(twitter\.com|x\.com|t\.co)$/, pinterest: /(^|\.)pinterest\.[a-z.]+$/, reddit: /(^|\.)reddit\.com$/, telegram: /(^|\.)(t\.me|telegram\.org|org\.telegram\.messenger)$/,
+  snapchat: /(^|\.)snapchat\.com$/, threads: /(^|\.)threads\.net$/, viber: /(^|\.)viber\.com$/ };
+const GOOGLE_ADS_HOSTS = /(^|\.)(googleadservices\.com|doubleclick\.net|googlesyndication\.com|syndicatedsearch\.goog)$/;
+const MAIL_HOSTS = /(^|\.)(mail\.google\.com|outlook\.live\.com|outlook\.office(365)?\.com|mail\.yahoo\.com|mail\.proton\.me|com\.google\.android\.gm)$/;
+const PAID = /^(cpc|ppc|paid|paidsocial|paid_social|paid-social|paidsearch|paid_search|display|cpm|ads?|banner|sponsored|retargeting)$/i;
+const META_NAMES = /^(facebook|fb|instagram|ig|meta|messenger|an|audience_network)$/i;
+const SOCIAL_MEDIUM = /^(social|social-network|social-media|sm|social network|social media|organic_social)$/i;
+
+const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, '').toLowerCase(); } catch { return ''; } };
+const params = (u) => { try { return new URL(u).searchParams; } catch { return new URLSearchParams(); } };
+const socialName = (h) => Object.keys(SOCIAL).find((k) => SOCIAL[k].test(h)) || null;
+const cut = (s, n = 200) => (s ? String(s).slice(0, n) : null);
+
+/**
+ * @param {{ url?: string, referrer?: string }} visit  landing page URL (with its query string) and document.referrer
+ * @returns {{ source: string, detail: string|null, campaign: string|null, internal: boolean }}
+ *   `internal` = the referrer is the same website and nothing else marks the visit: not a new entry, keep the previous source.
+ */
+export function classifySource({ url, referrer } = {}) {
+  const q = params(url);
+  const utmSource = (q.get('utm_source') || '').trim(); const utmMedium = (q.get('utm_medium') || '').trim();
+  const campaign = cut(q.get('utm_campaign') || q.get('campaign') || null);
+  const ref = host(referrer); const self = host(url);
+  const out = (source, detail) => ({ source, detail: cut(detail), campaign, internal: false });
+
+  // 1. Ad click IDs added automatically by the ad platforms.
+  if (q.get('gclid') || q.get('gbraid') || q.get('wbraid') || q.get('gad_source')) return out('google_ads', utmSource || 'Google Ads');
+  if (q.get('msclkid')) return out('other_ads', 'Microsoft (Bing) Ads');
+  if (q.get('ttclid')) return out('other_ads', 'TikTok Ads');
+  if (q.get('li_fat_id')) return out('other_ads', 'LinkedIn Ads');
+  if (q.get('twclid')) return out('other_ads', 'X (Twitter) Ads');
+
+  // 2. UTM tags set by the advertiser or in shared links.
+  if (utmSource || utmMedium) {
+    const src = utmSource.toLowerCase(); const med = utmMedium.toLowerCase();
+    if (PAID.test(med) || /ads?$/.test(src)) {
+      if (/^google|adwords/.test(src)) return out('google_ads', utmSource);
+      if (META_NAMES.test(src) || /^(facebook|instagram|meta)/.test(src)) return out('meta_ads', utmSource);
+      return out('other_ads', utmSource || utmMedium);
+    }
+    if (q.get('fbclid') && (META_NAMES.test(src) || !src)) return out('social', utmSource || 'facebook');
+    if (/e-?mail|newsletter/.test(med) || /e-?mail|newsletter|mailchimp|brevo|sendinblue|klaviyo/.test(src)) return out('email', utmSource || 'email');
+    if (SOCIAL_MEDIUM.test(med) || META_NAMES.test(src) || socialName(src) || Object.keys(SOCIAL).includes(src)) return out('social', utmSource);
+    if (med === 'organic' || SEARCH.some((r) => r.test(src)) || /^(google|bing|yahoo|duckduckgo)$/.test(src)) return out('organic', utmSource);
+    if (src) return out('referral', utmSource);
+  }
+
+  // 3. Facebook / Instagram add fbclid to every outgoing link (ads and normal posts alike); without UTM tags it is social.
+  if (q.get('fbclid')) return out('social', socialName(ref) || 'facebook');
+
+  // 4. The referring website.
+  if (!ref) return out('direct', null);
+  if (ref === self) return { source: 'direct', detail: null, campaign, internal: true };
+  if (GOOGLE_ADS_HOSTS.test(ref)) return out('google_ads', ref);
+  if (MAIL_HOSTS.test(ref)) return out('email', ref === 'com.google.android.gm' ? 'Gmail app' : ref);
+  if (SEARCH.some((r) => r.test(ref))) return out('organic', ref === 'com.google.android.googlequicksearchbox' ? 'Google app' : ref);
+  const s = socialName(ref); if (s) return out('social', s);
+  return out('referral', ref);
+}

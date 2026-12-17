@@ -348,3 +348,24 @@ a.kpi:hover{transform:none;box-shadow:none;border-color:var(--line-2)}
 .side{background:url('/sidebar-bg.svg?v=2') center top / 100% auto no-repeat,radial-gradient(ellipse at 0 0,#064e38,transparent 55%),linear-gradient(180deg,#003a2b,#00301f 70%,#002a1c);background-attachment:local}
 .side .brand{background:transparent;position:static}
 .side a:not(.on):not(.workspace-promo):hover{background:#ffffff12}
+
+/* Traffic sources: one fixed color per source (validated for color-blind separation; every use also shows the name). */
+:root{--src-organic:#008a17;--src-meta_ads:#257de0;--src-google_ads:#f2a600;--src-social:#ee7fac;--src-other_ads:#6a4ce2;--src-email:#00b894;--src-referral:#f47230;--src-direct:#8a948f}
+[data-theme=dark]{--src-organic:#0aac23;--src-meta_ads:#338ced;--src-google_ads:#d28e05;--src-social:#e24d8b;--src-other_ads:#9887ef;--src-email:#00a888;--src-referral:#e76624;--src-direct:#7d8a83}
+.src-organic{--c:var(--src-organic)}.src-meta_ads{--c:var(--src-meta_ads)}.src-google_ads{--c:var(--src-google_ads)}.src-social{--c:var(--src-social)}.src-other_ads{--c:var(--src-other_ads)}.src-email{--c:var(--src-email)}.src-referral{--c:var(--src-referral)}.src-direct{--c:var(--src-direct)}
+.src-dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--c);flex:none;margin-right:8px;vertical-align:-1px}
+.src{display:inline-flex;align-items:flex-start;gap:0;line-height:1.35}.src .src-dot{margin-top:4px}.src b{display:block;font-weight:600;white-space:nowrap}.src small{display:block;color:var(--muted);font-size:11.5px;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.src-chips{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}.src-chip{display:inline-flex;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:5px 12px;font-size:12.5px;gap:4px}.src-chip .src-dot{margin-right:4px}.src-chip b{margin-left:2px}
+.src-bar{display:flex;gap:2px;height:14px;border-radius:7px;overflow:hidden;margin:2px 0 14px;flex:none}.src-bar>span{background:var(--c);min-width:4px}
+.src-table{width:100%;border-collapse:collapse;font-size:13px}.src-table th{text-align:right;font-size:11px;font-weight:600;color:var(--muted);padding:0 0 6px;border-bottom:1px solid var(--line)}.src-table th:first-child,.src-table td:first-child{text-align:left}
+.src-table td{text-align:right;padding:7px 0;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums;color:var(--ink)}.src-table td:first-child{white-space:nowrap}.src-table tr:last-child td{border-bottom:0}.src-table th+th,.src-table td+td{padding-left:12px}
+
+/* Overview with traffic sources: activity (wide) + sources on top; replies, websites, team below. */
+.overview-design .sources-card{grid-area:sources}
+.overview-design .ov{grid-template-columns:repeat(3,minmax(0,1fr));grid-template-areas:'activity activity sources' 'replies channels team'}
+@media(max-width:1250px){.overview-design .ov{grid-template-columns:minmax(0,1.5fr) minmax(260px,1fr);grid-template-areas:'activity sources' 'replies channels' 'replies team'}}
+@media(min-width:1001px) and (max-width:1250px) and (min-height:600px){.overview-design .ov{grid-template-rows:minmax(0,1.2fr) minmax(0,.55fr) minmax(0,.55fr)}}
+@media(max-width:1000px){.overview-design .ov{grid-template-columns:1fr;grid-template-areas:'activity' 'sources' 'channels' 'replies' 'team'}}
+.vpage{display:block;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(min-width:1001px) and (min-height:600px){.overview-design .src-table td{padding:clamp(3px,.65vh,7px) 0}.overview-design .src-bar{margin-bottom:clamp(6px,1.2vh,14px)}}
+@media(max-width:1250px){.src-table td:first-child{white-space:normal;padding-left:18px;text-indent:-18px}.src-table th+th,.src-table td+td{padding-left:8px}}
