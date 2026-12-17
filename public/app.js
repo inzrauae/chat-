@@ -119,21 +119,28 @@
   ['pointerdown', 'keydown'].forEach((ev) => document.addEventListener(ev, unlockAudio, { capture: true, passive: true }));
   function chime(kind) {
     if (!soundOn() || !audioCtx) return;
-    const t0 = Date.now(); if (kind === 'in' && t0 - lastChime < 400) return; // new chat + its first message → one chime
+    const t0 = Date.now(); if (kind === 'in' && t0 - lastChime < 1500) return; // new chat + its first message → one chime (the sound lasts about a second)
     if (kind === 'in') lastChime = t0;
     try {
       const t = audioCtx.currentTime;
-      const notes = kind === 'out' ? [[660, 0, 0.08, 0.06]]
-        : kind === 'alert' ? [[784, 0, 0.12, 0.11], [988, 0.11, 0.12, 0.11], [1319, 0.22, 0.26, 0.11]] // 🔔 notification: three rising notes
-          : [[880, 0, 0.14, 0.12], [1320, 0.1, 0.22, 0.12]];
+      // Loud and clear: new chats and 🔔 notifications play twice, in a bright bell tone (main note + an octave above) through a limiter so it never crackles.
+      // The "sent" pop stays soft.
+      const out = audioCtx.createDynamicsCompressor(); out.threshold.value = -10; out.knee.value = 6; out.ratio.value = 12; out.attack.value = 0.002; out.release.value = 0.2;
+      const master = audioCtx.createGain(); master.gain.value = kind === 'out' ? 0.5 : 1; out.connect(master); master.connect(audioCtx.destination);
+      const ring = (notes, start) => notes.map(([f, at, len, vol]) => [f, start + at, len, vol]);
+      const notes = kind === 'out' ? [[660, 0, 0.09, 0.25]]
+        : kind === 'alert' ? [...ring([[784, 0, 0.16, 0.9], [988, 0.14, 0.16, 0.9], [1319, 0.28, 0.34, 0.9]], 0), ...ring([[784, 0, 0.16, 0.9], [988, 0.14, 0.16, 0.9], [1319, 0.28, 0.34, 0.9]], 0.75)]
+          : [...ring([[880, 0, 0.18, 0.9], [1320, 0.13, 0.3, 0.9]], 0), ...ring([[880, 0, 0.18, 0.9], [1320, 0.13, 0.3, 0.9]], 0.6)];
       for (const [freq, at, len, vol] of notes) {
-        const o = audioCtx.createOscillator(); const g = audioCtx.createGain();
-        o.type = 'sine'; o.frequency.value = freq;
-        g.gain.setValueAtTime(0.0001, t + at);
-        g.gain.exponentialRampToValueAtTime(vol, t + at + 0.012);
-        g.gain.exponentialRampToValueAtTime(0.0001, t + at + len);
-        o.connect(g); g.connect(audioCtx.destination);
-        o.start(t + at); o.stop(t + at + len + 0.03);
+        for (const [mult, type, share] of kind === 'out' ? [[1, 'sine', 1]] : [[1, 'triangle', 1], [2, 'sine', 0.35]]) {
+          const o = audioCtx.createOscillator(); const g = audioCtx.createGain();
+          o.type = type; o.frequency.value = freq * mult;
+          g.gain.setValueAtTime(0.0001, t + at);
+          g.gain.exponentialRampToValueAtTime(vol * share, t + at + 0.01);
+          g.gain.exponentialRampToValueAtTime(0.0001, t + at + len);
+          o.connect(g); g.connect(out);
+          o.start(t + at); o.stop(t + at + len + 0.03);
+        }
       }
     } catch {}
   }
