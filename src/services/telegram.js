@@ -109,6 +109,9 @@ export async function sendTest(orgId, id) {
 // ------------------------------------------------------------------ outbound: visitor → Telegram
 
 const visitorLabel = (v) => v?.name || v?.email || v?.phone || `Visitor ${String(v?.id || '').slice(0, 4).toUpperCase()}`;
+/** Chats that arrive through a messaging app are labelled with the website and the app, e.g. "possystem.lk · 🟢 WhatsApp". */
+const CHANNELS = { whatsapp: ['🟢', 'WhatsApp'], messenger: ['🔵', 'Messenger'], instagram: ['📸', 'Instagram'] };
+export const siteLabel = (siteName, channel) => { const c = CHANNELS[channel]; return [siteName || '—', c ? `${c[0]} ${c[1]}` : null].filter(Boolean).join(' · '); };
 
 const h = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const mention = (m) => (m?.tg_user_id ? `<a href="tg://user?id=${h(m.tg_user_id)}">${h(m.tg_name || m.tg_username || 'agent')}</a>` : h(m?.tg_username ? `@${m.tg_username}` : m?.tg_name || 'agent'));
@@ -157,7 +160,7 @@ async function openPrivateSession(integration, cfg, member, conv, ref, { intro =
   ]);
   const who = visitor?.name || visitorLabel(visitor);
   const label = (m) => (m.sender_type === 'visitor' ? `👤 ${who}` : m.sender_type === 'bot' ? '🤖 Assistant' : `🧑‍💼 ${m.sender_name || m.user_name || 'Agent'}`);
-  const lines = [`<b>${intro}</b> — chat #${ref}`, '', `<b>Customer:</b> ${h(who)}`, `<b>Website:</b> ${h(website?.name || '—')}`];
+  const lines = [`<b>${intro}</b> — chat #${ref}`, '', `<b>Customer:</b> ${h(who)}`, `<b>Website:</b> ${h(siteLabel(website?.name, conv.channel))}`];
   if (visitor?.email) lines.push(`<b>Email:</b> ${h(visitor.email)}`);
   if (visitor?.phone) lines.push(`<b>WhatsApp:</b> ${h(visitor.phone)}`);
   if (msgs.length) lines.push('', '<b>Conversation so far:</b>', ...msgs.reverse().map((m) => `${label(m)}: ${h(plainBody(m.body).slice(0, 300))}`));
@@ -192,9 +195,9 @@ async function buildCard(integration, conv, ref, message, { first = false } = {}
     db('websites').where({ id: conv.website_id, org_id: conv.org_id }).select('name', 'url').first(),
   ]);
   const lines = [
-    `<b>${first ? '🆕 NEW CHAT' : '📩 NEW CUSTOMER MESSAGE'}</b>`,
+    `<b>${first ? `🆕 NEW ${CHANNELS[conv.channel] ? `${CHANNELS[conv.channel][1].toUpperCase()} ` : ''}CHAT` : `📩 NEW ${CHANNELS[conv.channel] ? `${CHANNELS[conv.channel][1].toUpperCase()} ` : 'CUSTOMER '}MESSAGE`}</b>`,
     '',
-    `<b>Website:</b> ${h(website?.name || '—')}`,
+    `<b>Website:</b> ${h(siteLabel(website?.name, conv.channel))}`,
     `<b>Customer:</b> ${h(visitor?.name || visitorLabel(visitor))}`,
   ];
   if (visitor?.email) lines.push(`<b>Email:</b> ${h(visitor.email)}`);
@@ -214,7 +217,7 @@ export async function forwardToTelegram(orgId, conversation, message) {
   const toGroup = await deliverPrivately(list, conv, async (i, owner, ref) => {
     const site = await db('websites').where({ id: conv.website_id }).select('name').first();
     const v = conv.visitor_id ? await db('visitors').where({ id: conv.visitor_id }).first() : null;
-    return sendPrivate(i, i.cfg, owner.tg_user_id, conv, ref, `💬 <b>${h(v?.name || visitorLabel(v))}</b> · ${h(site?.name || '')} · #${ref}\n${h(String(message.body ?? '').slice(0, 3500))}`,
+    return sendPrivate(i, i.cfg, owner.tg_user_id, conv, ref, `💬 <b>${h(v?.name || visitorLabel(v))}</b> · ${h(siteLabel(site?.name, conv.channel))} · #${ref}\n${h(String(message.body ?? '').slice(0, 3500))}`,
       { html: true, messageId: message.id, reply_markup: privateKeyboard(ref) });
   });
   await sendToChats(toGroup, orgId, conv, async (i, ref) => buildCard(i, conv, ref, message, { first: visitorMsgs <= 1 }), { kind: 'message', messageId: message.id });
@@ -374,7 +377,7 @@ export async function handleUpdate(integration, update) {
     const list = await recentChats(integration, chatId);
     if (!list.length) return say(cfg, chatId, 'No open website chats in the last 24 hours.');
     const lines = [];
-    for (const c of list) lines.push(`#${await chatRef(integration.id, c.id)} ${convLabel(c)} · ${c.website_name || ''} — ${c.subject ? `"${String(c.subject).slice(0, 40)}"` : ''} ${(a => (a ? `👤 ${assigneeLabel(a)}` : '🟢 unassigned'))(await assignmentFor(integration.id, c.id))}`);
+    for (const c of list) lines.push(`#${await chatRef(integration.id, c.id)} ${convLabel(c)} · ${siteLabel(c.website_name, c.channel)} — ${c.subject ? `"${String(c.subject).slice(0, 40)}"` : ''} ${(a => (a ? `👤 ${assigneeLabel(a)}` : '🟢 unassigned'))(await assignmentFor(integration.id, c.id))}`);
     return say(cfg, chatId, `Open chats:\n${lines.join('\n')}\n\nUse /take 12 or /assign 12 @username (with the chat number).`);
   }
 

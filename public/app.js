@@ -8,6 +8,11 @@
   document.documentElement.dataset.theme = localStorage.getItem('al_theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
   // Avatar circle with initials, coloured consistently per name.
   const AV_COLORS = ['#6366f1', '#0ea5e9', '#14b8a6', '#f59e0b', '#ec4899', '#8b5cf6', '#22c55e', '#ef4444', '#06b6d4', '#a855f7'];
+  // Chats from messaging apps show the website and the app together, e.g. "possystem.lk · WhatsApp".
+  const CHANNEL = { whatsapp: ['wa', 'whatsapp', 'WhatsApp'], messenger: ['fb', 'messenger', 'Messenger'], instagram: ['ig', 'instagram', 'Instagram'] };
+  const siteTag = (siteName, channel, extra = '') => { const ch = CHANNEL[channel];
+    return ch ? `<span class="tag ${ch[0]}" title="${ch[2]} message to ${esc(siteName || 'your business')}">${ic(ch[1], 12)}${esc(siteName || '')}${siteName ? ' · ' : ''}${ch[2]}${extra}</span>`
+      : siteName ? `<span class="tag" title="Chat came from this website">${ic('globe', 12)}${esc(siteName)}</span>` : ''; };
   const avatar = (name, { img, online, cls = '' } = {}) => {
     const n = String(name || '?'); let hsh = 0; for (const ch of n) hsh = (hsh * 31 + ch.charCodeAt(0)) >>> 0;
     const ini = n.trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || '?';
@@ -69,11 +74,11 @@
       if (S.view === 'overview') { clearTimeout(S.ovT); S.ovT = setTimeout(() => views.overview().catch(() => {}), 800); }
       if (message.sender_type === 'visitor' && (!inInbox() || S.convId !== conversation.id)) {
         (isEmail ? S.unreadEmails : S.unreadConvs).add(conversation.id); navCounts();
-        if (!isEmail) notify(`New message${conversation.subject ? `: ${conversation.subject}` : ''}`, message.body);
+        if (!isEmail) notify(`New ${CHANNEL[conversation.channel] ? `${CHANNEL[conversation.channel][2]} ` : ''}message${conversation.subject ? `: ${conversation.subject}` : ''}`, message.body);
       }
     });
     s.on('conversation:new', (c) => {
-      if (c.channel !== 'email') { chime('in'); notify('New conversation', c.subject || 'A visitor started a chat'); }
+      if (c.channel !== 'email') { chime('in'); notify(`New ${CHANNEL[c.channel] ? `${CHANNEL[c.channel][2]} ` : ''}conversation`, c.subject || 'A visitor started a chat'); }
       if (inInbox()) refreshList();
     });
     s.on('conversation:updated', (c) => { if (inInbox()) { refreshList(); if (c.id === S.convId) openConversation(c.id, true); } });
@@ -357,7 +362,7 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
     const statusTag = { open: ['info', 'Open'], pending: ['warn', 'Pending'], closed: ['ok', 'Resolved'] };
     el.innerHTML = conversations.map((c) => { const name = c.visitor_name || c.visitor_email || 'Visitor'; const [k, l] = statusTag[c.status] || ['', c.status];
       return `<a href="#/${S.view === 'email' ? 'email' : 'inbox'}/${c.id}" class="${c.id === S.convId ? 'on' : ''}${S.unreadConvs.has(c.id) || S.unreadEmails.has(c.id) ? ' unread' : ''}">${avatar(name)}<div class="ct"><b><span>${esc(name)}</span><span class="muted small" style="font-weight:500">${ago(c.last_message_at)}</span></b>
-<div class="p">${esc(c.subject || 'New conversation')}</div><div class="meta"><span class="tag">${ic('globe', 12)}${esc(c.website_name || '')}</span>${c.status !== 'open' ? `<span class="tag ${k}">${l}</span>` : ''}<span class="tag ${c.assignee_name || c.tg_assignee ? '' : 'warn'}">${c.assignee_name ? `${ic('user', 12)}${esc(c.assignee_name)}` : c.tg_assignee ? `${ic('send', 12)}${esc(c.tg_assignee)}` : 'Unassigned'}</span>${c.bot_active ? `<span class="tag">${ic('bot', 12)}AI</span>` : ''}${c.channel === 'offline_form' ? `<span class="tag">${ic('mail', 12)}Offline</span>` : ''}${c.channel === 'email' ? `<span class="tag info">${ic('mail', 12)}Email</span>` : ''}${c.channel === 'whatsapp' ? `<span class="tag wa">${ic('whatsapp', 12)}WhatsApp</span>` : ''}${c.channel === 'messenger' ? `<span class="tag fb">${ic('messenger', 12)}Messenger</span>` : ''}${c.channel === 'instagram' ? `<span class="tag ig">${ic('instagram', 12)}Instagram</span>` : ''}</div></div></a>`; }).join('')
+<div class="p">${esc(c.subject || 'New conversation')}</div><div class="meta">${siteTag(c.website_name, c.channel)}${c.status !== 'open' ? `<span class="tag ${k}">${l}</span>` : ''}<span class="tag ${c.assignee_name || c.tg_assignee ? '' : 'warn'}">${c.assignee_name ? `${ic('user', 12)}${esc(c.assignee_name)}` : c.tg_assignee ? `${ic('send', 12)}${esc(c.tg_assignee)}` : 'Unassigned'}</span>${c.bot_active ? `<span class="tag">${ic('bot', 12)}AI</span>` : ''}${c.channel === 'offline_form' ? `<span class="tag">${ic('mail', 12)}Offline</span>` : ''}${c.channel === 'email' ? `<span class="tag info">${ic('mail', 12)}Email</span>` : ''}</div></div></a>`; }).join('')
       || (S.view === 'email'
         ? `<div class="empty"><b>${ic('mail', 28)}</b>No emails yet. Customer emails to your connected mailboxes appear here within a minute.<br><a href="#/integrations">Manage mailboxes</a></div>`
         : `<div class="empty"><b>${ic('inbox', 28)}</b>No conversations here. New chats from your websites appear instantly.</div>`);
@@ -370,7 +375,7 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
     S.memberNames = Object.fromEntries(team.map((m) => [m.user_id, m.name]));
     const c = d.conversation; const v = d.visitor || {};
     document.querySelectorAll('#clist a').forEach((a) => a.classList.toggle('on', a.getAttribute('href') === `#/inbox/${id}`));
-    document.getElementById('chat').innerHTML = `<div class="hd"><a href="#/inbox" class="btn ghost sm mobile-nav">←</a>${avatar(v.name || v.email || v.phone || 'Visitor', { cls: 'sm' })}<b>${esc(v.name || v.email || v.phone || 'Visitor')}</b>${tag(c.status)}${c.channel === 'email' ? `<span class="tag info" title="Replies are sent by email">${ic('mail', 12)}${esc(v.email || 'Email')}</span>` : ''}${c.channel === 'whatsapp' ? `<span class="tag wa" title="Replies are sent on WhatsApp. Free within 24 hours of the customer's last message.">${ic('whatsapp', 12)}WhatsApp ${esc(v.phone || '')}</span>` : ''}${c.channel === 'messenger' ? `<span class="tag fb" title="Replies are sent on Facebook Messenger, within 24 hours of the customer's last message.">${ic('messenger', 12)}Messenger</span>` : ''}${c.channel === 'instagram' ? `<span class="tag ig" title="Replies are sent as Instagram Direct messages, within 24 hours of the customer's last message.">${ic('instagram', 12)}Instagram</span>` : ''}${d.website?.name ? `<span class="tag" title="Chat came from this website">${ic('globe', 12)}${esc(d.website.name)}</span>` : ''}<span class="right"></span>
+    document.getElementById('chat').innerHTML = `<div class="hd"><a href="#/inbox" class="btn ghost sm mobile-nav">←</a>${avatar(v.name || v.email || v.phone || 'Visitor', { cls: 'sm' })}<b>${esc(v.name || v.email || v.phone || 'Visitor')}</b>${tag(c.status)}${c.channel === 'email' ? `<span class="tag info" title="Replies are sent by email">${ic('mail', 12)}${esc(v.email || 'Email')}</span>` : ''}${siteTag(d.website?.name, c.channel, c.channel === 'whatsapp' && v.phone ? ` ${esc(v.phone)}` : '')}<span class="right"></span>
 <select id="asg" style="width:auto"><option value="">Unassigned</option>${team.map((m) => `<option value="${m.user_id}" ${m.user_id === c.assigned_user_id ? 'selected' : ''}>${esc(m.name)}${m.online ? ' 🟢' : ''}</option>`).join('')}</select>
 ${has('chat_takeover') && can('manager') && c.assigned_user_id && c.assigned_user_id !== S.me.id ? '<button class="btn ghost sm" id="take">Take over</button>' : ''}
 ${c.status !== 'closed' ? '<button class="btn ghost sm" id="close">Close</button>' : '<button class="btn ghost sm" id="reopen">Reopen</button>'}</div>
