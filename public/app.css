@@ -343,3 +343,8 @@ a.kpi:hover{transform:none;box-shadow:none;border-color:var(--line-2)}
   .side a{padding:6px 13px}
   .side h6{margin-top:10px}
 }
+
+/* Sidebar background artwork: soft glows, flowing lines and faint chat bubbles. */
+.side{background:url('/sidebar-bg.svg?v=2') center top / 100% auto no-repeat,radial-gradient(ellipse at 0 0,#064e38,transparent 55%),linear-gradient(180deg,#003a2b,#00301f 70%,#002a1c);background-attachment:local}
+.side .brand{background:transparent;position:static}
+.side a:not(.on):not(.workspace-promo):hover{background:#ffffff12}
