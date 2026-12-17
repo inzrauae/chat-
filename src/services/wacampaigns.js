@@ -91,20 +91,35 @@ export async function createTemplate(orgId, input, actor) {
 }
 
 // ------------------------------------------------------------------ audience
-/** CRM contacts with a WhatsApp number who have not opted out, filtered by website and tags (any of them). One entry per number. */
+/**
+ * Clean audience filters: websites, lead stages and traffic sources (any of each; empty = all), tags (any),
+ * and contacts the user unticked. `website_id` is the older single-website form.
+ */
+export function normalizeAudience(a = {}) {
+  const list = (v, max = 50) => [...new Set((Array.isArray(v) ? v : []).map((x) => String(x).trim()).filter(Boolean))].slice(0, max);
+  const websiteIds = list([...(a.website_ids || []), ...(a.website_id ? [a.website_id] : [])]);
+  return { website_ids: websiteIds, stages: list(a.stages, 10), sources: list(a.sources, 20), tags: list(a.tags, 20), exclude: list(a.exclude, 20000) };
+}
+
+/** CRM contacts with a WhatsApp number who have not opted out, matching the filters. One entry per number. */
 export async function buildAudience(orgId, audience = {}) {
+  const a = normalizeAudience(audience);
   const q = db('contacts').where({ org_id: orgId }).whereNotNull('phone').where('phone', '!=', '');
-  if (audience.website_id) q.where({ website_id: audience.website_id });
-  const rows = await q.select('id', 'name', 'phone', 'tags', 'wa_opt_out');
-  const tags = (audience.tags || []).map((t) => t.toLowerCase());
-  const blocked = new Set(rows.filter((r) => r.wa_opt_out).map((r) => waDigits(r.phone)).filter(Boolean));
+  if (a.website_ids.length) q.whereIn('website_id', a.website_ids);
+  if (a.stages.length) q.whereIn(db.raw("coalesce(stage, 'new')"), a.stages);
+  if (a.sources.length) q.whereIn(db.raw("coalesce(source, 'direct')"), a.sources);
+  const rows = await q.select('id', 'name', 'phone', 'tags', 'wa_opt_out', 'website_id', 'stage', 'source').orderBy('created_at', 'desc');
+  // Anyone who replied STOP on any of their contact records is never messaged.
+  const blocked = new Set((await db('contacts').where({ org_id: orgId, wa_opt_out: true }).select('phone')).map((r) => waDigits(r.phone)).filter(Boolean));
+  const tags = a.tags.map((t) => t.toLowerCase());
+  const exclude = new Set(a.exclude);
   const out = new Map();
   for (const r of rows) {
-    if (r.wa_opt_out) continue;
+    if (r.wa_opt_out || exclude.has(r.id)) continue;
     if (tags.length && !fromJson(r.tags, []).some((t) => tags.includes(String(t).toLowerCase()))) continue;
     const phone = waDigits(r.phone);
     if (!phone || blocked.has(phone) || out.has(phone)) continue;
-    out.set(phone, { contact_id: r.id, phone, name: r.name || null });
+    out.set(phone, { contact_id: r.id, phone, name: r.name || null, website_id: r.website_id || null, stage: r.stage || 'new', source: r.source || 'direct' });
   }
   return [...out.values()];
 }
@@ -157,8 +172,8 @@ export async function createCampaign(orgId, input, actor) {
   const variables = (input.variables || []).map((v) => String(v ?? '').trim().slice(0, 500));
   if (variables.length < t.params || variables.slice(0, t.params).some((v) => !v)) throw badRequest(`Fill in all ${t.params} value${t.params === 1 ? '' : 's'} for the template's {{placeholders}}.`);
   if (t.header && ['IMAGE', 'VIDEO', 'DOCUMENT'].includes(t.header.format) && !/^https:\/\//.test(input.header_image_url || '')) throw badRequest(`This template has a ${t.header.format.toLowerCase()} header: paste a public https link to the file.`);
-  const audience = { tags: (input.tags || []).map((x) => String(x).trim()).filter(Boolean).slice(0, 20), website_id: input.website_id || null };
-  if (audience.website_id && !await db('websites').where({ org_id: orgId, id: audience.website_id }).first()) throw badRequest('Unknown website.');
+  const audience = normalizeAudience(input);
+  if (audience.website_ids.length && (await db('websites').where({ org_id: orgId }).whereIn('id', audience.website_ids)).length !== audience.website_ids.length) throw badRequest('Unknown website.');
   let scheduledAt = null;
   if (input.send === 'schedule') {
     const d = new Date(input.scheduled_at || '');
@@ -181,7 +196,7 @@ export async function startCampaign(orgId, id) {
   const people = await buildAudience(orgId, fromJson(c.audience, {}));
   if (!people.length) throw badRequest('No contacts match this audience. Contacts need a WhatsApp number and must not have replied STOP.');
   for (let i = 0; i < people.length; i += 200) {
-    await db('wa_campaign_recipients').insert(people.slice(i, i + 200).map((p) => ({ id: uuid(), org_id: orgId, campaign_id: id, ...p, status: 'queued' })));
+    await db('wa_campaign_recipients').insert(people.slice(i, i + 200).map((p) => ({ id: uuid(), org_id: orgId, campaign_id: id, contact_id: p.contact_id, phone: p.phone, name: p.name, status: 'queued' })));
   }
   await db('wa_campaigns').where({ id }).update({ status: 'sending', total_count: people.length, started_at: now(), last_error: null, updated_at: now() });
   kick();

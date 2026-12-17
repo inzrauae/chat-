@@ -616,6 +616,8 @@ const campaignSchema = z.object({
   name: z.string().max(200), integration_id: z.string().max(36), template_name: z.string().max(512), template_language: z.string().max(20),
   variables: z.array(z.string().max(500)).max(20).optional(), header_image_url: z.string().max(1000).optional().nullable(),
   tags: z.array(z.string().max(50)).max(20).optional(), website_id: z.string().max(36).optional().nullable(),
+  website_ids: z.array(z.string().max(36)).max(50).optional(), stages: z.array(z.string().max(20)).max(10).optional(),
+  sources: z.array(z.string().max(20)).max(20).optional(), exclude: z.array(z.string().max(36)).max(20000).optional(),
   send: z.enum(['now', 'schedule', 'draft']).optional(), scheduled_at: z.string().max(40).optional().nullable(), consent: z.boolean().optional(),
 });
 const templateSchema = z.object({
@@ -628,9 +630,13 @@ r.get(`${base}/wa-campaigns`, requireRole('manager'), async (req, res) => res.js
 r.get(`${base}/wa-campaigns/:id`, requireRole('manager'), async (req, res) => res.json(await wacampaigns.getCampaign(req.org.id, req.params.id)));
 r.post(`${base}/wa-campaigns`, requireRole('manager'), requireFeature('whatsapp'), async (req, res) => res.status(201).json(await wacampaigns.createCampaign(req.org.id, validate(campaignSchema, req.body), req.user)));
 r.post(`${base}/wa-campaigns/audience`, requireRole('manager'), async (req, res) => {
-  const b = validate(z.object({ tags: z.array(z.string().max(50)).max(20).optional(), website_id: z.string().max(36).optional().nullable() }), req.body);
+  const b = validate(z.object({ tags: z.array(z.string().max(50)).max(20).optional(), website_id: z.string().max(36).optional().nullable(),
+    website_ids: z.array(z.string().max(36)).max(50).optional(), stages: z.array(z.string().max(20)).max(10).optional(), sources: z.array(z.string().max(20)).max(20).optional() }), req.body);
+  // Everyone matching the filters (before any unticking), so the list can be reviewed before the campaign is created.
   const people = await wacampaigns.buildAudience(req.org.id, b);
-  res.json({ count: people.length, sample: people.slice(0, 5).map((p) => ({ name: p.name, phone: `+${p.phone}` })) });
+  const sites = Object.fromEntries((await db('websites').where({ org_id: req.org.id }).select('id', 'name')).map((w) => [w.id, w.name]));
+  res.json({ count: people.length, sample: people.slice(0, 5).map((p) => ({ name: p.name, phone: `+${p.phone}` })),
+    people: people.slice(0, 5000).map((p) => ({ id: p.contact_id, name: p.name, phone: `+${p.phone}`, website: sites[p.website_id] || null, stage: p.stage, source: p.source })) });
 });
 r.post(`${base}/wa-campaigns/:id/:action(start|pause|resume|cancel)`, requireRole('manager'), requireFeature('whatsapp'), async (req, res) => {
   res.json(req.params.action === 'start' ? await wacampaigns.startCampaign(req.org.id, req.params.id) : await wacampaigns.setCampaignState(req.org.id, req.params.id, req.params.action));

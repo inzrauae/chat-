@@ -784,6 +784,14 @@ ${table([['Name', 'name'], ['Description', 'description'], ['Members', (d) => t.
     document.querySelectorAll('[data-d]').forEach((x) => x.onclick = () => confirm('Delete?') && api(O(`/${path}/${x.dataset.d}`), { method: 'DELETE' }).then(go).catch(fail));
   }
   const siteOpts = async () => [['', 'All websites'], ...(await api(O('/websites'))).websites.map((w) => [w.id, w.name])];
+  /** A campaign audience in words, e.g. "possystem.lk · New lead, Interested · Google Ads · 2 left out". */
+  const audText = (a = {}, siteNames = {}) => {
+    const stageL = Object.fromEntries(STAGES);
+    const parts = [[...(a.website_ids || []), ...(a.website_id ? [a.website_id] : [])].map((id) => siteNames[id] || 'a website').join(', '),
+      (a.stages || []).map((s) => stageL[s] || s).join(', '), (a.sources || []).map((s) => SRC[s] || s).join(', '),
+      (a.tags || []).length ? `tagged ${a.tags.join(', ')}` : '', (a.exclude || []).length ? `${a.exclude.length} left out` : ''].filter(Boolean);
+    return parts.length ? parts.join(' · ') : 'All contacts with WhatsApp';
+  };
 
   // ------------------------------------------------------------------ WhatsApp marketing campaigns
   const CSTATUS = { draft: ['', 'Draft'], scheduled: ['info', 'Scheduled'], sending: ['info', 'Sending'], paused: ['warn', 'Paused'], done: ['ok', 'Completed'], cancelled: ['', 'Cancelled'] };
@@ -796,7 +804,7 @@ ${table([['Name', 'name'], ['Description', 'description'], ['Members', (d) => t.
   views.wacampaigns = async (param) => {
     if (param === 'templates') return waTemplates();
     if (param) return waCampaign(param);
-    const d = await api(O('/wa-campaigns'));
+    const [d, siteNames] = await Promise.all([api(O('/wa-campaigns')), siteOpts().then((o) => Object.fromEntries(o)).catch(() => ({}))]);
     if (S.view !== 'wacampaigns') return;
     const head = `<div class="row"><h1>${ic('whatsapp', 22)} WhatsApp campaigns</h1><span class="right"></span>${d.numbers.length ? `<a class="btn ghost" href="#/wacampaigns/templates">${ic('quote', 16)}Templates</a> <button class="btn ghost" id="wc-imp">${ic('users', 16)}Import contacts</button> <button class="btn" id="wc-new">${ic('plus', 16)}New campaign</button>` : ''}</div>`;
     if (!d.available) return shell(`${head}<div class="card"><p>WhatsApp campaigns are included in the Business plan. <a href="#/billing">Upgrade →</a></p></div>`);
@@ -804,7 +812,7 @@ ${table([['Name', 'name'], ['Description', 'description'], ['Members', (d) => t.
     const totals = d.items.reduce((a, c) => { for (const k of ['sent', 'delivered', 'read', 'replied']) a[k] += c[`${k}_count`]; return a; }, { sent: 0, delivered: 0, read: 0, replied: 0 });
     shell(`${head}
 <div class="grid g4 wa-stats" style="margin-bottom:14px">${stat('Messages sent', num(totals.sent))}${stat('Delivered', num(totals.delivered), pct(totals.delivered, totals.sent))}${stat('Read', num(totals.read), pct(totals.read, totals.delivered))}${stat('Replied', num(totals.replied), pct(totals.replied, totals.delivered))}</div>
-${table([['Campaign', (c) => `<b>${esc(c.name)}</b><div class="muted small">${esc(c.template_name)} · ${esc((c.audience.tags || []).join(', ') || 'all contacts')}</div>`], ['Status', (c) => `${ctag(c.status)}${c.last_error ? ` <span class="tag bad" title="${esc(c.last_error)}">${ic('alert', 12)}</span>` : ''}`],
+${table([['Campaign', (c) => `<b>${esc(c.name)}</b><div class="muted small">${esc(c.template_name)} · ${esc(audText(c.audience, siteNames))}</div>`], ['Status', (c) => `${ctag(c.status)}${c.last_error ? ` <span class="tag bad" title="${esc(c.last_error)}">${ic('alert', 12)}</span>` : ''}`],
       ['Progress', (c) => c.total_count ? `${meterHtml(c.sent_count + c.failed_count, c.total_count)}` : c.status === 'scheduled' ? `<span class="small">${esc(dt(c.scheduled_at))}</span>` : '—'],
       ['Delivered', (c) => `${num(c.delivered_count)} <span class="muted small">${pct(c.delivered_count, c.sent_count)}</span>`], ['Read', (c) => `${num(c.read_count)} <span class="muted small">${pct(c.read_count, c.delivered_count)}</span>`],
       ['Replied', (c) => `${num(c.replied_count)}`], ['Failed', (c) => (c.failed_count ? `<span class="err">${num(c.failed_count)}</span>` : '0')], ['Created', (c) => date(c.created_at)]], d.items,
@@ -834,9 +842,13 @@ ${table([['Campaign', (c) => `<b>${esc(c.name)}</b><div class="muted small">${es
 <label>Send from<select name="integration_id">${numbers.map((n) => `<option value="${n.id}">${esc(numLabel(n))}</option>`).join('')}</select></label>
 <label>Message template<select name="tpl" required><option value="">Loading templates…</option></select><span class="muted small" style="font-weight:400">Only templates Meta has approved can be sent. <a href="#/wacampaigns/templates">Manage templates</a></span></label>
 <div id="nc-prev" class="wa-prev" hidden></div><div id="nc-vars"></div>
-<label>Audience: contacts tagged (comma separated, empty = all contacts with a WhatsApp number)<input name="tags" placeholder="pos customers, vip"></label>
-<label>Website<select name="website_id">${sites.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('')}</select></label>
+<fieldset class="aud"><legend>Who gets it</legend><p class="muted small">Numbers come from your contacts automatically (website chats, WhatsApp chats and imports). Pick filters, nothing picked = everyone.</p>
+<div class="aud-row"><span>Website</span><div class="aud-chips" data-k="website_ids">${sites.filter(([v]) => v).map(([v, l]) => `<button type="button" data-v="${esc(v)}">${esc(l)}</button>`).join('')}</div></div>
+<div class="aud-row"><span>Lead stage</span><div class="aud-chips" data-k="stages">${STAGES.map(([v, l]) => `<button type="button" data-v="${v}">${esc(l)}</button>`).join('')}</div></div>
+<div class="aud-row"><span>Came from</span><div class="aud-chips" data-k="sources">${Object.entries(SRC).map(([v, l]) => `<button type="button" data-v="${v}"><i class="src-dot src-${v}"></i>${esc(l)}</button>`).join('')}</div></div>
+<label>Tags <span class="muted small" style="font-weight:400">(optional, comma separated)</span><input name="tags" placeholder="pos customers, vip"></label>
 <p class="small" id="nc-count">Counting contacts…</p>
+<details id="nc-list" hidden><summary>See the numbers and untick anyone you don't want to message</summary><div class="aud-tools"><button type="button" class="btn ghost sm" data-tick="all">Tick all</button><button type="button" class="btn ghost sm" data-tick="none">Untick all</button></div><div class="aud-list"></div></details></fieldset>
 <label>When<select name="send"><option value="now">Send now</option><option value="schedule">Schedule for later</option><option value="draft">Save as draft</option></select></label>
 <label id="nc-when" hidden>Date and time<input name="scheduled_at" type="datetime-local"></label>
 <label class="inline"><input type="checkbox" name="consent"> These customers agreed to receive WhatsApp messages from us</label>
@@ -858,12 +870,29 @@ ${table([['Campaign', (c) => `<b>${esc(c.name)}</b><div class="muted small">${es
         } catch (e) { f.tpl.innerHTML = `<option value="">${esc(e.message)}</option>`; }
         drawVars();
       };
+      // Audience: filter chips (none picked = all), then a list of the matching numbers that can be unticked one by one.
+      const picked = (k) => [...body.querySelectorAll(`.aud-chips[data-k="${k}"] button.on`)].map((b) => b.dataset.v);
+      const filters = () => ({ website_ids: picked('website_ids'), stages: picked('stages'), sources: picked('sources'), tags: f.tags.value.split(',').map((x) => x.trim()).filter(Boolean) });
+      const excluded = new Set(); let people = [];
+      const STAGE_L = Object.fromEntries(STAGES);
+      const showCount = () => {
+        const el = body.querySelector('#nc-count'); const n = people.filter((p) => !excluded.has(p.id)).length;
+        el.innerHTML = people.length ? `<b>${num(n)}</b> of ${num(people.length)} contact${people.length === 1 ? '' : 's'} will receive this${excluded.size ? ` <span class="muted">(${num(people.length - n)} unticked)</span>` : ''}` : '<span class="err">No contacts match these filters. Change the filters or import numbers.</span>';
+      };
+      const drawList = () => {
+        const box = body.querySelector('#nc-list'); box.hidden = !people.length;
+        box.querySelector('.aud-list').innerHTML = `<table class="aud-table"><thead><tr><th></th><th>Name</th><th>WhatsApp</th><th>Website</th><th>Stage</th><th>Came from</th></tr></thead><tbody>${people.map((p) => `<tr><td><input type="checkbox" data-id="${esc(p.id)}"${excluded.has(p.id) ? '' : ' checked'} aria-label="Send to ${esc(p.name || p.phone)}"></td><td>${esc(p.name || '—')}</td><td>${esc(p.phone)}</td><td>${esc(p.website || '—')}</td><td>${esc(STAGE_L[p.stage] || p.stage)}</td><td><i class="src-dot src-${esc(p.source)}"></i>${esc(SRC[p.source] || p.source)}</td></tr>`).join('')}</tbody></table>`;
+        box.querySelectorAll('input[data-id]').forEach((i) => i.onchange = () => { if (i.checked) excluded.delete(i.dataset.id); else excluded.add(i.dataset.id); showCount(); });
+        showCount();
+      };
+      body.querySelectorAll('[data-tick]').forEach((b) => b.onclick = () => { if (b.dataset.tick === 'all') excluded.clear(); else people.forEach((p) => excluded.add(p.id)); drawList(); });
       let ct; const count = () => { clearTimeout(ct); ct = setTimeout(async () => {
-        const r = await api(O('/wa-campaigns/audience'), { method: 'POST', body: { tags: f.tags.value.split(',').map((x) => x.trim()).filter(Boolean), website_id: f.website_id.value || null } }).catch(() => null);
-        const el = body.querySelector('#nc-count'); if (!r || !el) return;
-        el.innerHTML = r.count ? `<b>${num(r.count)}</b> contact${r.count === 1 ? '' : 's'} will receive this${r.sample.length ? ` <span class="muted">(${r.sample.map((p) => esc(p.name || p.phone)).join(', ')}${r.count > r.sample.length ? '…' : ''})</span>` : ''}` : '<span class="err">No contacts match. Import numbers or change the tags.</span>';
+        const r = await api(O('/wa-campaigns/audience'), { method: 'POST', body: filters() }).catch(() => null);
+        if (!r || !body.querySelector('#nc-count')) return;
+        people = r.people || []; drawList();
       }, 300); };
-      f.integration_id.onchange = loadTpls; f.tpl.onchange = drawVars; f.tags.oninput = count; f.website_id.onchange = count;
+      body.querySelectorAll('.aud-chips button').forEach((b) => b.onclick = () => { b.classList.toggle('on'); b.setAttribute('aria-pressed', b.classList.contains('on')); count(); });
+      f.integration_id.onchange = loadTpls; f.tpl.onchange = drawVars; f.tags.oninput = count;
       f.send.onchange = () => { body.querySelector('#nc-when').hidden = f.send.value !== 'schedule'; };
       loadTpls(); count();
       f.onsubmit = async (e) => {
@@ -871,7 +900,7 @@ ${table([['Campaign', (c) => `<b>${esc(c.name)}</b><div class="muted small">${es
         const btn = f.querySelector('button'); btn.disabled = true;
         try {
           const c = await api(O('/wa-campaigns'), { method: 'POST', body: { name: f.elements.name.value, integration_id: f.integration_id.value, template_name: t.name, template_language: t.language, variables: vals(),
-            header_image_url: f.header_image_url?.value || null, tags: f.tags.value.split(',').map((x) => x.trim()).filter(Boolean), website_id: f.website_id.value || null,
+            header_image_url: f.header_image_url?.value || null, ...filters(), exclude: [...excluded].filter((id) => people.some((p) => p.id === id)),
             send: f.send.value, scheduled_at: f.send.value === 'schedule' && f.scheduled_at.value ? new Date(f.scheduled_at.value).toISOString() : null, consent: f.consent.checked } });
           close(); toast(c.status === 'sending' ? `📣 Sending to ${num(c.total_count)} customers` : c.status === 'scheduled' ? 'Campaign scheduled' : 'Draft saved');
           location.hash = `#/wacampaigns/${c.id}`;
@@ -881,7 +910,7 @@ ${table([['Campaign', (c) => `<b>${esc(c.name)}</b><div class="muted small">${es
   }
 
   async function waCampaign(id) {
-    const { campaign: c, recipients } = await api(O(`/wa-campaigns/${id}`));
+    const [{ campaign: c, recipients }, siteNames] = await Promise.all([api(O(`/wa-campaigns/${id}`)), siteOpts().then((o) => Object.fromEntries(o)).catch(() => ({}))]);
     if (S.view !== 'wacampaigns') return;
     const acts = [['draft', 'start', 'Start sending', 'btn'], ['scheduled', 'start', 'Send now', 'btn'], ['sending', 'pause', 'Pause', 'btn ghost'], ['paused', 'resume', 'Resume', 'btn'],
       ['draft|scheduled|sending|paused', 'cancel', 'Cancel', 'btn ghost']].filter(([st]) => st.split('|').includes(c.status)).map(([, a, l, k]) => `<button class="${k} sm" data-act="${a}">${l}</button>`).join(' ');
@@ -891,7 +920,7 @@ ${table([['Campaign', (c) => `<b>${esc(c.name)}</b><div class="muted small">${es
 ${c.last_error ? `<div class="card" style="border-color:var(--bad)"><p class="err" style="margin:0">${ic('alert', 14)} ${esc(c.last_error)}</p></div>` : ''}
 <div class="grid g4 wa-stats" style="margin:12px 0">${stat('Sent', `${num(sent)}<span class="muted small" style="font-weight:500"> / ${num(c.total_count)}</span>`, c.failed_count ? `${num(c.failed_count)} failed` : '')}${stat('Delivered', num(c.delivered_count), pct(c.delivered_count, sent))}${stat('Read', num(c.read_count), pct(c.read_count, c.delivered_count))}${stat('Replied', num(c.replied_count), `${pct(c.replied_count, c.delivered_count)} · replies arrive in the Inbox`)}</div>
 <div class="grid g2"><div class="card"><h3>Message</h3><div class="wa-prev">${fillPreview(c.template_body, c.variables)}</div>${c.header_image_url ? `<p class="small">Header: <a href="${esc(c.header_image_url)}" target="_blank" rel="noopener">${esc(c.header_image_url)}</a></p>` : ''}</div>
-<div class="card"><h3>Details</h3><div class="kv">${[['Template', `${c.template_name} (${c.template_language})`], ['Audience', (c.audience.tags || []).length ? `Tagged ${c.audience.tags.join(', ')}` : 'All contacts with WhatsApp'], ['Scheduled', c.scheduled_at ? dt(c.scheduled_at) : null], ['Started', c.started_at ? dt(c.started_at) : null], ['Finished', c.finished_at ? dt(c.finished_at) : null]].filter(([, v]) => v).map(([k, v]) => `<div><span>${k}</span><b>${esc(v)}</b></div>`).join('')}</div></div></div>
+<div class="card"><h3>Details</h3><div class="kv">${[['Template', `${c.template_name} (${c.template_language})`], ['Audience', audText(c.audience, siteNames)], ['Scheduled', c.scheduled_at ? dt(c.scheduled_at) : null], ['Started', c.started_at ? dt(c.started_at) : null], ['Finished', c.finished_at ? dt(c.finished_at) : null]].filter(([, v]) => v).map(([k, v]) => `<div><span>${k}</span><b>${esc(v)}</b></div>`).join('')}</div></div></div>
 <h3 style="margin-top:18px">Recipients</h3>
 ${table([['Customer', (r) => `<b>${esc(r.name || '—')}</b><div class="muted small">+${esc(r.phone)}</div>`], ['Status', (r) => `${ctag(r.status, RSTATUS)}${r.replied_at ? ` <span class="tag wa">${ic('chat', 12)}Replied</span>` : ''}`], ['Sent', (r) => (r.sent_at ? ago(r.sent_at) : '—')], ['Note', (r) => (r.error ? `<span class="err small">${esc(r.error)}</span>` : '')]], recipients,
       { empty: c.status === 'draft' || c.status === 'scheduled' ? 'Recipients are chosen when the campaign starts.' : 'No recipients.' })}`);

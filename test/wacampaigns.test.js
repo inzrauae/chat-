@@ -133,3 +133,28 @@ test('waDigits turns local and international numbers into WhatsApp format', () =
   assert.equal(camp.waDigits('+1 555 123 4567'), '15551234567');
   assert.equal(camp.waDigits('abc'), null);
 });
+
+test('whatsapp campaigns: audience filters by website, lead stage and source, and unticked contacts are left out', async () => {
+  const t = await newTenant('CampF');
+  await subscribe(t, 'business');
+  const pos = (await addWebsite(t, 'possystem.lk')).body.website;
+  const sms = (await addWebsite(t, 'e-sms.lk')).body.website;
+  await t.api('post', '/contacts/import').send({ text: '0771000001, Pos New\n0771000002, Pos Won', website_id: pos.id });
+  await t.api('post', '/contacts/import').send({ text: '0771000003, Sms Lead', website_id: sms.id });
+  const byName = async (n) => c.db('contacts').where({ org_id: t.org.id, name: n }).first();
+  await c.db('contacts').where({ id: (await byName('Pos Won')).id }).update({ stage: 'won', source: 'google_ads' });
+  await c.db('contacts').where({ id: (await byName('Sms Lead')).id }).update({ stage: 'interested', source: 'organic' });
+  const aud = async (b) => (await t.api('post', '/wa-campaigns/audience').send(b)).body;
+
+  assert.equal((await aud({})).count, 3, 'no filters = everyone with a number');
+  assert.equal((await aud({ website_ids: [pos.id] })).count, 2);
+  assert.equal((await aud({ website_ids: [pos.id, sms.id] })).count, 3);
+  assert.deepEqual((await aud({ stages: ['new'] })).people.map((p) => p.name), ['Pos New'], 'contacts without a stage count as new leads');
+  assert.equal((await aud({ website_ids: [sms.id], stages: ['interested'] })).count, 1);
+  assert.equal((await aud({ sources: ['google_ads'] })).people[0].website, 'possystem.lk');
+  assert.equal((await aud({ sources: ['direct'] })).count, 1, 'contacts without a source count as direct');
+
+  const people = await camp.buildAudience(t.org.id, { website_ids: [pos.id], exclude: [(await byName('Pos New')).id] });
+  assert.deepEqual(people.map((p) => p.name), ['Pos Won'], 'unticked contact is not messaged');
+  assert.deepEqual(camp.normalizeAudience({ website_id: pos.id, tags: ['a', 'a'] }).website_ids, [pos.id], 'old single-website campaigns still work');
+});
