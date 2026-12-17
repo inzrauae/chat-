@@ -306,3 +306,40 @@ a.kpi:hover{transform:none;box-shadow:none;border-color:var(--line-2)}
 @media(max-width:1000px){.ov{grid-template-columns:1fr}.top{padding:0 16px}.content{padding:22px}.hello .right{margin-left:0}.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:640px){.content{padding:17px}.top{height:62px;gap:6px}.hello h1{font-size:28px}.hello p{font-size:13px}.hello .right{width:100%;justify-content:space-between}.kpi{padding:17px;min-height:0}.kpi .kv{font-size:29px}.card{padding:18px}.eyebrow{font-size:9px}.kpis{gap:11px}.card h3{font-size:16px}.overview-design .more{font-size:11px}}
 @media(max-width:900px){.grid.g4.wa-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.wa-stats .stat{padding:12px 14px}.wa-stats .stat b{font-size:22px}}
+
+/* Fit to screen: the overview fills one screen on laptops and desktops (no page scroll), the sidebar fits without scrolling. */
+.overview-design .ov>div,.overview-design .ov>div:first-child{display:contents}
+.overview-design .ov{row-gap:20px}
+@media(min-width:1001px) and (min-height:600px){
+  .content:has(>.overview-design){display:flex;flex-direction:column;padding:clamp(14px,2.6vh,30px) clamp(18px,2vw,30px)}
+  .overview-design{flex:1;min-height:0;width:100%;display:flex;flex-direction:column}
+  .overview-design .hello{flex:none;margin-bottom:clamp(10px,2.2vh,27px);padding-top:0}
+  .overview-design .hello h1{font-size:clamp(22px,3.3vh,35px)}
+  .overview-design .hello p{margin-top:clamp(2px,.8vh,9px)}
+  .overview-design .hello .btn{padding:clamp(8px,1.2vh,12px) 18px}
+  .overview-design .kpis{flex:none;margin-bottom:clamp(10px,2.2vh,22px);gap:clamp(10px,1.3vw,17px)}
+  .overview-design .kpi{min-height:0;padding:clamp(12px,2vh,22px) clamp(14px,1.4vw,20px)}
+  .overview-design .kpi .kv{font-size:clamp(22px,3.3vh,33px);margin:clamp(0px,.4vh,4px) 0}
+  .overview-design .ov{flex:1;min-height:0;grid-template-rows:minmax(0,1.2fr) minmax(0,1fr);gap:clamp(10px,2.2vh,20px)}
+  .overview-design .ov .card{display:flex;flex-direction:column;min-height:0;overflow-y:auto;padding:clamp(14px,2.2vh,23px)}
+  .overview-design .ov .card>h3{flex:none;margin-bottom:clamp(6px,1.2vh,16px)}
+  .overview-design .ov .chart-subtitle{flex:none;margin:-4px 0 clamp(6px,1.4vh,20px)}
+  .overview-design .activity-card{overflow:hidden}
+  .overview-design .activity-card .chart{flex:1 1 0;min-height:60px;max-height:none;height:auto}
+  .overview-design .activity-card details{flex:none;margin-top:6px}
+  .overview-design .list>a,.overview-design .list>div{padding:clamp(8px,1.3vh,14px) 0}
+  .overview-design .site{padding:clamp(9px,1.5vh,17px) 0}
+}
+@media(min-width:1001px) and (max-height:900px){
+  .side .brand{padding:18px 8px 16px}
+  .side a{padding:8px 13px;margin:1px 0}
+  .side h6{margin:14px 10px 4px}
+  .side a.workspace-promo{display:none}
+  .sidebar-bottom{padding-top:12px}
+  .side a.sidebar-profile{margin-top:0;padding-top:12px}
+  .top{height:62px}
+}
+@media(min-width:1001px) and (max-height:700px){
+  .side a{padding:6px 13px}
+  .side h6{margin-top:10px}
+}
