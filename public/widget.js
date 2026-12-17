@@ -165,9 +165,8 @@
       '<div class="offline" style="display:none"></div>' +
       '<form class="pre" novalidate><div class="card"><h3>👋 Welcome!</h3><p>Please tell us who you are so we can reply to you, even if you leave this page.</p>' +
       '<label>Your name</label><input name="name" autocomplete="name" maxlength="200" placeholder="e.g. Nimal Perera">' +
-      '<label>Email <span>(optional if WhatsApp given)</span></label><input name="email" type="email" autocomplete="email" maxlength="200" placeholder="you@example.com">' +
-      '<div class="or">or</div>' +
-      '<label>WhatsApp number</label><div class="wa">' + ICON.wa + '<input name="phone" type="tel" autocomplete="tel" maxlength="30" placeholder="+94 77 123 4567"></div>' +
+      '<label>WhatsApp or mobile number</label><div class="wa">' + ICON.wa + '<input name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="30" placeholder="077 123 4567" required></div>' +
+      '<label>Email <span>(optional)</span></label><input name="email" type="email" autocomplete="email" maxlength="200" placeholder="you@example.com">' +
       '<div class="err" role="alert"></div><button type="submit">Start chat</button><div class="priv">🔒 We only use this to reply to you.</div></div></form>' +
       '<div class="body" aria-live="polite"></div>' +
       '<div class="typing" aria-live="polite"><span class="dots"><i></i><i></i><i></i></span><span class="tn"></span></div>' +
@@ -236,10 +235,15 @@
     if (name) els.body.scrollTop = els.body.scrollHeight;
   }
 
-  /** First-time visitors (no name + email/WhatsApp yet, no chat yet) fill a short form before chatting. */
+  /** First-time visitors (no name + WhatsApp/mobile number yet, no chat yet) fill a short form before chatting. Email is optional. */
   function needPrechat() {
     var v = state.visitor || {};
-    return state.cfg.prechat_form !== false && !(v.name && (v.email || v.phone)) && !state.messages.length;
+    return state.cfg.prechat_form !== false && !(v.name && v.phone) && !state.messages.length;
+  }
+  /** A returning visitor who already told us their name or email only has to add their number. */
+  function prefillPre() {
+    var v = state.visitor || {}; if (!els.pre) return;
+    ['name', 'email', 'phone'].forEach(function (n) { var i = els.pre.querySelector('[name=' + n + ']'); if (i && !i.value && v[n]) i.value = v[n]; });
   }
   function submitPrechat() {
     var f = els.pre; var err = f.querySelector('.err');
@@ -248,10 +252,10 @@
     Array.prototype.forEach.call(f.querySelectorAll('input'), function (i) { i.classList.remove('bad'); });
     var fail = function (field, msg) { if (field) f.querySelector('[name=' + field + ']').classList.add('bad'); err.textContent = msg; err.classList.add('on'); if (field) f.querySelector('[name=' + field + ']').focus(); };
     if (!name) return fail('name', 'Please enter your name.');
-    if (!email && !phone) return fail('email', 'Please enter your email or WhatsApp number.');
-    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail('email', 'Please check your email address.');
     var digits = phone.replace(/\D/g, '');
-    if (phone && (digits.length < 7 || digits.length > 15)) return fail('phone', 'Please enter your WhatsApp number with country code, e.g. +94 77 123 4567.');
+    if (!phone) return fail('phone', 'Please enter your WhatsApp or mobile number.');
+    if (digits.length < 9 || digits.length > 15) return fail('phone', 'Please check your number, e.g. 077 123 4567 or +94 77 123 4567.');
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail('email', 'Please check your email address.');
     err.classList.remove('on');
     var btn = f.querySelector('button'); btn.disabled = true; btn.textContent = 'Starting…';
     api('/identify', 'POST', { name: name, email: email || undefined, phone: phone || undefined }).then(function (r) {
@@ -269,7 +273,7 @@
 
   function status() {
     if (!els.st) return;
-    els.panel.classList.toggle('needpre', needPrechat());
+    els.panel.classList.toggle('needpre', needPrechat()); prefillPre();
     var agent = currentAgent();
     els.st.textContent = agent ? agent.name + ' is helping you' + (state.agentsOnline ? ' · Online' : '')
       : state.agentsOnline ? 'Online · we reply in a few minutes' : (state.cfg.ai_enabled ? 'Our assistant replies instantly' : 'Offline · leave a message');
@@ -286,7 +290,7 @@
 
   function render() {
     if (!els.body) return;
-    els.panel.classList.toggle('needpre', needPrechat());
+    els.panel.classList.toggle('needpre', needPrechat()); prefillPre();
     var c = state.cfg; var html = '';
     var dayLabel = function (iso) { var d = new Date(iso || Date.now()); var t = new Date(); return d.toDateString() === t.toDateString() ? 'Today' : d.toLocaleDateString([], { day: 'numeric', month: 'short' }); };
     var themAv = function (m, show) {
