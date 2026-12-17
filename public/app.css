@@ -416,3 +416,22 @@ a.kpi:hover{transform:none;box-shadow:none;border-color:var(--line-2)}
 .lead-bar{display:flex;flex-wrap:wrap;align-items:flex-end;gap:16px}.lead-bar label{margin:0;min-width:170px}.lead-bar .lead-src{display:flex;flex-direction:column;gap:4px;min-width:200px;flex:1}.lead-bar .btn{margin-left:auto}
 .place .cc{flex:none;font-size:10.5px;font-weight:700;letter-spacing:.04em;padding:2px 5px;border-radius:5px;background:var(--brand-soft);color:var(--brand);margin-top:2px}
 @media(min-width:1001px) and (max-height:820px){.side a{padding:6px 13px}.side h6{margin:10px 10px 3px}.side .brand{padding:14px 8px 12px}.sidebar-bottom{padding-top:6px}.side a.sidebar-profile{padding-top:8px}}
+
+/* "New chats per day" card: summary line, numbers on bars, today highlighted */
+.act-sum{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center;font-size:13px;color:var(--ink-2);margin:-6px 0 10px}.act-sum b{color:var(--ink);font-weight:700}
+.act-sum .chg{font-size:12px;font-weight:650;padding:2px 8px;border-radius:999px;background:var(--line);color:var(--ink-2)}.act-sum .chg.up{background:var(--ok-soft);color:var(--ok-ink)}.act-sum .chg.down{background:var(--warn-soft);color:var(--warn-ink)}
+.chart text.val{font-size:13px;font-weight:600;fill:var(--ink-2)}.chart text.val.hl,.chart text.hl{fill:var(--ink);font-weight:700}
+
+/* Connections line on the overview: green = connected, red = needs attention */
+.conn-line{display:flex;gap:6px;align-items:center;overflow-x:auto;-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 40px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 40px),transparent);padding-right:40px;white-space:nowrap;scrollbar-width:none;margin:0 0 10px;text-decoration:none;color:var(--text)}
+.conn-line::-webkit-scrollbar{display:none}
+.conn-line .cn{display:inline-flex;align-items:center;gap:5px;flex:none;font-size:12px;line-height:1;padding:4px 9px 4px 7px;border-radius:999px;background:var(--surface);border:1px solid var(--border)}
+.conn-line .cn svg{opacity:.7}
+.conn-line .cn i{width:8px;height:8px;border-radius:50%;flex:none;background:#16a34a;box-shadow:0 0 0 2px color-mix(in srgb,#16a34a 22%,transparent)}
+.conn-line .cn.no{border-color:color-mix(in srgb,#dc2626 45%,var(--border));color:#b91c1c}
+.conn-line .cn.no i{background:#dc2626;box-shadow:0 0 0 2px color-mix(in srgb,#dc2626 22%,transparent);animation:cnPulse 1.6s ease-in-out infinite}
+@keyframes cnPulse{50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.conn-line .cn.no i{animation:none}}
+
+/* Desktop: Setup guide and the profile live in the top-right name menu, not the sidebar (phones keep them, the name menu is hidden there) */
+@media(min-width:641px){.side a.side-setup,.side a.sidebar-profile{display:none}}

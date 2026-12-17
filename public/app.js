@@ -174,7 +174,7 @@
     if (S.org.scheduled_deletion_at) banners.push(['bad', `This workspace will be deleted on ${date(S.org.scheduled_deletion_at)}.`, '<a class="btn sm" href="#/settings">Manage</a>']);
     if (S.usageWarn && !S.personal) banners.push(['warn', esc(S.usageWarn.body), '<a class="btn sm" href="#/billing">Upgrade</a>']);
     root.innerHTML = `<div class="shell"><aside class="side" id="side"><div class="brand"><i>${ic('chat', 17)}</i>${esc(S.org.branding?.dashboard_title || 'Applantics LiveChat')}</div>
-${(ob.step || 0) < 10 && can('admin') ? `<a href="#/onboarding" class="${S.view === 'onboarding' ? 'on' : ''}">${ic('rocket')}<span>Setup guide</span></a>` : ''}
+${(ob.step || 0) < 10 && can('admin') ? `<a href="#/onboarding" class="side-setup${S.view === 'onboarding' ? ' on' : ''}">${ic('rocket')}<span>Setup guide</span></a>` : ''}
 ${NAV.map(([h, items]) => `<h6>${h}</h6>${items.filter(([k]) => navVisible(k)).map(([k, i, l]) => `<a href="#/${k}" class="${S.view === k || (k === 'settings' && inSettings()) ? 'on' : ''}">${ic(i)}<span>${l}</span><span class="cnt" id="cnt-${k}" style="display:none"></span></a>`).join('')}`).join('')}
 <div class="sidebar-bottom"><a class="workspace-promo" href="#/${S.personal ? 'integrations' : 'billing'}">${ic(S.personal ? 'plug' : 'star', 25)}<strong>${S.personal ? 'Bring it all together' : 'Upgrade to Pro'}</strong><p>${S.personal ? 'Connect your channels. Make every conversation count.' : 'Unlock advanced automation, AI and deeper analytics.'}</p><span>${S.personal ? 'Connect channels' : 'Explore plans'} ${ic('arrow', 15)}</span></a><a class="sidebar-profile" href="#/settings">${avatar(S.me.name, { img: S.me.avatar_url, online: S.member.availability === 'online' })}<span><strong>${esc(S.me.name)}</strong><small>${esc(S.me.email)}</small></span>${ic('chevron', 14)}</a></div>
 </aside><div class="main"><div class="top"><button class="btn ghost icon-btn mobile-nav" id="menu" aria-label="Menu">${ic('menu', 18)}</button><span class="workspace-crumb">Workspace <span>/</span> <strong>${esc(NAV.flatMap(([, items]) => items).find(([key]) => key === S.view)?.[2] || 'Settings')}</strong></span>
@@ -184,7 +184,7 @@ ${S.personal ? '' : `<span class="tag info">${esc(S.ent.plan?.name || 'Free')}</
 <button class="btn ghost icon-btn" id="snd" title="Message sounds on / off" aria-label="Message sounds on or off">${ic(soundOn() ? 'volume' : 'mute', 17)}</button>
 <label class="avail" title="Your availability"><i id="availdot"></i><select id="avail"><option value="online">Online</option><option value="away">Away</option><option value="offline">Offline</option></select></label>
 <div class="dropdown"><button class="btn ghost icon-btn bell" id="bell" aria-label="Notifications">${ic('bell', 17)}<span id="bellc"></span></button><div class="menu" id="bellmenu" style="display:none"></div></div>
-<div class="dropdown"><button class="btn ghost usr" id="usr">${avatar(S.me.name, { img: S.me.avatar_url, cls: 'xs' })}<span>${esc(S.me.name)}</span>${ic('chevron', 14)}</button><div class="menu" id="usrmenu" style="display:none"><a href="#/settings">Account settings</a>${S.me.platform_role && !S.personal ? '<a href="/admin">Platform admin</a>' : ''}<a href="#" id="logout">Log out</a></div></div></div>
+<div class="dropdown"><button class="btn ghost usr" id="usr">${avatar(S.me.name, { img: S.me.avatar_url, cls: 'xs' })}<span>${esc(S.me.name)}</span>${ic('chevron', 14)}</button><div class="menu" id="usrmenu" style="display:none">${(ob.step || 0) < 10 && can('admin') ? '<a href="#/onboarding">Setup guide</a>' : ''}<a href="#/settings">Account settings</a>${S.me.platform_role && !S.personal ? '<a href="/admin">Platform admin</a>' : ''}<a href="#" id="logout">Log out</a></div></div></div>
 ${banners.map(([k, t, a]) => `<div class="banner ${k}"><span>${t}</span>${a}</div>`).join('')}
 ${settingsTabs()}<div class="content ${flush ? 'flush' : ''}" id="content">${content}</div></div>
 <div class="scrim" id="scrim"></div>
@@ -307,9 +307,27 @@ ${settingsTabs()}<div class="content ${flush ? 'flush' : ''}" id="content">${con
     const first = esc((S.me.name || '').split(' ')[0]);
     const kpi = (icon, label, value, sub, { href, alert, live } = {}) => `<${href ? `a href="${href}"` : 'div'} class="kpi${alert ? ' alert' : ''}${live ? ' live' : ''}"><div class="ki">${ic(icon, 18)}</div><div class="kl">${esc(label)}</div><div class="kv">${value}</div>${sub ? `<div class="ks">${sub}</div>` : ''}</${href ? 'a' : 'div'}>`;
     const waitCls = (since) => { const m = (Date.now() - new Date(since)) / 60000; return m >= 15 ? 'b' : m >= 5 ? 'w' : ''; };
-    const days = d.trend.map((t) => ({ label: new Date(t.from).toLocaleDateString([], { weekday: 'short' }), value: t.value }));
+    const days = d.trend.map((t, i) => ({ label: i === d.trend.length - 1 ? 'Today' : (dt => `${dt.toLocaleDateString([], { weekday: 'short' })} ${dt.getDate()}`)(new Date(t.from)), value: t.value }));
     const weekTotal = d.trend.reduce((a, t) => a + t.value, 0);
 
+    // New chats per day: one bar per day with its number on top, today highlighted, and a plain-language summary above.
+    const activityCard = (days, total, prev) => {
+      const busiest = days.reduce((b, p) => (p.value > b.value ? p : b), days[0] || { value: 0 });
+      const today = days[days.length - 1]?.value || 0;
+      const change = prev ? Math.round(((total - prev) / prev) * 100) : null;
+      const trend = prev === undefined || prev === null ? '' : !prev ? (total ? '<span class="chg up">New this week</span>' : '')
+        : `<span class="chg ${change > 0 ? 'up' : change < 0 ? 'down' : ''}" title="${num(prev)} chats in the 7 days before">${change > 0 ? '▲' : change < 0 ? '▼' : '='} ${Math.abs(change)}% vs last week</span>`;
+      return `<div class="card activity-card"><h3>New chats per day<a class="right small more" href="#/analytics">More reports ${ic('arrow', 14)}</a></h3>
+<div class="act-sum"><span><b>${num(total)}</b> chats in the last 7 days</span>${trend}${busiest.value ? `<span>Busiest: <b>${esc(busiest.label === 'Today' ? 'today' : busiest.label)}</b> (${num(busiest.value)})</span>` : ''}<span>Today so far: <b>${num(today)}</b></span></div>
+${timeChart(days, { kind: 'bar', color: 'var(--brand)', muted: 'color-mix(in srgb, var(--brand) 38%, var(--surface))', highlight: days.length - 1, values: true, labelHead: 'Day', valueHead: 'New chats', height: innerWidth > 1000 ? 150 : 210 })}</div>`;
+    };
+    // Connections: one small line, green dot = working, red dot = needs attention (hover for the reason).
+    const connLine = (list) => {
+      if (!list.length) return '';
+      const icon = { whatsapp: 'whatsapp', facebook: 'messenger', email: 'mail', telegram: 'send' };
+      const bad = list.filter((c) => !c.ok).length;
+      return `<a class="conn-line${bad ? ' bad' : ''}" href="#/integrations" title="${bad ? `${bad} connection${bad === 1 ? '' : 's'} need${bad === 1 ? 's' : ''} attention` : 'All connections are working'}">${[...list].sort((a, b) => a.ok - b.ok).map((c) => `<span class="cn ${c.ok ? 'ok' : 'no'}" title="${esc(`${c.name}${c.detail ? ` (${c.detail})` : ''}: ${c.ok ? 'connected' : c.problem}`)}"><i></i>${ic(icon[c.kind] || 'link', 12)}${esc(c.name)}</span>`).join('')}</a>`;
+    };
     const trafficCard = (src) => {
       const keys = Object.keys(SRC); const tot = (f) => keys.reduce((a, k) => a + (src[k]?.[f] || 0), 0);
       const visits = tot('visits'); const chats = tot('chats'); const pct = (n) => (visits ? Math.round((n / visits) * 100) : 0);
@@ -322,6 +340,7 @@ ${rows.length ? `<table class="src-table"><thead><tr><th>Source</th><th>Visits</
     };
     shell(`<div class="overview-design"><div class="hello"><div><span class="eyebrow">YOUR WORKSPACE, AT A GLANCE</span>${inLK ? `<div class="ayubowan" lang="si"><span class="si">ආයුබෝවන්</span>${first ? `<span class="nm">${first}</span>` : ''}</div>` : ''}<h1>A little clarity. A lot of connection.</h1><p>${inLK ? '' : `${hello}, ${first}. `}Here's how your team is doing today.</p></div>
 <div class="right row"><span class="muted small" id="ovUpd">Live · updated just now</span><a class="btn" href="#/inbox">${ic('inbox')}Open inbox</a></div></div>
+${connLine(d.connections || [])}
 <div class="kpis">
 ${kpi('chat', 'Conversations this week', num(weekTotal), `${num(st.open)} open · ${num(st.pending)} pending`, { href: '#/inbox' })}
 ${kpi('eye', 'Active visitors', num(st.visitors_online), 'Across all your websites', { href: '#/visitors', live: st.visitors_online > 0 })}
@@ -334,7 +353,7 @@ ${d.waiting.length ? `<div class="list">${d.waiting.map((w) => `<a href="#/inbox
 <span class="sub">${ic('globe', 13)}${esc(w.website_name || '')}<i class="sep"></i>${w.assignee_name ? `${ic('user', 13)}${esc(w.assignee_name)}` : w.tg_assignee ? `${ic('send', 13)}${esc(w.tg_assignee)} (Telegram)` : '<b class="unas">Unassigned</b>'}</span></div>
 <span class="wait ${waitCls(w.since)}" title="Waiting since ${esc(new Date(w.since).toLocaleTimeString())}">${ic('clock', 12)}${ago(w.since)}</span></a>`).join('')}</div>`
     : `<div class="empty"><b>${ic('check', 28)}</b>All caught up. Every customer has an answer.</div>`}</div>
-<div class="card activity-card"><h3>Conversation activity<a class="right small more" href="#/analytics">Last 7 days ${ic('arrow', 14)}</a></h3><p class="muted chart-subtitle">${num(weekTotal)} new conversations across your workspace</p>${timeChart(days, { kind: 'line', color: 'var(--brand)', labelHead: 'Day', valueHead: 'New chats', height: innerWidth > 1000 ? 150 : 230 })}</div>
+${activityCard(days, weekTotal, d.prev_week)}
 </div><div>
 ${trafficCard(d.sources || {})}
 <div class="card channels-card"><h3>Your websites<a class="right small more" href="#/websites">Manage${ic('arrow', 14)}</a></h3><p class="muted chart-subtitle">Live customer support across your websites</p>

@@ -159,21 +159,25 @@
    * Vertical bar (default) or line chart over time. points: [{ label, value }]
    * kind: 'bar' | 'line'. One series, one hue (--s1); title names it, so no legend.
    */
-  function timeChart(points, { kind = 'bar', fmt = num, color = 'var(--s1)', height = 220, labelHead = 'Period', valueHead = 'Value' } = {}) {
+  function timeChart(points, { kind = 'bar', fmt = num, color = 'var(--s1)', height = 220, labelHead = 'Period', valueHead = 'Value', values = false, highlight = -1, muted = null } = {}) {
+    // values: write each bar's number above it (then the scale numbers are left out). highlight: index of the bar drawn in full colour (others use `muted`).
     const id = `c${Math.random().toString(36).slice(2)}`;
-    const W = 720; const H = height; const L = 56; const R = 10; const T = 10; const B = 26;
+    const W = 720; const H = height; const L = values ? 10 : 56; const R = 10; const T = values ? 24 : 10; const B = 26;
     const max = niceMax(Math.max(0, ...points.map((p) => p.value)));
     const n = Math.max(points.length, 1); const step = (W - L - R) / n;
     const y = (v) => T + (H - T - B) * (1 - v / max);
-    const grid = [0, 0.5, 1].map((f) => `<line x1="${L}" x2="${W - R}" y1="${y(max * f)}" y2="${y(max * f)}" stroke="var(--line)"/><text x="${L - 6}" y="${y(max * f) + 4}" text-anchor="end">${esc(fmt(max * f))}</text>`).join('');
+    const grid = values ? `<line x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}" stroke="var(--line-2)"/>`
+      : [0, 0.5, 1].map((f) => `<line x1="${L}" x2="${W - R}" y1="${y(max * f)}" y2="${y(max * f)}" stroke="var(--line)"/><text x="${L - 6}" y="${y(max * f) + 4}" text-anchor="end">${esc(fmt(max * f))}</text>`).join('');
     const every = Math.ceil(n / 8);
-    const xl = points.map((p, i) => (i % every === 0 ? `<text x="${L + step * i + step / 2}" y="${H - 8}" text-anchor="middle">${esc(p.label)}</text>` : '')).join('');
+    const xl = points.map((p, i) => (i % every === 0 ? `<text class="${i === highlight ? 'hl' : ''}" x="${L + step * i + step / 2}" y="${H - 8}" text-anchor="middle">${esc(p.label)}</text>` : '')).join('');
     let marks = '';
     if (kind === 'bar') {
       const bw = Math.max(2, Math.min(40, step - 2)); // 2px surface gap between bars
       marks = points.map((p, i) => {
         const x = L + step * i + (step - bw) / 2; const top = y(p.value); const h = Math.max(0, H - B - top); const r = Math.min(4, bw / 2, h);
-        return h > 0 ? `<path d="M${x},${H - B} V${top + r} q0,-${r} ${r},-${r} H${x + bw - r} q${r},0 ${r},${r} V${H - B} Z" fill="${color}"/>` : '';
+        const fill = highlight >= 0 && i !== highlight && muted ? muted : color;
+        const label = values ? `<text class="val${i === highlight ? ' hl' : ''}" x="${x + bw / 2}" y="${(h > 0 ? top : H - B) - 7}" text-anchor="middle">${esc(fmt(p.value))}</text>` : '';
+        return (h > 0 ? `<path d="M${x},${H - B} V${top + r} q0,-${r} ${r},-${r} H${x + bw - r} q${r},0 ${r},${r} V${H - B} Z" fill="${fill}"/>` : '') + label;
       }).join('');
     } else {
       const pts = points.map((p, i) => `${L + step * i + step / 2},${y(p.value)}`).join(' ');

@@ -777,6 +777,8 @@ r.get(`${base}/overview`, async (req, res) => {
   for (let i = 6; i >= 0; i--) { const d0 = new Date(Date.parse(since) - i * 86400000); days.push({ from: d0.toISOString(), to: new Date(d0.getTime() + 86400000).toISOString() }); }
   const weekRows = await conv().where('c.created_at', '>=', week).select('c.created_at');
   const trend = days.map((d) => ({ from: d.from, value: weekRows.filter((r) => r.created_at >= d.from && r.created_at < d.to).length }));
+  // The 7 days before, for the "vs last week" comparison.
+  const prevWeek = await n(conv().where('c.created_at', '>=', new Date(Date.parse(week) - 7 * 86400000).toISOString()).where('c.created_at', '<', week));
 
   // Traffic sources, last 7 days: website visits and website chats (not email / WhatsApp / social inboxes) started, per source (organic, Google Ads, Facebook ads, social, direct…).
   const [visitRows, chatRows] = await Promise.all([
@@ -787,9 +789,18 @@ r.get(`${base}/overview`, async (req, res) => {
   for (const r of visitRows) (sources[r.source || 'direct'] ||= { visits: 0, chats: 0 }).visits += Number(r.k);
   for (const r of chatRows) (sources[r.source || 'direct'] ||= { visits: 0, chats: 0 }).chats += Number(r.k);
 
+  // Connected channels with a simple OK / problem state (green or red dot on the dashboard). Secrets are never included.
+  const KINDS = { whatsapp_cloud: 'whatsapp', meta_page: 'facebook', email_inbox: 'email', telegram: 'telegram' };
+  const connections = (await db('integrations').where({ org_id: orgId }).whereIn('type', Object.keys(KINDS)).orderBy('created_at')).map((i) => {
+    const c = fromJson(i.config, {}); const kind = KINDS[i.type];
+    const name = kind === 'whatsapp' ? (c.verified_name || c.display_phone || 'WhatsApp') : kind === 'email' ? (c.email || 'Email') : kind === 'telegram' ? (c.chat_title || (c.bot_username ? `@${c.bot_username}` : 'Telegram')) : (c.page_name || c.name || 'Facebook Page');
+    const problem = !i.is_active ? 'Turned off' : c.last_error ? String(c.last_error).slice(0, 200) : kind === 'telegram' && !c.chat_id ? 'Not linked to a Telegram group yet' : null;
+    return { kind, name, detail: kind === 'whatsapp' ? c.display_phone || '' : '', ok: !problem, problem };
+  });
+
   res.json({
     stats: { open, pending, unassigned, new_today: newToday, resolved_today: resolvedToday, avg_first_response_secs: avgFirstResponse, visitors_online: online.length, agents_online: team.filter((t) => t.online).length },
-    waiting, websites, team, trend, sources,
+    waiting, websites, team, trend, sources, prev_week: prevWeek, connections,
   });
 });
 
