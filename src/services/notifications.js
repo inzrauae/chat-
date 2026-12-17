@@ -39,6 +39,18 @@ export async function notifyUser(userId, orgId, type, payload, dedupeKey, { emai
   return true;
 }
 
+/**
+ * A channel (WhatsApp, Facebook/Instagram, email inbox) stopped working: tell the workspace admins once,
+ * when it changes from working to broken (at most once a day per connection).
+ */
+export async function connectionAlert(row, prevError, name, why) {
+  if (prevError || !row?.org_id) return false;
+  return notifyOrgAdmins(row.org_id, 'connection_problem', {
+    title: `🔴 ${name} disconnected`, body: `${name} stopped working: ${why} Open Integrations to fix it.`,
+    action_url: '/app#/integrations', action_label: 'Fix it',
+  }, `conn:${row.id}:${new Date().toISOString().slice(0, 10)}`).catch((e) => { console.error('[notify]', e.message); return false; });
+}
+
 export async function notifyOrgAdmins(orgId, type, payload, dedupeKey) {
   const admins = await db('memberships').where({ org_id: orgId, status: 'active' }).whereIn('role', ['owner', 'admin']);
   let sent = false;

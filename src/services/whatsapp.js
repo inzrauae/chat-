@@ -7,6 +7,7 @@ import { audit } from '../lib/audit.js';
 import { bus } from '../lib/bus.js';
 import { encryptSecret, decryptSecret } from './email.js';
 import { publicMessage, postMessage, updateVisitorIdentity } from './chat.js';
+import { connectionAlert } from './notifications.js';
 
 /**
  * WhatsApp channel (Meta WhatsApp Cloud API). Each connected number is an `integrations` row of type
@@ -34,6 +35,7 @@ export async function graph(token, method, path, body) {
     if (body?.type === 'template' && body.to === '94000000001') { const e = new Error('Message undeliverable'); e.code = 131026; throw e; }
     if (body?.type === 'template' && body.to === '94000000002') { const e = new Error('Business eligibility payment issue'); e.code = 131042; throw e; }
     if (body?.to === '94000000000') { const e = new Error('Re-engagement message'); e.code = 131047; throw e; }
+    if (body?.to === '94000000003') { const e = new Error('Error validating access token'); e.code = 190; throw e; }
     return { success: true, messages: [{ id: `wamid.test-${uuid()}` }] };
   }
   const res = await fetch(`${GRAPH()}${path}`, {
@@ -277,7 +279,7 @@ export async function sendWhatsAppReply(conversation, message) {
     return true;
   } catch (e) {
     const why = friendly(e);
-    if (e.code === 190 || e.status === 401) await saveConfig(row.id, { last_error: why, last_error_at: now() });
+    if (e.code === 190 || e.status === 401) { await saveConfig(row.id, { last_error: why, last_error_at: now() }); await connectionAlert(row, c.last_error, `WhatsApp ${c.verified_name || c.display_phone || ''}`.trim(), why); }
     await postMessage(conversation, { sender_type: 'system', body: `⚠️ This reply could not be sent on WhatsApp. ${why}`, is_internal_note: true });
     return false;
   }

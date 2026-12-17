@@ -101,3 +101,18 @@ test('whatsapp: needs the WhatsApp plan feature', async () => {
   assert.equal((await t.api('post', '/whatsapp').send({ website_id: site.id, phone_number_id: '1231231231231', access_token: 'tok', app_secret: SECRET })).status, 402, 'plan upgrade required');
   assert.equal((await t.api('get', '/whatsapp')).body.available, false);
 });
+
+test('whatsapp: when the token stops working, admins get one "disconnected" notification', async () => {
+  const t = await newTenant('WA4');
+  await subscribe(t, 'business');
+  const site = (await addWebsite(t, 'e-sms.lk')).body.website;
+  await t.api('post', '/whatsapp').send({ website_id: site.id, phone_number_id: '7778889990001', access_token: 'tok', app_secret: SECRET });
+  await post(delivery('7778889990001', { from: '94000000003', text: 'Hi' })); // the test stub answers this number with error 190 (bad token)
+  const conv = await c.db('conversations').where({ org_id: t.org.id, channel: 'whatsapp' }).first();
+  await t.api('post', `/conversations/${conv.id}/messages`).send({ body: 'Hello' });
+  const n = await waitFor(() => c.db('notifications').where({ org_id: t.org.id, type: 'connection_problem' }).first());
+  assert.match(JSON.parse(n.payload).title, /WhatsApp .* disconnected/);
+  await t.api('post', `/conversations/${conv.id}/messages`).send({ body: 'Hello again' });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal((await c.db('notifications').where({ org_id: t.org.id, type: 'connection_problem' })).length, 1, 'not repeated while still broken');
+});

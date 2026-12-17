@@ -9,6 +9,7 @@ import { encryptSecret, decryptSecret, resolveHost, friendly } from './email.js'
 import { publicMessage, postMessage, updateVisitorIdentity } from './chat.js';
 import { assertCanAdd } from './entitlements.js';
 import { newWidgetKey } from './orgs.js';
+import { connectionAlert } from './notifications.js';
 
 /**
  * Email inbox channel. Each connected mailbox (an `integrations` row of type `email_inbox`) is checked
@@ -268,11 +269,11 @@ const again = new Set(); // a new-mail signal arrived while a check was running 
 export async function pollMailbox(id) {
   if (running.has(id)) { again.add(id); return 0; }
   running.add(id);
-  let client; let imported = 0;
+  let client; let imported = 0; let row; let c;
   try {
-    const row = await db('integrations').where({ id, type: TYPE }).first();
+    row = await db('integrations').where({ id, type: TYPE }).first();
     if (!row || !row.is_active) return 0;
-    const c = fromJson(row.config, {});
+    c = fromJson(row.config, {});
     const { simpleParser } = await import('mailparser');
     client = await imapClient(c);
     await client.connect();
@@ -293,7 +294,9 @@ export async function pollMailbox(id) {
     if (imported) console.log(`[mail] ${c.email}: ${imported} new email(s)`);
   } catch (e) {
     const m = String(e?.responseText || e?.message || e);
-    await saveConfig(id, { last_checked_at: now(), last_error: /auth|login|credentials/i.test(m) ? 'The mail server rejected the username or password.' : friendly(e), last_error_at: now() });
+    const login = /auth|login|credentials/i.test(m);
+    await saveConfig(id, { last_checked_at: now(), last_error: login ? 'The mail server rejected the username or password.' : friendly(e), last_error_at: now() });
+    if (login) await connectionAlert(row, c?.last_error, `Email ${c?.email || ''}`.trim(), 'The mail server rejected the username or password.'); // short network blips are not reported
   } finally {
     running.delete(id);
     if (client) await client.logout().catch(() => {});
@@ -403,6 +406,7 @@ export async function sendEmailReply(conversation, message) {
   } catch (e) {
     const why = friendly(e);
     await saveConfig(mailbox.id, { last_error: `Sending failed: ${why}`, last_error_at: now() });
+    await connectionAlert(mailbox, c.last_error, `Email ${c.email || ''}`.trim(), `Sending failed: ${why}`);
     await postMessage(conversation, { sender_type: 'system', body: `⚠️ This reply could not be emailed to ${visitor.email}. ${why}`, is_internal_note: true });
     return false;
   }

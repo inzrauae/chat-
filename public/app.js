@@ -321,13 +321,6 @@ ${settingsTabs()}<div class="content ${flush ? 'flush' : ''}" id="content">${con
 <div class="act-sum"><span><b>${num(total)}</b> chats in the last 7 days</span>${trend}${busiest.value ? `<span>Busiest: <b>${esc(busiest.label === 'Today' ? 'today' : busiest.label)}</b> (${num(busiest.value)})</span>` : ''}<span>Today so far: <b>${num(today)}</b></span></div>
 ${timeChart(days, { kind: 'bar', color: 'var(--brand)', muted: 'color-mix(in srgb, var(--brand) 38%, var(--surface))', highlight: days.length - 1, values: true, labelHead: 'Day', valueHead: 'New chats', height: innerWidth > 1000 ? 150 : 210 })}</div>`;
     };
-    // Connections: one small line, green dot = working, red dot = needs attention (hover for the reason).
-    const connLine = (list) => {
-      if (!list.length) return '';
-      const icon = { whatsapp: 'whatsapp', facebook: 'messenger', email: 'mail', telegram: 'send' };
-      const bad = list.filter((c) => !c.ok).length;
-      return `<a class="conn-line${bad ? ' bad' : ''}" href="#/integrations" title="${bad ? `${bad} connection${bad === 1 ? '' : 's'} need${bad === 1 ? 's' : ''} attention` : 'All connections are working'}">${[...list].sort((a, b) => a.ok - b.ok).map((c) => `<span class="cn ${c.ok ? 'ok' : 'no'}" title="${esc(`${c.name}${c.detail ? ` (${c.detail})` : ''}: ${c.ok ? 'connected' : c.problem}`)}"><i></i>${ic(icon[c.kind] || 'link', 12)}${esc(c.name)}</span>`).join('')}</a>`;
-    };
     const trafficCard = (src) => {
       const keys = Object.keys(SRC); const tot = (f) => keys.reduce((a, k) => a + (src[k]?.[f] || 0), 0);
       const visits = tot('visits'); const chats = tot('chats'); const pct = (n) => (visits ? Math.round((n / visits) * 100) : 0);
@@ -340,7 +333,6 @@ ${rows.length ? `<table class="src-table"><thead><tr><th>Source</th><th>Visits</
     };
     shell(`<div class="overview-design"><div class="hello"><div><span class="eyebrow">YOUR WORKSPACE, AT A GLANCE</span>${inLK ? `<div class="ayubowan" lang="si"><span class="si">ආයුබෝවන්</span>${first ? `<span class="nm">${first}</span>` : ''}</div>` : ''}<h1>A little clarity. A lot of connection.</h1><p>${inLK ? '' : `${hello}, ${first}. `}Here's how your team is doing today.</p></div>
 <div class="right row"><span class="muted small" id="ovUpd">Live · updated just now</span><a class="btn" href="#/inbox">${ic('inbox')}Open inbox</a></div></div>
-${connLine(d.connections || [])}
 <div class="kpis">
 ${kpi('chat', 'Conversations this week', num(weekTotal), `${num(st.open)} open · ${num(st.pending)} pending`, { href: '#/inbox' })}
 ${kpi('eye', 'Active visitors', num(st.visitors_online), 'Across all your websites', { href: '#/visitors', live: st.visitors_online > 0 })}

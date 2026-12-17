@@ -7,6 +7,7 @@ import { audit } from '../lib/audit.js';
 import { bus } from '../lib/bus.js';
 import { encryptSecret, decryptSecret } from './email.js';
 import { publicMessage, postMessage } from './chat.js';
+import { connectionAlert } from './notifications.js';
 
 /**
  * Facebook Messenger + Instagram Direct (Meta Messenger Platform). One connected Facebook Page is an
@@ -273,7 +274,7 @@ export async function sendMetaReply(conversation, message) {
     return true;
   } catch (e) {
     const why = friendly(e);
-    if (e.code === 190 || e.status === 401) await saveConfig(row.id, { last_error: why, last_error_at: now() });
+    if (e.code === 190 || e.status === 401) { await saveConfig(row.id, { last_error: why, last_error_at: now() }); await connectionAlert(row, c.last_error, `${name} (${c.page_name || 'Facebook Page'})`, why); }
     await postMessage(conversation, { sender_type: 'system', body: `⚠️ This reply could not be sent on ${name}. ${why}`, is_internal_note: true });
     return false;
   }
