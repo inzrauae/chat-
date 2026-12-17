@@ -295,15 +295,13 @@ ${settingsTabs()}<div class="content ${flush ? 'flush' : ''}" id="content">${con
     const days = d.trend.map((t) => ({ label: new Date(t.from).toLocaleDateString([], { weekday: 'short' }), value: t.value }));
     const weekTotal = d.trend.reduce((a, t) => a + t.value, 0);
 
-    shell(`<div class="hello"><div><h1>${hello}, ${esc((S.me.name || '').split(' ')[0])}</h1><p>Here's what's happening across your ${d.websites.length} website${d.websites.length === 1 ? '' : 's'} right now.</p></div>
+    shell(`<div class="overview-design"><div class="hello"><div><span class="eyebrow">YOUR WORKSPACE, AT A GLANCE</span><h1>A little clarity. A lot of connection.</h1><p>${hello}, ${esc((S.me.name || '').split(' ')[0])}. Here's how your team is doing today.</p></div>
 <div class="right row"><span class="muted small" id="ovUpd">Live · updated just now</span><a class="btn" href="#/inbox">${ic('inbox')}Open inbox</a></div></div>
 <div class="kpis">
-${kpi('chat', 'Open chats', num(st.open), `${num(st.pending)} pending`, { href: '#/inbox' })}
-${kpi('clock', 'Waiting for an agent', num(st.unassigned), st.unassigned ? 'Unassigned — take them now' : 'Everyone is being helped', { href: '#/inbox', alert: st.unassigned > 0 })}
-${kpi('plus', 'New today', num(st.new_today), `${num(st.resolved_today)} resolved today`)}
+${kpi('chat', 'Conversations this week', num(weekTotal), `${num(st.open)} open · ${num(st.pending)} pending`, { href: '#/inbox' })}
+${kpi('eye', 'Active visitors', num(st.visitors_online), 'Across all your websites', { href: '#/visitors', live: st.visitors_online > 0 })}
 ${kpi('timer', 'Avg. first reply today', dur(st.avg_first_response_secs), st.avg_first_response_secs === null ? 'No replies yet today' : 'From first message to first answer')}
-${kpi('eye', 'Visitors on your sites', num(st.visitors_online), 'Right now', { href: '#/visitors', live: st.visitors_online > 0 })}
-${kpi('headset', 'Agents online', num(st.agents_online), `${d.team.filter((t) => t.channel === 'telegram').length} handling chats on Telegram`, { href: '#/team' })}
+${kpi('headset', 'Team availability', num(st.agents_online), `${num(st.unassigned)} chats waiting for an agent`, { href: '#/team', alert: st.unassigned > 0 })}
 </div>
 <div class="ov"><div>
 <div class="card"><h3>Needs a reply <span class="tag ${d.waiting.length ? 'warn' : 'ok'}">${d.waiting.length}</span><a class="right small more" href="#/inbox">View all${ic('arrow', 14)}</a></h3>
@@ -311,16 +309,16 @@ ${d.waiting.length ? `<div class="list">${d.waiting.map((w) => `<a href="#/inbox
 <span class="sub">${ic('globe', 13)}${esc(w.website_name || '')}<i class="sep"></i>${w.assignee_name ? `${ic('user', 13)}${esc(w.assignee_name)}` : w.tg_assignee ? `${ic('send', 13)}${esc(w.tg_assignee)} (Telegram)` : '<b class="unas">Unassigned</b>'}</span></div>
 <span class="wait ${waitCls(w.since)}" title="Waiting since ${esc(new Date(w.since).toLocaleTimeString())}">${ic('clock', 12)}${ago(w.since)}</span></a>`).join('')}</div>`
     : `<div class="empty"><b>${ic('check', 28)}</b>All caught up. Every customer has an answer.</div>`}</div>
-<div class="card"><h3>Chats this week <span class="muted small" style="font-weight:500">${num(weekTotal)} in the last 7 days</span><a class="right small more" href="#/analytics">Analytics${ic('arrow', 14)}</a></h3>${timeChart(days, { labelHead: 'Day', valueHead: 'New chats', height: 200 })}</div>
+<div class="card activity-card"><h3>Conversation activity<a class="right small more" href="#/analytics">Last 7 days ${ic('arrow', 14)}</a></h3><p class="muted chart-subtitle">${num(weekTotal)} new conversations across your workspace</p>${timeChart(days, { kind: 'line', color: 'var(--brand)', labelHead: 'Day', valueHead: 'New chats', height: 230 })}</div>
 </div><div>
 <div class="card"><h3>Websites<a class="right small more" href="#/websites">Manage${ic('arrow', 14)}</a></h3>
 ${d.websites.length ? d.websites.map((w) => `<div class="site"><div class="fav${w.installed_at ? '' : ' warn'}">${ic(w.installed_at ? 'globe' : 'alert', 17)}</div><div class="grow" style="flex:1;min-width:0"><b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(w.name)}</b>
 <span class="small muted">${w.installed_at ? (w.visitors_online ? `<span style="color:var(--ok)">● ${w.visitors_online} online now</span>` : 'No visitors right now') : 'Widget not installed yet'}</span></div>
 <div class="nums"><div><b>${num(w.open)}</b><span>open</span></div><div><b>${num(w.today)}</b><span>today</span></div></div></div>`).join('') : '<div class="empty">No websites yet. <a href="#/websites">Add your first website</a></div>'}</div>
-<div class="card"><h3>Team<a class="right small more" href="#/team">Manage${ic('arrow', 14)}</a></h3><div class="list">
+<div class="card"><h3>Team availability<a class="right small more" href="#/team">Manage${ic('arrow', 14)}</a></h3><div class="list">
 ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channel === 'dashboard' ? t.online : undefined, cls: 'sm' })}<div class="grow"><b>${esc(t.name)}</b><span>${t.channel === 'telegram' ? 'via Telegram' : `${esc(t.role)} · ${t.online ? 'online' : esc(t.availability || 'offline')}`}</span></div>
 <span class="tag ${t.open_chats ? 'info' : ''}">${num(t.open_chats)} open</span></div>`).join('') || '<div class="empty">No team members yet.</div>'}</div></div>
-</div></div>`);
+</div></div></div>`);
 
     // Keep it live: refresh every 30 s while the page is visible, and on new chats/messages.
     clearInterval(ovTimer);

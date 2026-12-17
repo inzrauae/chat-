@@ -174,7 +174,7 @@
       }).join('');
     } else {
       const pts = points.map((p, i) => `${L + step * i + step / 2},${y(p.value)}`).join(' ');
-      marks = `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>` +
+      marks = (points.length ? `<defs><linearGradient id="${id}-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${color}" stop-opacity=".24"/><stop offset="100%" stop-color="${color}" stop-opacity=".02"/></linearGradient></defs><polygon points="${L + step / 2},${H - B} ${pts} ${L + step * (n - 1) + step / 2},${H - B}" fill="url(#${id}-fill)"/>` : '') + `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2.5" stroke-linejoin="round"/>` +
         (points.length ? `<circle cx="${L + step * (n - 1) + step / 2}" cy="${y(points[n - 1].value)}" r="4" fill="${color}" stroke="var(--surface)" stroke-width="2"/>` : '');
     }
     const hits = points.map((p, i) => `<rect data-i="${i}" x="${L + step * i}" y="${T}" width="${step}" height="${H - T - B}" fill="transparent"/>`).join('');
