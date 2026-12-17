@@ -733,10 +733,10 @@ r.get(`${base}/overview`, async (req, res) => {
   const weekRows = await conv().where('c.created_at', '>=', week).select('c.created_at');
   const trend = days.map((d) => ({ from: d.from, value: weekRows.filter((r) => r.created_at >= d.from && r.created_at < d.to).length }));
 
-  // Traffic sources, last 7 days: website visits and chats started, per source (organic, Google Ads, Facebook ads, social, direct…).
+  // Traffic sources, last 7 days: website visits and website chats (not email / WhatsApp / social inboxes) started, per source (organic, Google Ads, Facebook ads, social, direct…).
   const [visitRows, chatRows] = await Promise.all([
     db('visits').where({ org_id: orgId }).where('created_at', '>=', week).select('source').count({ k: '*' }).groupBy('source'),
-    conv().where('c.created_at', '>=', week).whereNotNull('c.visitor_id').select('c.source').count({ k: '*' }).groupBy('c.source'),
+    conv().where('c.created_at', '>=', week).whereNotNull('c.visitor_id').whereNotIn('c.channel', ['email', 'whatsapp', 'messenger', 'instagram', 'in_app']).select('c.source').count({ k: '*' }).groupBy('c.source'),
   ]);
   const sources = {};
   for (const r of visitRows) (sources[r.source || 'direct'] ||= { visits: 0, chats: 0 }).visits += Number(r.k);
