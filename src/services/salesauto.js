@@ -75,11 +75,25 @@ async function move(contact, conv, { stage, deal_value, owner_user_id }, reason,
 
 const money = (v) => (v ? ` · Rs ${Number(v).toLocaleString('en-US')}` : '');
 
-/** Agent marks the chat's customer: Interested, Quotation sent, Won or Lost (with an optional amount). */
+/**
+ * "/won 95000", "/quote 120k", "/interested", "/lost", "/new" (also "/paid", "/quotation", "/int").
+ * Returns { stage, amount, ref } or null; ref is a chat number written as #12 (Telegram).
+ */
+const STAGE_CMDS = { new: 'new', interested: 'interested', int: 'interested', quote: 'quotation', quotation: 'quotation', won: 'won', paid: 'won', lost: 'lost' };
+export function parseStageCommand(text) {
+  const m = String(text || '').trim().match(/^\/([a-z]+)(?:@\w+)?(?:\s+#(\d{1,6}))?(?:\s+(?:rs\.?\s*)?([\d.,]+)\s*([km])?)?\s*$/i);
+  if (!m || !STAGE_CMDS[m[1].toLowerCase()]) return null;
+  let amount = m[3] ? Number(m[3].replace(/,/g, '')) : null;
+  if (amount !== null && m[4]) amount *= m[4].toLowerCase() === 'k' ? 1000 : 1000000;
+  return { stage: STAGE_CMDS[m[1].toLowerCase()], amount: Number.isFinite(amount) ? Math.round(amount) : null, ref: m[2] ? Number(m[2]) : null };
+}
+export const stageLabel = (k) => STAGE_LABEL[k] || k;
+
+/** Agent marks the chat's customer: Interested, Quotation sent, Won or Lost (with an optional amount). `user.id` is null for Telegram. */
 export async function markFromChat(conv, user, { stage, deal_value }) {
   if (!STAGES.includes(stage)) throw badRequest('Unknown stage');
   const contact = await contactFor(conv);
-  const fresh = await move(contact, conv, { stage, deal_value, owner_user_id: contact.owner_user_id ? undefined : user.id }, 'manual',
+  const fresh = await move(contact, conv, { stage, deal_value, owner_user_id: contact.owner_user_id || !user.id ? undefined : user.id }, 'manual',
     `📊 ${user.name} marked this customer as ${STAGE_LABEL[stage]}${money(deal_value)}`);
   return { contact_id: fresh.id, stage: fresh.stage, deal_value: fresh.deal_value === null || fresh.deal_value === undefined ? null : Number(fresh.deal_value) };
 }
@@ -202,6 +216,32 @@ export async function loseSilentLeads() {
     await sendWaAlert(orgId, `${gone.length} lead${gone.length > 1 ? 's' : ''} moved to Lost (no reply for ${days} days): ${names}\n${appLink('/app#/pipeline')}`).catch(() => {});
   }
   return { lost };
+}
+
+/** Move many customers to a stage at once (ticked on the WhatsApp campaigns page). Returns how many changed. */
+export async function bulkStage(orgId, ids, stage) {
+  let moved = 0;
+  for (let i = 0; i < ids.length; i += 500) {
+    for (const c of await db('contacts').where({ org_id: orgId }).whereIn('id', ids.slice(i, i + 500))) {
+      if ((c.stage || 'new') === stage) continue;
+      await move(c, null, { stage }, 'manual'); moved++;
+    }
+  }
+  return moved;
+}
+
+/** Sort New leads by what was already said in their chats (the live rules only see new messages). No notifications or chat notes. */
+export async function sortOldLeads(orgId) {
+  const out = { interested: 0, quotation: 0 };
+  for (const c of await db('contacts').where({ org_id: orgId, stage: 'new' })) {
+    const msgs = await db('messages as m').join('conversations as v', 'v.id', 'm.conversation_id').where({ 'v.contact_id': c.id, 'v.org_id': orgId, 'm.is_internal_note': false })
+      .whereIn('m.sender_type', ['visitor', 'agent']).select('m.sender_type', 'm.body', 'm.attachments');
+    const quoted = msgs.some((m) => m.sender_type === 'agent' && fromJson(m.attachments, []).some((a) => QUOTE_FILE.test(a.name || '')));
+    const stage = quoted ? 'quotation' : msgs.some((m) => m.sender_type === 'visitor' && INTEREST.test(m.body || '')) ? 'interested' : null;
+    if (!stage) continue;
+    await move(c, null, { stage }, quoted ? 'auto_quote_file' : 'auto_interest'); out[stage]++;
+  }
+  return out;
 }
 
 let wired = false;

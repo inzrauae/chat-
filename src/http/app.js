@@ -21,6 +21,7 @@ import { settleInvoice, recordFailedPayment } from '../services/billing.js';
 import { safeEqual, uuid } from '../lib/crypto.js';
 import { badRequest, notFound } from '../lib/errors.js';
 import { db } from '../db/index.js';
+import { finishConnect } from '../services/googlemeet.js';
 import { initTelegram } from '../services/telegram.js';
 import { initEmail } from '../services/email.js';
 import { initEmailInbox } from '../services/emailinbox.js';
@@ -71,6 +72,15 @@ export function createApp() {
     res.sendFile(f.abs);
   });
   app.get('/healthz', async (_req, res) => { await db.raw('select 1'); res.json({ ok: true }); });
+  // Google sends the admin back here after "Connect Google" (Google Meet).
+  app.get('/api/google/callback', async (req, res, next) => {
+    try {
+      if (!req.user) return res.redirect('/login');
+      const ok = await finishConnect(req.user, { state: req.query.state, code: req.query.code, error: req.query.error });
+      if (!ok) return res.status(400).type('text').send('This Google link has expired. Go back to the dashboard: Integrations, Google Meet, and press Connect Google again.');
+      res.redirect('/app#/integrations');
+    } catch (e) { next(e); }
+  });
   app.use('/api/auth', authRoutes);
   app.use('/api/public', publicRoutes);
   app.use('/api/orgs', orgRoutes);       // GET/POST /api/orgs

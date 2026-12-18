@@ -479,3 +479,60 @@ test('telegram: follows the group when Telegram upgrades it to a supergroup', as
   await settle();
   assert.ok(sentTo(TOKEN).some((x) => String(x.payload.chat_id) === '-1007000' && x.payload.text.includes('After the upgrade')));
 });
+
+test('telegram: sales commands move the customer in the pipeline (/won 95000 as a reply, /quote #ref, private chat)', async () => {
+  const t = await newTenant('TgSales');
+  const site = (await addWebsite(t, 'e-sms.lk', 'https://e-sms.lk')).body.website;
+  const TOKEN = '777123:SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS';
+  const con = await t.api('post', '/telegram').send({ bot_token: TOKEN });
+  const integ = () => c.db('integrations').where({ id: con.body.id }).first();
+  assert.equal(con.status, 201, JSON.stringify(con.body));
+  const G = -500; let upd = 30000; let mid = 900;
+  const kasun = { id: 21, first_name: 'Kasun', username: 'kasun2' };
+  const say = async (text, replyTo) => telegram.processUpdate(await integ(), { update_id: upd++, message: { message_id: mid++, from: kasun, chat: { id: G, type: 'supergroup' }, text, ...(replyTo ? { reply_to_message: { message_id: replyTo } } : {}) } });
+  const lastText = () => calls.filter((x) => x.token === TOKEN && x.method === 'sendMessage').at(-1)?.payload.text || '';
+  await say(`/connect ${con.body.connect_command.split(' ')[1]}`);
+
+  const s = await c.request.post(`/widget/v1/${site.widget_key}/session`).send({ name: 'Nimal', email: 'nimal@example.com' });
+  const m = await c.request.post(`/widget/v1/${site.widget_key}/messages`).set('x-visitor-token', s.body.visitor_token).send({ body: 'Hello' });
+  await settle();
+  const link = await c.db('telegram_links').where({ conversation_id: m.body.conversation_id, kind: 'message' }).first();
+  const contact = () => c.db('contacts').where({ org_id: t.org.id, email: 'nimal@example.com' }).first();
+
+  // No reply and no chat number → asks which customer (never guesses).
+  await say('/won 95000');
+  assert.match(lastText(), /Which customer\?/);
+  assert.equal((await contact()).stage, 'new');
+
+  await say('/quote #1 120k');
+  assert.match(lastText(), /Nimal → Quotation sent · Rs 120,000/);
+  await say('/won 95000', link.tg_message_id);
+  assert.match(lastText(), /Nimal → Won · Rs 95,000/);
+  const k = await contact();
+  assert.equal(k.stage, 'won'); assert.equal(Number(k.deal_value), 95000);
+  const note = await c.db('messages').where({ conversation_id: m.body.conversation_id, sender_type: 'system', is_internal_note: true }).orderBy('created_at', 'desc').first();
+  assert.match(note.body, /Kasun \(Telegram\) marked this customer as Won/);
+  assert.equal(await c.db('messages').where({ conversation_id: m.body.conversation_id, sender_type: 'agent' }).first(), undefined, 'nothing was sent to the customer');
+  // In the agent's private chat with the bot: applies to the customer they are handling.
+  await telegram.processUpdate(await integ(), { update_id: upd++, callback_query: { id: 'sales-r', from: kasun, data: 'r:1', message: { message_id: link.tg_message_id, chat: { id: G, type: 'supergroup' } } } });
+  await telegram.processUpdate(await integ(), { update_id: upd++, message: { message_id: mid++, from: kasun, chat: { id: kasun.id, type: 'private' }, text: '/lost' } });
+  assert.match(lastText(), /Nimal → Lost/);
+  assert.equal((await contact()).stage, 'lost');
+  assert.equal(await c.db('messages').where({ conversation_id: m.body.conversation_id, sender_type: 'agent', is_internal_note: false }).first(), undefined, 'still nothing sent to the customer');
+  // Buttons under the customer's message.
+  const press = async (data, chat = { id: G, type: 'supergroup' }) => telegram.processUpdate(await integ(), { update_id: upd++, callback_query: { id: `s${upd}`, from: kasun, data, message: { message_id: link.tg_message_id, chat } } });
+  const card = calls.find((x) => x.token === TOKEN && x.method === 'sendMessage' && x.payload.reply_markup?.inline_keyboard?.flat().some((b) => b.callback_data === 'st:1:won'));
+  assert.ok(card, 'sales buttons are on the card');
+  await press('st:1:interested'); await settle();
+  assert.equal((await contact()).stage, 'interested');
+  const redrawn = calls.filter((x) => x.token === TOKEN && x.method === 'editMessageText').at(-1);
+  assert.ok(redrawn.payload.reply_markup.inline_keyboard.flat().some((b) => b.text === '✔️ Interested'), 'current stage is ticked');
+  await press('st:1:won', { id: kasun.id, type: 'private' }); await settle();
+  assert.equal((await contact()).stage, 'won');
+  assert.match(lastText(), /\/won #1 95000/);
+  await press('st:1:hacked');
+  assert.equal((await contact()).stage, 'won');
+  await telegram.processUpdate(await integ(), { update_id: upd++, message: { message_id: mid++, from: kasun, chat: { id: kasun.id, type: 'private' }, text: '/won #1 80k' } });
+  assert.equal(Number((await contact()).deal_value), 80000);
+  assert.ok(calls.some((x) => x.token === TOKEN && x.method === 'setMyCommands' && x.payload.commands.some((cmd) => cmd.command === 'won')), 'shown in Telegram\'s / menu');
+});

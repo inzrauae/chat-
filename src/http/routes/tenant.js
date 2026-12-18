@@ -24,6 +24,7 @@ import * as emailSvc from '../../services/email.js';
 import { hit } from '../../services/ratelimit.js';
 import * as webpush from '../../services/webpush.js';
 import * as mailboxes from '../../services/emailinbox.js';
+import * as meet from '../../services/googlemeet.js';
 import * as whatsapp from '../../services/whatsapp.js';
 import * as metamsg from '../../services/metamsg.js';
 import * as wacampaigns from '../../services/wacampaigns.js';
@@ -354,6 +355,22 @@ r.post(`${base}/conversations/:id/messages`, async (req, res) => {
   b.attachments = await files.resolveAttachments(req.org.id, { type: 'agent' }, b.attachments);
   res.status(201).json({ message: await chat.agentMessage(req.org.id, { ...req.member, user_id: req.user.id }, req.user, req.params.id, b) });
 });
+// Google Meet: create a meeting and send its link to the customer in this chat.
+r.post(`${base}/conversations/:id/meet`, async (req, res) => {
+  const member = { ...req.member, user_id: req.user.id };
+  await chat.getConversationFor(req.org.id, member, req.params.id);
+  if ((await getEntitlements(req.org.id)).restricted) throw badRequest('Workspace is restricted. Update billing to continue replying.');
+  const url = await meet.createMeeting(req.org.id);
+  const message = await chat.agentMessage(req.org.id, member, req.user, req.params.id, { body: `Join our Google Meet: ${url}` });
+  res.status(201).json({ url, message });
+});
+r.get(`${base}/google-meet`, async (req, res) => res.json(await meet.status(req.org.id, { admin: ['owner', 'admin'].includes(req.member.role) })));
+r.put(`${base}/google-meet`, requireRole('admin'), async (req, res) => {
+  await meet.saveKeys(req.org.id, validate(z.object({ client_id: z.string().max(300), client_secret: z.string().max(300).nullish() }), req.body), req.user);
+  res.json(await meet.status(req.org.id, { admin: true }));
+});
+r.post(`${base}/google-meet/connect`, requireRole('admin'), async (req, res) => res.json({ url: await meet.connectUrl(req.org.id, req.user) }));
+r.delete(`${base}/google-meet`, requireRole('admin'), async (req, res) => { await meet.disconnect(req.org.id, req.user); res.json({ ok: true }); });
 // Sales stage from the chat screen: Interested / Quotation sent / Won / Lost (creates the CRM contact if the chat has none).
 r.post(`${base}/conversations/:id/stage`, async (req, res) => {
   const b = validate(z.object({ stage: z.enum(crm.STAGES), deal_value: z.number().min(0).max(1e12).nullable().optional() }), req.body);
@@ -452,6 +469,17 @@ r.put(`${base}/sales-automation`, requireRole('admin'), async (req, res) => {
   const rules = await salesauto.saveRules(req.org.id, b);
   await audit({ orgId: req.org.id, actorId: req.user.id, action: 'sales_automation.updated', targetType: 'organization', targetId: req.org.id, meta: b });
   res.json({ rules });
+});
+r.post(`${base}/sales-automation/sort-old`, requireRole('manager'), async (req, res) => {
+  const moved = await salesauto.sortOldLeads(req.org.id);
+  await audit({ orgId: req.org.id, actorId: req.user.id, action: 'sales_automation.sorted_old_leads', targetType: 'organization', targetId: req.org.id, meta: moved });
+  res.json(moved);
+});
+r.post(`${base}/contacts/bulk-stage`, requireRole('manager'), async (req, res) => {
+  const b = validate(z.object({ ids: z.array(z.string().max(36)).min(1).max(5000), stage: z.enum(crm.STAGES) }), req.body);
+  const moved = await salesauto.bulkStage(req.org.id, b.ids, b.stage);
+  await audit({ orgId: req.org.id, actorId: req.user.id, action: 'contacts.bulk_stage', targetType: 'organization', targetId: req.org.id, meta: { stage: b.stage, moved } });
+  res.json({ moved });
 });
 r.post(`${base}/sales-automation/wa-test`, requireRole('admin'), async (req, res) => {
   const r2 = await salesauto.sendWaAlert(req.org.id, `✅ Test from Applantics LiveChat: sales lead alerts will arrive on this WhatsApp.`);
@@ -672,7 +700,7 @@ r.post(`${base}/wa-campaigns/audience`, requireRole('manager'), async (req, res)
   const people = await wacampaigns.buildAudience(req.org.id, b);
   const sites = Object.fromEntries((await db('websites').where({ org_id: req.org.id }).select('id', 'name')).map((w) => [w.id, w.name]));
   res.json({ count: people.length, sample: people.slice(0, 5).map((p) => ({ name: p.name, phone: `+${p.phone}` })),
-    people: people.slice(0, 5000).map((p) => ({ id: p.contact_id, name: p.name, phone: `+${p.phone}`, website: sites[p.website_id] || null, stage: p.stage, source: p.source })) });
+    people: people.slice(0, 5000).map((p) => ({ id: p.contact_id, name: p.name, phone: `+${p.phone}`, website_id: sites[p.website_id] ? p.website_id : null, website: sites[p.website_id] || null, stage: p.stage, source: p.source })) });
 });
 r.post(`${base}/wa-campaigns/:id/:action(start|pause|resume|cancel)`, requireRole('manager'), requireFeature('whatsapp'), async (req, res) => {
   res.json(req.params.action === 'start' ? await wacampaigns.startCampaign(req.org.id, req.params.id) : await wacampaigns.setCampaignState(req.org.id, req.params.id, req.params.action));
@@ -689,7 +717,7 @@ r.delete(`${base}/mailboxes/:id`, requireRole('admin'), async (req, res) => { aw
 
 collection('integrations', 'integrations', {
   minRole: 'admin', json: ['config'], refs: { website_id: 'websites' },
-  listFilter: (q) => q.whereNotIn('type', ['telegram', 'email_smtp', 'email_inbox', 'whatsapp_cloud', 'meta_page']),
+  listFilter: (q) => q.whereNotIn('type', ['telegram', 'email_smtp', 'email_inbox', 'whatsapp_cloud', 'meta_page', 'google_meet']),
   serialize: (i) => ({ ...i, config: telegram.maskConfig(i.config) }),
   schema: z.object({ type: z.enum(['whatsapp', 'shopify', 'woocommerce', 'slack', 'zapier', 'messenger', 'email']), website_id: z.string().nullable().optional(), config: z.record(z.any()).optional(), is_active: z.boolean().optional() }),
   prepare: async (req, b) => {

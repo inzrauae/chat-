@@ -509,3 +509,16 @@ fieldset.aud>p{margin:0 0 8px}
 .wa-alert-row{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}.wa-alert-row label{margin:0;font-size:12px;flex:1 1 200px}.wa-alert-row input,.wa-alert-row select{margin-top:4px}
 .wa-alert p{margin:0}.wa-err{color:#dc2626}
 .cmd-hint{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap}.cmd-hint b{font-weight:600;color:var(--brand)}.cmd-hint>span{color:var(--muted)}
+
+/* WhatsApp campaigns: numbers by service and pipeline stage */
+.wn-scroll{overflow-x:auto;margin:8px 0 14px}
+.wn-grid{width:100%;border-collapse:collapse;font-size:13px}.wn-grid th,.wn-grid td{padding:5px 6px;text-align:center;border-bottom:1px solid var(--line);white-space:nowrap}.wn-grid th:first-child{text-align:left;font-weight:600}
+.wn-grid button{min-width:52px;border:1px solid var(--line-2);background:var(--surface);color:var(--ink);border-radius:8px;padding:5px 10px;font-weight:600;cursor:pointer}
+.wn-grid button:hover:not(:disabled){border-color:var(--brand)}.wn-grid button.on{background:var(--brand);border-color:var(--brand);color:var(--brand-ink)}.wn-grid button:disabled{border-color:transparent;color:var(--muted);font-weight:400;cursor:default}
+.wn-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}.wn-bar select{width:auto;padding:5px 8px;font-size:12.5px}
+
+/* Top bar: turn on notifications for this device */
+.top .pushon{height:36px;padding:0 13px;gap:7px;white-space:nowrap;flex:none}.top .pushon[hidden]{display:none}
+@media(max-width:1100px){.top .pushon{width:36px;padding:0;justify-content:center}.top .pushon span{display:none}}
+
+.m .meet-join{display:inline-flex;align-items:center;gap:6px;margin-top:8px;padding:6px 12px;border-radius:8px;background:#fff;color:#0b5d55;border:1px solid var(--line-2);font-weight:600;text-decoration:none}

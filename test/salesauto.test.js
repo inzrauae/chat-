@@ -105,3 +105,27 @@ test('sales pipeline: lead alerts go to the owner\'s own WhatsApp; their own pho
   assert.ok(wa.testTemplates.some((x) => x.name === 'lead_alert' && x.category === 'UTILITY'));
   assert.equal((await t.api('get', '/sales-automation')).body.rules.wa_template, 'lead_alert');
 });
+
+test('campaign numbers: sort old chats into stages, move many at once, filter by service and stage', async () => {
+  const t = await newTenant('Numbers'); await subscribe(t, 'business');
+  const site = (await addWebsite(t, 'possystem.lk')).body.website;
+  const add = async (name, phone, body) => {
+    const s = await c.request.post(`/widget/v1/${site.widget_key}/session`).send({});
+    await c.request.post(`/widget/v1/${site.widget_key}/identify`).set('x-visitor-token', s.body.visitor_token).send({ name, phone });
+    await c.request.post(`/widget/v1/${site.widget_key}/messages`).set('x-visitor-token', s.body.visitor_token).send({ body });
+    return c.db('contacts').where({ org_id: t.org.id, phone }).first();
+  };
+  const a = await add('Asked', '+94771110001', 'how much is it?'); const b = await add('Greeted', '+94771110002', 'hello');
+  assert.ok(a && b);
+  await waitFor(async () => (await c.db('contacts').where({ id: a.id }).first()).stage === 'interested');
+  await c.db('contacts').where({ id: a.id }).update({ stage: 'new' }); // an old lead from before the rules existed
+  assert.deepEqual((await t.api('post', '/sales-automation/sort-old')).body, { interested: 1, quotation: 0 });
+  const audience = async (f) => (await t.api('post', '/wa-campaigns/audience').send(f)).body.people;
+  const hit = await audience({ website_ids: [site.id], stages: ['interested'] });
+  assert.deepEqual(hit.map((p) => [p.id, p.website_id]), [[a.id, site.id]]);
+
+  const other = await newTenant('NumbersOther');
+  assert.equal((await other.api('post', '/contacts/bulk-stage').send({ ids: [b.id], stage: 'won' })).body.moved, 0, 'another workspace cannot move them');
+  assert.equal((await t.api('post', '/contacts/bulk-stage').send({ ids: [a.id, b.id], stage: 'quotation' })).body.moved, 2);
+  assert.equal((await audience({ stages: ['quotation'] })).length, 2);
+});

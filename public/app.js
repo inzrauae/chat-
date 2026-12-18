@@ -49,7 +49,7 @@
     } catch (e) { if (e.status !== 401) root.innerHTML = `<div class="boot">Failed to load: ${esc(e.message)}</div>`; }
   }
 
-  async function loadOrg(id) {
+  async function loadOrg(id) { S.pushOn = undefined;
     const pre = S.earlyOrg && id === localStorage.getItem('al_org') ? await S.earlyOrg : null; S.earlyOrg = null;
     const d = pre?.organization?.id === id ? pre : await api(`/api/orgs/${id}`);
     cache.clear();
@@ -168,6 +168,40 @@
   const inSettings = () => SETTINGS_TABS.some(([k]) => k === S.view);
   const settingsTabs = () => (inSettings()
     ? `<nav class="stabs">${SETTINGS_TABS.filter(([k]) => navVisible(k) && views[k]).map(([k, i, l]) => `<a href="#/${k}" class="${S.view === k ? 'on' : ''}">${ic(i, 15)}${l}</a>`).join('')}</nav>` : '');
+  // ---- desktop notifications on this device: shared by the top-bar button and Settings
+  const pushReg = async () => ('serviceWorker' in navigator ? navigator.serviceWorker.getRegistration('/push-sw.js') : null);
+  async function turnOnPush() {
+    const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+    if (ios && !installed) throw new Error('On iPhone/iPad: tap Share → "Add to Home Screen", open Applantics Chat from the home screen, then turn notifications on there.');
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) throw new Error('This browser does not support notifications. Use Chrome or Edge.');
+    if (location.protocol !== 'https:' && location.hostname !== 'localhost') throw new Error('HTTPS is required');
+    // The browser's permission question is only shown after this click, never by itself.
+    const permission = await Notification.requestPermission();
+    if (permission !== 'granted') throw new Error(permission === 'denied' ? 'Notifications are blocked in this browser. Click the icon left of the web address → Notifications → Allow, then reload this page.' : 'Notifications were not allowed in the browser.');
+    const registration = await navigator.serviceWorker.register('/push-sw.js');
+    await navigator.serviceWorker.ready;
+    const push = await api(O('/push/config')); if (!push.publicKey) throw new Error('Notifications are not set up on the server.');
+    const converted = Uint8Array.from(atob(push.publicKey.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+    let subscription = await registration.pushManager.getSubscription();
+    if (!subscription) subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: converted });
+    const json = subscription.toJSON();
+    await api(O('/push/subscriptions'), { method: 'POST', body: { endpoint: json.endpoint, keys: json.keys } });
+  }
+  /** "Turn on notifications" in the top bar: only shown while this device does not get them. */
+  async function drawPushButton(recheck) {
+    const draw = () => { const b = document.getElementById('pushon'); if (b) b.hidden = S.pushOn !== false; };
+    if (recheck) S.pushOn = undefined;
+    draw(); if (S.pushOn !== undefined) return;
+    S.pushOn = null; const org = S.org.id;
+    try {
+      const [cfg, { devices }, sub] = await Promise.all([api(O('/push/config')), api(O('/push/devices')), pushReg().then((r) => r?.pushManager.getSubscription()).catch(() => null)]);
+      if (org !== S.org.id) return;
+      const on = !!sub && 'Notification' in window && Notification.permission === 'granted' && devices.some((d) => d.endpoint_tail === sub.endpoint.slice(-24));
+      S.pushOn = on || !cfg.enabled;
+    } catch { S.pushOn = undefined; return; }
+    draw();
+  }
   function shell(content, { flush = false } = {}) {
     const ob = S.org.onboarding || {};
     const sub = S.ent.subscription;
@@ -186,6 +220,7 @@ ${NAV.map(([h, items]) => `<h6>${h}</h6>${items.filter(([k]) => navVisible(k)).m
 </aside><div class="main"><div class="top"><button class="btn ghost icon-btn mobile-nav" id="menu" aria-label="Menu">${ic('menu', 18)}</button><span class="workspace-crumb">Workspace <span>/</span> <strong>${esc(NAV.flatMap(([, items]) => items).find(([key]) => key === S.view)?.[2] || 'Settings')}</strong></span>
 <div class="dropdown"><button class="btn ghost" id="orgsw">${ic('building')}<span>${esc(S.org.name)}</span>${ic('chevron', 14)}</button><div class="menu" id="orgmenu" style="display:none">${S.orgs.map((o) => `<a href="#" data-org="${o.id}">${o.id === S.org.id ? '✓ ' : ''}${esc(o.name)} <span class="muted small">${esc(o.role)}${o.via_agency ? ' · client' : ''}</span></a>`).join('')}${S.personal ? '' : '<a href="#" id="neworg">＋ New workspace</a>'}</div></div>
 ${S.personal ? '' : `<span class="tag info">${esc(S.ent.plan?.name || 'Free')}</span>`}<div class="sp"></div>
+<button class="btn pushon" id="pushon" title="Get a pop-up on this device for new messages, even with this tab closed" aria-label="Turn on notifications" hidden>${ic('bell', 16)}<span>Turn on notifications</span></button>
 <button class="btn ghost icon-btn" id="theme" title="Switch light / dark mode" aria-label="Switch light or dark mode">${ic(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon', 17)}</button>
 <button class="btn ghost icon-btn" id="snd" title="Message sounds on / off" aria-label="Message sounds on or off">${ic(soundOn() ? 'volume' : 'mute', 17)}</button>
 <label class="avail" title="Your availability"><i id="availdot"></i><select id="avail"><option value="online">Online</option><option value="away">Away</option><option value="offline">Offline</option></select></label>
@@ -210,6 +245,17 @@ ${settingsTabs()}<div class="content ${flush ? 'flush' : ''}" id="content">${con
     };
     document.addEventListener('click', () => ['orgmenu', 'usrmenu', 'bellmenu'].forEach((m) => { const el = document.getElementById(m); if (el) el.style.display = 'none'; }), { once: true });
     document.querySelectorAll('[data-org]').forEach((a) => a.onclick = async (e) => { e.preventDefault(); await loadOrg(a.dataset.org); location.hash = '#/inbox'; route(); });
+    document.getElementById('pushon').onclick = async (e) => {
+      const b = e.currentTarget; b.disabled = true;
+      try {
+        await turnOnPush();
+        await api(O('/push/preferences'), { method: 'PATCH', body: { web_push: true } });
+        const t = await api(O('/push/test'), { method: 'POST' });
+        toast(t.sent ? 'Notifications are on. A test should pop up in a few seconds.' : 'Turned on, but the test could not be sent. See Settings → Desktop notifications.', !t.sent);
+        if (S.view === 'settings') views.settings();
+      } catch (x) { fail(x); } finally { b.disabled = false; drawPushButton(true); }
+    };
+    drawPushButton();
     const nw = document.getElementById('neworg'); if (nw) nw.onclick = (e) => { e.preventDefault(); newWorkspace(); };
     document.getElementById('logout').onclick = async (e) => { e.preventDefault(); await api('/api/auth/logout', { method: 'POST' }); localStorage.removeItem('al_org'); location.href = '/login'; };
     const drawer = (open) => { document.getElementById('side').classList.toggle('open', open); document.getElementById('scrim').classList.toggle('on', open); };
@@ -446,6 +492,21 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
       else save();
     }; });
   }
+  /** 📹 One click: new Google Meet, link sent to the customer, and a Join button for the agent. */
+  async function meetModal(id, who) {
+    const g = await cached('meet', () => api(O('/google-meet')), 30000).catch(() => ({ connected: false }));
+    if (!g.connected) return modal('Google Meet is not connected', `<p>${can('admin') ? 'Connect your Google account once, then you can send a meeting link from any chat.' : 'Ask an admin to connect Google Meet in Integrations.'}</p>${can('admin') ? '<a class="btn" href="#/integrations" id="mt-int">Open Integrations</a>' : ''}`, (body, close) => { const a = body.querySelector('#mt-int'); if (a) a.onclick = () => close(); });
+    modal('Google Meet', `<p>Create a new meeting and send the link to <b>${esc(who)}</b>?</p><button class="btn" id="mt-go">${ic('video', 16)}Create and send</button>`, (body) => {
+      body.querySelector('#mt-go').onclick = async (e) => {
+        const b = e.currentTarget; b.disabled = true;
+        try {
+          const { url } = await api(O(`/conversations/${id}/meet`), { method: 'POST' }); chime('out');
+          const p = document.createElement('div'); p.innerHTML = `<p>${ic('check', 15)} Link added to the chat with <b>${esc(who)}</b>.</p><p class="small"><code style="user-select:all">${esc(url)}</code></p><a class="btn" href="${esc(url)}" target="_blank" rel="noopener">${ic('video', 16)}Join meeting</a><p class="muted small">Join with the connected Google account, so you can let the customer in.</p>`;
+          b.previousElementSibling.remove(); b.replaceWith(p);
+        } catch (x) { fail(x); b.disabled = false; }
+      };
+    });
+  }
   async function openConversation(id, keepScroll) {
     S.convId = id; S.unreadConvs.delete(id); S.unreadEmails.delete(id); navCounts();
     document.getElementById('inbox')?.classList.add('has-conv');
@@ -459,7 +520,7 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
 ${has('chat_takeover') && can('manager') && c.assigned_user_id && c.assigned_user_id !== S.me.id ? '<button class="btn ghost sm" id="take">Take over</button>' : ''}
 ${c.status !== 'closed' ? '<button class="btn ghost sm" id="close">Close</button>' : '<button class="btn ghost sm" id="reopen">Reopen</button>'}</div>
 <div class="stagebar" id="stagebar"></div><div class="msgs" id="msgs">${d.messages.map(msgHtml).join('')}</div><div class="typing" id="typing"></div>
-<div class="composer"><textarea id="reply" rows="1" placeholder="${matchMedia('(max-width:900px)').matches ? 'Message' : 'Type a reply… (Enter to send, Shift+Enter for new line, / for canned responses)'}"></textarea><div class="row"><button type="button" class="btn ghost icon-btn sm" id="attach" title="Send a photo or file (or paste / drop it here)" aria-label="Send a photo or file">${ic('clip', 16)}</button><input type="file" id="afile" hidden multiple accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.mp3,.m4a,.ogg,.wav,.mp4,.mov"><label class="inline small" style="margin:0"><input type="checkbox" id="note"> Internal note</label><span class="muted small" id="cannedhint"></span><button class="btn right" id="send" aria-label="Send">${ic('send', 16)}<span>Send</span></button></div></div>`;
+<div class="composer"><textarea id="reply" rows="1" placeholder="${matchMedia('(max-width:900px)').matches ? 'Message' : 'Type a reply… (Enter to send, Shift+Enter for new line, / for canned responses)'}"></textarea><div class="row"><button type="button" class="btn ghost icon-btn sm" id="attach" title="Send a photo or file (or paste / drop it here)" aria-label="Send a photo or file">${ic('clip', 16)}</button><button type="button" class="btn ghost icon-btn sm" id="meet" title="Create a Google Meet and send the link" aria-label="Create a Google Meet and send the link">${ic('video', 17)}</button><input type="file" id="afile" hidden multiple accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.mp3,.m4a,.ogg,.wav,.mp4,.mov"><label class="inline small" style="margin:0"><input type="checkbox" id="note"> Internal note</label><span class="muted small" id="cannedhint"></span><button class="btn right" id="send" aria-label="Send">${ic('send', 16)}<span>Send</span></button></div></div>`;
     const social = { whatsapp: 'WhatsApp', messenger: 'Facebook Messenger', instagram: 'Instagram' }[c.channel];
     const facts = social ? [['Name', v.name], ['Channel', social], ['WhatsApp', v.phone], ['Email', v.email]].filter(([k, val]) => val || k === 'Name')
       : [['Name', v.name], ['Email', v.email], ['WhatsApp', v.phone], ['Location', placeText(v)], ['Online', d.visitor_online ? '🟢 yes' : 'no'], ['Came from', v.source ? srcText(v) : null], ['Current page', v.current_url], ['Referrer', v.referrer], ['Page views', v.page_views], ['Visits', v.visits], ['Browser', (v.user_agent || '').slice(0, 60)]];
@@ -479,6 +540,7 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
       try { await api(O(`/conversations/${id}/messages`), { method: 'POST', body: { body, is_internal_note: document.getElementById('note').checked } }); chime('out'); } catch (x) { reply.value = body; fail(x); }
     };
     document.getElementById('send').onclick = send;
+    document.getElementById('meet').onclick = () => meetModal(id, v.name || v.phone || v.email || 'this customer');
     // Photos and files: paperclip, paste (Ctrl+V a screenshot) or drag onto the chat. Each is uploaded, then sent with any typed text.
     const sendFiles = async (list) => {
       const fl = [...list].slice(0, 10); if (!fl.length) return;
@@ -531,10 +593,11 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
     const wa = String(m.body || '').match(/https:\/\/wa\.me\/\S+/g) || [];
     const text = wa.length ? String(m.body).replace(/https:\/\/wa\.me\/\S+/g, '').trim() : m.body;
     const waBtns = wa.map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin-top:8px;padding:6px 12px;border-radius:8px;background:#25D366;color:#fff;font-weight:600;text-decoration:none">💬 WhatsApp</a>`).join(' ');
+    const meetUrl = (String(m.body || '').match(/https:\/\/meet\.google\.com\/[a-z0-9-]+/i) || [])[0];
     const files = (m.attachments || []).map((a) => /^image\/(jpeg|png|gif|webp)$/.test(a.type || '')
       ? `<a class="att-img" href="${esc(a.url)}" target="_blank" rel="noopener"><img src="${esc(a.url)}" alt="${esc(a.name)}" loading="lazy"></a>`
       : `<a class="att-file" href="${esc(a.url)}" target="_blank" rel="noopener" download>${ic('clip', 15)}<span><b>${esc(a.name)}</b><small>${a.size >= 1048576 ? `${(a.size / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round((a.size || 0) / 1024))} KB`}</small></span></a>`).join('');
-    return `<div class="m ${cls}">${esc(text)}${files ? `<div class="atts">${files}</div>` : ''}${waBtns ? `<div>${waBtns}</div>` : ''}<small>${m.sender_type === 'bot' ? '🤖 ' : ''}${who ? `${esc(who)} · ` : ''}${m.is_internal_note ? 'Internal note · ' : ''}${new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</small></div>`;
+    return `<div class="m ${cls}">${esc(text)}${files ? `<div class="atts">${files}</div>` : ''}${waBtns ? `<div>${waBtns}</div>` : ''}${meetUrl ? `<div><a class="meet-join" href="${esc(meetUrl)}" target="_blank" rel="noopener noreferrer">${ic('video', 15)}Join meeting</a></div>` : ''}<small>${m.sender_type === 'bot' ? '🤖 ' : ''}${who ? `${esc(who)} · ` : ''}${m.is_internal_note ? 'Internal note · ' : ''}${new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</small></div>`;
   }
   function inboxOnMessage(conv, msg) {
     if (conv.id === S.convId) {
@@ -908,11 +971,54 @@ ${table([['Campaign', (c) => `<b>${esc(c.name)}</b><div class="muted small">${es
       ['Delivered', (c) => `${num(c.delivered_count)} <span class="muted small">${pct(c.delivered_count, c.sent_count)}</span>`], ['Read', (c) => `${num(c.read_count)} <span class="muted small">${pct(c.read_count, c.delivered_count)}</span>`],
       ['Replied', (c) => `${num(c.replied_count)}`], ['Failed', (c) => (c.failed_count ? `<span class="err">${num(c.failed_count)}</span>` : '0')], ['Created', (c) => date(c.created_at)]], d.items,
       { onClick: (c) => location.hash = `#/wacampaigns/${c.id}`, empty: 'No campaigns yet. Create a template, import your customers\' numbers, then start a campaign.' })}
+<div class="card wa-nums" id="wa-nums" style="margin-top:14px"><h3>${ic('users', 16)}WhatsApp numbers by service and pipeline stage</h3><p class="muted small">Loading numbers…</p></div>
 <div class="card small muted" style="margin-top:14px"><b>Before you send:</b> only message customers who agreed to hear from you on WhatsApp. Meta charges a fee for each delivered marketing message (see Meta's WhatsApp pricing for Sri Lanka), and limits how many new customers a number can message per day. Customers can reply <b>STOP</b> to unsubscribe; they are then left out of future campaigns automatically.</div>`);
     document.getElementById('wc-new').onclick = () => newCampaignModal(d.numbers);
     document.getElementById('wc-imp').onclick = () => importContactsModal();
+    waNumbers(d.numbers);
   };
   const meterHtml = (done, total) => { const p = total ? Math.min(100, Math.round((done / total) * 100)) : 0; return `<div class="meter" style="min-width:90px"><i style="width:${p}%"></i></div><span class="muted small">${num(done)} / ${num(total)}</span>`; };
+
+  /** Every WhatsApp number, as a service × pipeline stage table. Pick a box → the numbers → campaign, move stage or copy. */
+  const numPick = { site: null, stage: null }; // null = all
+  async function waNumbers(numbers) {
+    const el = document.getElementById('wa-nums'); if (!el) return;
+    let people; try { people = (await api(O('/wa-campaigns/audience'), { method: 'POST', body: {} })).people; } catch (e) { el.querySelector('p').textContent = e.message; return; }
+    if (!el.isConnected) return;
+    const sites = [...new Map(people.map((p) => [p.website_id || '', p.website || 'No service'])).entries()].sort((a, b) => !a[0] - !b[0] || a[1].localeCompare(b[1]));
+    const hits = (site, stage) => people.filter((p) => (site === null || (p.website_id || '') === site) && (stage === null || p.stage === stage));
+    const unticked = new Set();
+    const cell = (site, stage) => { const n = hits(site, stage).length; const on = numPick.site === site && numPick.stage === stage;
+      return `<td><button type="button" class="${on ? 'on' : ''}" data-site="${site === null ? '*' : esc(site)}" data-stage="${stage || '*'}" aria-pressed="${on}" ${n ? '' : 'disabled'}>${num(n)}</button></td>`; };
+    const draw = () => {
+      if (!hits(numPick.site, numPick.stage).length) { numPick.site = null; numPick.stage = null; }
+      const list = hits(numPick.site, numPick.stage);
+      const title = `${numPick.site === null ? 'All services' : sites.find(([k]) => k === numPick.site)?.[1]} · ${numPick.stage ? stageName(numPick.stage) : 'All stages'}`;
+      el.innerHTML = `<h3>${ic('users', 16)}WhatsApp numbers by service and pipeline stage</h3>
+<p class="muted small">Press a number in the table to see those customers. Customers who replied STOP are left out.</p>
+${people.length ? `<div class="wn-scroll"><table class="wn-grid"><thead><tr><th>Service</th>${STAGES.map(([k, l]) => `<th><span class="stage-tag st-${k}">${l}</span></th>`).join('')}<th>All</th></tr></thead><tbody>
+${sites.map(([k, l]) => `<tr><th>${esc(l)}</th>${STAGES.map(([s]) => cell(k, s)).join('')}${cell(k, null)}</tr>`).join('')}<tr class="tot"><th>All services</th>${STAGES.map(([s]) => cell(null, s)).join('')}${cell(null, null)}</tr></tbody></table></div>
+<div class="wn-bar"><b>${esc(title)}</b><span class="muted small" id="wn-c"></span><span class="right"></span><button type="button" class="btn ghost sm" id="wn-tick">Tick / untick all</button>
+<select id="wn-move" aria-label="Move ticked customers to a stage"><option value="">Move ticked to…</option>${STAGES.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
+<button type="button" class="btn ghost sm" id="wn-copy">Copy numbers</button><button type="button" class="btn sm" id="wn-go">${ic('send', 14)}Create campaign</button></div>
+<div class="aud-list"><table class="aud-table"><thead><tr><th></th><th>Name</th><th>WhatsApp</th><th>Service</th><th>Stage</th></tr></thead><tbody>${list.map((p) => `<tr><td><input type="checkbox" data-id="${esc(p.id)}" ${unticked.has(p.id) ? '' : 'checked'} aria-label="Choose ${esc(p.name || p.phone)}"></td><td><a href="#/contacts/${esc(p.id)}">${esc(p.name || '—')}</a></td><td>${esc(p.phone)}</td><td>${esc(p.website || '—')}</td><td><span class="stage-tag st-${esc(p.stage)}">${esc(stageName(p.stage))}</span></td></tr>`).join('')}</tbody></table></div>
+<p class="muted small" style="margin:10px 0 0">Old customers still in New lead? <button type="button" class="btn ghost sm" id="wn-sort">Sort old chats automatically</button> Moves customers who already asked about price to Interested, or to Quotation sent if a quotation file was sent.</p>` : '<div class="empty">No WhatsApp numbers yet. They are added when customers chat, or use Import contacts.</div>'}`;
+      if (!people.length) return;
+      const ticked = () => list.filter((p) => !unticked.has(p.id));
+      const count = () => { const n = ticked().length; el.querySelector('#wn-c').textContent = `${num(n)} of ${num(list.length)} ticked`; ['#wn-move', '#wn-copy', '#wn-go'].forEach((s) => { el.querySelector(s).disabled = !n; }); };
+      count();
+      el.querySelectorAll('.wn-grid button').forEach((b) => { b.onclick = () => { numPick.site = b.dataset.site === '*' ? null : b.dataset.site; numPick.stage = b.dataset.stage === '*' ? null : b.dataset.stage; unticked.clear(); draw(); }; });
+      el.querySelectorAll('input[data-id]').forEach((i) => { i.onchange = () => { if (i.checked) unticked.delete(i.dataset.id); else unticked.add(i.dataset.id); count(); }; });
+      el.querySelector('#wn-tick').onclick = () => { const all = !ticked().length; list.forEach((p) => (all ? unticked.delete(p.id) : unticked.add(p.id))); el.querySelectorAll('input[data-id]').forEach((i) => { i.checked = all; }); count(); };
+      el.querySelector('#wn-move').onchange = (e) => { const stage = e.target.value; const ids = ticked().map((p) => p.id);
+        if (!stage || !confirm(`Move ${ids.length} customer${ids.length === 1 ? '' : 's'} to ${stageName(stage)}?`)) { e.target.value = ''; return; }
+        api(O('/contacts/bulk-stage'), { method: 'POST', body: { ids, stage } }).then((r) => { toast(`${num(r.moved)} moved to ${stageName(stage)}`); waNumbers(numbers); }).catch(fail); };
+      el.querySelector('#wn-copy').onclick = () => navigator.clipboard.writeText(ticked().map((p) => p.phone).join('\n')).then(() => toast(`${num(ticked().length)} numbers copied`)).catch(() => toast('Could not copy', true));
+      el.querySelector('#wn-go').onclick = () => { const ids = new Set(ticked().map((p) => p.id)); newCampaignModal(numbers, { site: numPick.site, stage: numPick.stage, exclude: people.filter((p) => !ids.has(p.id)).map((p) => p.id) }); };
+      el.querySelector('#wn-sort').onclick = (e) => { e.target.disabled = true; api(O('/sales-automation/sort-old'), { method: 'POST' }).then((r) => { toast(r.interested + r.quotation ? `${r.interested} moved to Interested, ${r.quotation} to Quotation sent` : 'No more customers to move'); waNumbers(numbers); }).catch((x) => { e.target.disabled = false; fail(x); }); };
+    };
+    draw();
+  }
 
   async function importContactsModal(after) {
     formModal('Import WhatsApp contacts', [
@@ -926,7 +1032,7 @@ ${table([['Campaign', (c) => `<b>${esc(c.name)}</b><div class="muted small">${es
     }, 'Import');
   }
 
-  async function newCampaignModal(numbers) {
+  async function newCampaignModal(numbers, preset = {}) {
     const sites = await siteOpts();
     modal('New WhatsApp campaign', `<form id="ncf">
 <label>Campaign name<input name="name" required placeholder="New year offer"></label>
@@ -964,11 +1070,12 @@ ${table([['Campaign', (c) => `<b>${esc(c.name)}</b><div class="muted small">${es
       // Audience: filter chips (none picked = all), then a list of the matching numbers that can be unticked one by one.
       const picked = (k) => [...body.querySelectorAll(`.aud-chips[data-k="${k}"] button.on`)].map((b) => b.dataset.v);
       const filters = () => ({ website_ids: picked('website_ids'), stages: picked('stages'), sources: picked('sources'), tags: f.tags.value.split(',').map((x) => x.trim()).filter(Boolean) });
-      const excluded = new Set(); let people = [];
+      const excluded = new Set(preset.exclude || []); let people = [];
+      for (const [k, v] of [['website_ids', preset.site], ['stages', preset.stage]]) if (v) body.querySelectorAll(`.aud-chips[data-k="${k}"] button`).forEach((b) => { if (b.dataset.v === v) { b.classList.add('on'); b.setAttribute('aria-pressed', 'true'); } });
       const STAGE_L = Object.fromEntries(STAGES);
       const showCount = () => {
         const el = body.querySelector('#nc-count'); const n = people.filter((p) => !excluded.has(p.id)).length;
-        el.innerHTML = people.length ? `<b>${num(n)}</b> of ${num(people.length)} contact${people.length === 1 ? '' : 's'} will receive this${excluded.size ? ` <span class="muted">(${num(people.length - n)} unticked)</span>` : ''}` : '<span class="err">No contacts match these filters. Change the filters or import numbers.</span>';
+        const off = people.length - n; el.innerHTML = people.length ? `<b>${num(n)}</b> of ${num(people.length)} contact${people.length === 1 ? '' : 's'} will receive this${off ? ` <span class="muted">(${num(off)} unticked)</span>` : ''}` : '<span class="err">No contacts match these filters. Change the filters or import numbers.</span>';
       };
       const drawList = () => {
         const box = body.querySelector('#nc-list'); box.hidden = !people.length;
@@ -1100,11 +1207,30 @@ ${tgData.mode === 'polling' ? '<p class="muted small">Running in local mode: mes
     card.querySelectorAll('[data-tgp]').forEach((x) => x.onclick = () => api(O(`/telegram/${x.dataset.tgp}`), { method: 'PATCH', body: { is_active: x.dataset.a === '1' } }).then(() => views.integrations()).catch(fail));
     card.querySelectorAll('[data-tgd]').forEach((x) => x.onclick = () => confirm('Disconnect this Telegram bot?') && api(O(`/telegram/${x.dataset.tgd}`), { method: 'DELETE' }).then(() => views.integrations()).catch(fail));
     if (tgData.items.some((i) => !i.connected)) setTimeout(() => { if (location.hash.startsWith('#/integrations') && document.body.contains(card)) views.integrations(); }, 5000);
+    await meetCard(content, card);
     await emailCard(content, card);
     await mailboxCard(content, card);
     const waCard = await whatsappCard(content, card);
     await metaCard(content, waCard || card);
   };
+
+  /** Google Meet: keys from Google Cloud, then "Connect Google" (OAuth). */
+  async function meetCard(content, after) {
+    if (!can('admin')) return;
+    const g = await api(O('/google-meet')).catch(() => null); if (!g) return;
+    const card = document.createElement('div'); card.className = 'card'; card.id = 'gmeet';
+    const ready = g.client_id && g.has_secret;
+    card.innerHTML = `<div class="row"><h3><span class="hi">${ic('video', 16)}</span>Google Meet</h3>${g.connected ? tag('connected', 'ok') : ready ? tag('not connected yet', 'warn') : ''}<span class="right"></span>
+${ready ? `<button class="btn ${g.connected ? 'ghost ' : ''}sm" id="gm-go">${g.connected ? 'Connect again' : 'Connect Google'}</button>` : ''} <button class="btn ${ready ? 'ghost ' : ''}sm" id="gm-keys">${ready ? 'Change keys' : 'Add keys'}</button>${ready ? ' <button class="btn ghost sm" id="gm-del">Remove</button>' : ''}</div>
+<p class="muted">${g.connected ? 'Press the camera button in any chat to create a meeting and send the link to the customer.' : 'Send a Google Meet link to a customer with one click from the chat.'}</p>
+${g.last_error ? `<p class="err">${esc(g.last_error)}</p>` : ''}
+${g.connected ? '' : `<ol class="small"><li>In Google Cloud, turn on <b>Google Meet REST API</b>.</li><li>In <b>Google Auth Platform → Clients</b>, create a <b>Web application</b> client with this redirect address:<pre class="code" style="margin:4px 0;user-select:all">${esc(g.redirect_uri)}</pre></li><li>Press <b>Add keys</b> and paste the Client ID and Client secret.</li><li>Press <b>Connect Google</b>. If Google says the app is not verified, press <b>Advanced</b> and continue: it is your own app.</li></ol>`}`;
+    content.insertBefore(card, after.nextSibling);
+    document.getElementById('gm-keys').onclick = () => formModal('Google Meet keys', [{ name: 'client_id', label: 'Client ID', value: g.client_id, required: true, help: 'Ends with .apps.googleusercontent.com' }, { name: 'client_secret', label: 'Client secret', type: 'password', required: !g.has_secret, help: g.has_secret ? 'Leave empty to keep the saved one.' : 'Stored encrypted on the server and never shown again.' }],
+      (b) => api(O('/google-meet'), { method: 'PUT', body: b }).then(() => { toast('Keys saved. Now press Connect Google.'); views.integrations(); }), 'Save');
+    const go = document.getElementById('gm-go'); if (go) go.onclick = () => api(O('/google-meet/connect'), { method: 'POST' }).then((r) => { location.href = r.url; }).catch(fail);
+    const del = document.getElementById('gm-del'); if (del) del.onclick = () => confirm('Remove Google Meet from this workspace?') && api(O('/google-meet'), { method: 'DELETE' }).then(() => views.integrations()).catch(fail);
+  }
 
   /** Facebook Pages (Messenger) and their linked Instagram accounts: customer DMs arrive in the Inbox; agent replies go back on the same channel. */
   async function metaCard(content, after) {
@@ -1484,34 +1610,20 @@ ${logs.length ? `<div class="card"><h3>Audit log</h3>${table([['When', (l) => dt
           await api(O(`/push/devices/${b.dataset.rmdev}`), { method: 'DELETE' });
           const d = devices.find((x) => x.id === b.dataset.rmdev);
           if (d && d.endpoint_tail === myTail) await swReg().then((r) => r?.pushManager.getSubscription()).then((s2) => s2?.unsubscribe()).catch(() => {});
-          devices = devices.filter((x) => x.id !== b.dataset.rmdev); toast('Device removed'); drawStatus();
+          devices = devices.filter((x) => x.id !== b.dataset.rmdev); toast('Device removed'); drawStatus(); drawPushButton(true);
         } catch (e) { fail(e); }
       });
     };
-    const reloadDevices = async () => { devices = (await api(O('/push/devices')).catch(() => ({ devices: [] }))).devices; await drawStatus(); };
+    const reloadDevices = async () => { devices = (await api(O('/push/devices')).catch(() => ({ devices: [] }))).devices; await drawStatus(); drawPushButton(true); };
     drawStatus();
     const enablePush = document.getElementById('enablePush');
     if (enablePush) enablePush.onclick = async () => {
       try {
-        const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-        const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
-        if (ios && !installed) throw new Error('On iPhone/iPad: tap Share → "Add to Home Screen", open Applantics Chat from the home screen, then turn notifications on there.');
-        if (!('serviceWorker' in navigator) || !('PushManager' in window)) throw new Error('This browser does not support notifications. Use Chrome or Edge.');
-        if (location.protocol !== 'https:' && location.hostname !== 'localhost') throw new Error('HTTPS is required');
-        // The browser's permission question is only shown after this click, never by itself.
-        const permission = await Notification.requestPermission();
-        if (permission !== 'granted') { await drawStatus(); throw new Error('Notifications were not allowed in the browser.'); }
-        const registration = await navigator.serviceWorker.register('/push-sw.js');
-        await navigator.serviceWorker.ready;
-        const converted = Uint8Array.from(atob(push.publicKey.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
-        let subscription = await registration.pushManager.getSubscription();
-        if (!subscription) subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: converted });
-        const json = subscription.toJSON();
-        await api(O('/push/subscriptions'), { method: 'POST', body: { endpoint: json.endpoint, keys: json.keys } });
+        await turnOnPush();
         if (prefs.web_push === false) { await api(O('/push/preferences'), { method: 'PATCH', body: { web_push: true } }); prefs.web_push = true; document.querySelector('#notif [data-pref="web_push"]').checked = true; syncPrefs(); }
         await reloadDevices();
         toast('Desktop notifications are on for this device');
-      } catch (e) { fail(e); }
+      } catch (e) { fail(e); drawStatus(); }
     };
     const testPush = document.getElementById('testPush');
     if (testPush) testPush.onclick = () => api(O('/push/test'), { method: 'POST' }).then((r) => toast(r.sent ? `Test sent to ${r.sent} device${r.sent === 1 ? '' : 's'}. It should pop up in a few seconds.` : 'No devices: turn notifications on first')).then(reloadDevices).catch(fail);
