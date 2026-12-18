@@ -644,8 +644,8 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
 
   // ------------------------------------------------------------------ visitors
   // Traffic sources (fixed order and color per source; see src/lib/traffic.js and the --src-* colors in app.css).
-  const SRC = { organic: 'Organic search', meta_ads: 'Facebook / Instagram ads', google_ads: 'Google Ads', social: 'Social media', other_ads: 'Other ads', email: 'Email', referral: 'Other websites', direct: 'Direct' };
-  const SRC_HELP = { organic: 'Found you on Google or another search engine', meta_ads: 'Clicked a paid Facebook or Instagram ad', google_ads: 'Clicked a Google ad', social: 'Clicked a link on Facebook, Instagram, WhatsApp, YouTube, TikTok…', other_ads: 'Clicked an ad on Bing, TikTok, LinkedIn or another network', email: 'Clicked a link in an email', referral: 'Clicked a link on another website', direct: 'Typed your address, used a bookmark, or the source is hidden' };
+  const SRC = { organic: 'Organic search', ai: 'AI assistants', meta_ads: 'Facebook / Instagram ads', google_ads: 'Google Ads', social: 'Social media', other_ads: 'Other ads', email: 'Email', referral: 'Other websites', direct: 'Direct' };
+  const SRC_HELP = { organic: 'Found you on Google or another search engine', ai: 'Clicked a link in an answer from ChatGPT, Gemini, Perplexity, Copilot, Claude or another AI assistant', meta_ads: 'Clicked a paid Facebook or Instagram ad', google_ads: 'Clicked a Google ad', social: 'Clicked a link on Facebook, Instagram, WhatsApp, YouTube, TikTok…', other_ads: 'Clicked an ad on Bing, TikTok, LinkedIn or another network', email: 'Clicked a link in an email', referral: 'Clicked a link on another website', direct: 'Typed your address, used a bookmark, or the source is hidden' };
   const srcKey = (k) => (SRC[k] ? k : 'direct');
   // Visitor location: flag + city, region, country (from the server's IP location database).
   const countryName = (cc) => { try { return new Intl.DisplayNames(['en'], { type: 'region' }).of(cc); } catch { return cc; } };

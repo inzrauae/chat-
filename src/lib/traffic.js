@@ -2,15 +2,24 @@
  * Traffic source of a website visit: where the visitor came from.
  * Reads, in order: ad click IDs (gclid, fbclid…), UTM tags, then the referrer's domain.
  *
- * Sources: organic (search engines), google_ads, meta_ads (Facebook / Instagram ads), social (unpaid social media),
+ * Sources: organic (search engines), ai (ChatGPT, Gemini, Perplexity and other AI assistants), google_ads, meta_ads (Facebook / Instagram ads), social (unpaid social media),
  * other_ads (Bing, TikTok, LinkedIn… ads), email, referral (other websites), direct (typed in, bookmark, app with no referrer).
  */
-export const SOURCES = ['organic', 'meta_ads', 'google_ads', 'social', 'other_ads', 'email', 'referral', 'direct'];
+export const SOURCES = ['organic', 'ai', 'meta_ads', 'google_ads', 'social', 'other_ads', 'email', 'referral', 'direct'];
 // 'bot' is also stored on visitors (search engines, ad checkers…): never counted as traffic or shown as live visitors.
 
 const SEARCH = [/(^|\.)google\.[a-z.]+$/, /(^|\.)bing\.com$/, /(^|\.)yahoo\.[a-z.]+$/, /(^|\.)duckduckgo\.com$/, /(^|\.)yandex\.[a-z.]+$/, /(^|\.)baidu\.com$/,
-  /(^|\.)ecosia\.org$/, /(^|\.)search\.brave\.com$/, /(^|\.)startpage\.com$/, /(^|\.)naver\.com$/, /(^|\.)qwant\.com$/, /(^|\.)ask\.com$/, /(^|\.)aol\.com$/, /(^|\.)perplexity\.ai$/,
-  /(^|\.)chatgpt\.com$/, /(^|\.)com\.google\.android\.googlequicksearchbox$/];
+  /(^|\.)ecosia\.org$/, /(^|\.)search\.brave\.com$/, /(^|\.)startpage\.com$/, /(^|\.)naver\.com$/, /(^|\.)qwant\.com$/, /(^|\.)ask\.com$/, /(^|\.)aol\.com$/,
+  /(^|\.)com\.google\.android\.googlequicksearchbox$/];
+// AI assistants (generative engines): their websites and Android apps, and the names they or the site owner put in utm_source (ChatGPT adds utm_source=chatgpt.com).
+// Google's AI Overviews and AI Mode open links from google.com like any other result, so those visits can only be counted as organic.
+const AI = [['ChatGPT', /(^|\.)(chatgpt\.com|chat\.openai\.com|com\.openai\.chatgpt)$/, /^(chatgpt|openai)$/], ['Gemini', /(^|\.)((gemini|bard)\.google\.com|com\.google\.android\.apps\.bard)$/, /^(google-?)?gemini$/],
+  ['Perplexity', /(^|\.)(perplexity\.ai|ai\.perplexity\.app\.android)$/, /^perplexity$/], ['Claude', /(^|\.)(claude\.ai|com\.anthropic\.claude)$/, /^claude$/],
+  ['Copilot', /(^|\.)(copilot\.microsoft\.com|copilot\.com|com\.microsoft\.copilot)$/, /^copilot$/], ['Meta AI', /(^|\.)meta\.ai$/, /^meta-?ai$/], ['Grok', /(^|\.)(grok\.com|ai\.x\.grok)$/, /^grok$/],
+  ['DeepSeek', /(^|\.)(deepseek\.com|com\.deepseek\.chat)$/, /^deepseek$/], ['Mistral', /(^|\.)chat\.mistral\.ai$/, /^mistral$/], ['You.com', /(^|\.)you\.com$/, /^you\.com$/], ['Poe', /(^|\.)poe\.com$/, /^poe$/],
+  ['Kimi', /(^|\.)(kimi\.com|kimi\.moonshot\.cn)$/, /^kimi$/], ['Qwen', /(^|\.)chat\.qwen\.ai$/, /^qwen$/], ['Duck.ai', /(^|\.)duck\.ai$/, /^duck\.ai$/]];
+/** The AI assistant behind a referring domain or a utm_source ("chatgpt.com" → "ChatGPT"), or null. */
+export const aiName = (s) => { const v = String(s || '').trim().toLowerCase().replace(/^www\./, ''); return v ? AI.find(([, site, name]) => site.test(v) || name.test(v))?.[0] || null : null; };
 const SOCIAL = { facebook: /(^|\.)(facebook\.com|fb\.com|fb\.me|messenger\.com|com\.facebook\.(katana|orca|lite))$/, instagram: /(^|\.)(instagram\.com|com\.instagram\.android)$/,
   whatsapp: /(^|\.)(whatsapp\.com|wa\.me|com\.whatsapp)$/, youtube: /(^|\.)(youtube\.com|youtu\.be)$/, tiktok: /(^|\.)tiktok\.com$/, linkedin: /(^|\.)(linkedin\.com|lnkd\.in)$/,
   x: /(^|\.)(twitter\.com|x\.com|t\.co)$/, pinterest: /(^|\.)pinterest\.[a-z.]+$/, reddit: /(^|\.)reddit\.com$/, telegram: /(^|\.)(t\.me|telegram\.org|org\.telegram\.messenger)$/,
@@ -62,6 +71,7 @@ export function classifySource({ url, referrer, userAgent } = {}) {
       if (META_NAMES.test(src) || /^(facebook|instagram|meta)/.test(src)) return out('meta_ads', utmSource);
       return out('other_ads', utmSource || utmMedium);
     }
+    if (aiName(src)) return out('ai', aiName(src));
     if (q.get('fbclid') && (META_NAMES.test(src) || !src)) return out('social', utmSource || 'facebook');
     if (/e-?mail|newsletter/.test(med) || /e-?mail|newsletter|mailchimp|brevo|sendinblue|klaviyo/.test(src)) return out('email', utmSource || 'email');
     if (SOCIAL_MEDIUM.test(med) || META_NAMES.test(src) || socialName(src) || Object.keys(SOCIAL).includes(src)) return out('social', utmSource);
@@ -75,6 +85,7 @@ export function classifySource({ url, referrer, userAgent } = {}) {
   // 4. The referring website. With no referrer, an in-app browser still tells which social app the link was opened in.
   if (!ref) { const app = inAppSocial(userAgent); return app ? out('social', app) : out('direct', null); }
   if (ref === self) return { source: 'direct', detail: null, campaign, internal: true };
+  if (aiName(ref)) return out('ai', aiName(ref)); // before the search engines: gemini.google.com is not Google search
   if (GOOGLE_ADS_HOSTS.test(ref)) return out('google_ads', ref);
   if (MAIL_HOSTS.test(ref)) return out('email', ref === 'com.google.android.gm' ? 'Gmail app' : ref);
   if (SEARCH.some((r) => r.test(ref))) return out('organic', ref === 'com.google.android.googlequicksearchbox' ? 'Google app' : ref);

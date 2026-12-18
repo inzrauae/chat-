@@ -23,6 +23,17 @@ test('traffic source classifier: ads, organic, social, email, referral, direct',
   assert.equal(classifySource({ url: `${S}pricing`, referrer: 'https://www.possystem.lk/' }).internal, true);
   assert.equal(classifySource({ url: `${S}?utm_source=facebook&utm_medium=paid&utm_campaign=dec-sale`, referrer: '' }).campaign, 'dec-sale');
   assert.equal(src(`${S}?gad_campaignid=123`, ''), 'google_ads');
+  // AI assistants are their own source, recognised by website, app or the utm_source ChatGPT adds.
+  const ai = (url, referrer) => { const r = classifySource({ url, referrer }); return `${r.source}:${r.detail}`; };
+  assert.equal(ai(S, 'https://chatgpt.com/'), 'ai:ChatGPT');
+  assert.equal(ai(`${S}?utm_source=chatgpt.com`, ''), 'ai:ChatGPT');
+  assert.equal(ai(S, 'https://gemini.google.com/'), 'ai:Gemini');
+  assert.equal(ai(S, 'https://www.perplexity.ai/'), 'ai:Perplexity');
+  assert.equal(ai(S, 'https://claude.ai/'), 'ai:Claude');
+  assert.equal(ai(S, 'https://copilot.microsoft.com/'), 'ai:Copilot');
+  assert.equal(ai(S, 'android-app://com.openai.chatgpt/'), 'ai:ChatGPT');
+  assert.equal(src(`${S}?utm_source=chatgpt.com&utm_medium=cpc`, ''), 'other_ads', 'a paid ad stays an ad');
+  assert.equal(src(S, 'https://www.google.com/'), 'organic'); assert.equal(src(S, 'https://notchatgpt.com/'), 'referral'); assert.equal(src(S, 'https://thankyou.com/'), 'referral');
   // A link opened inside the Facebook app has no referrer, but the app names itself.
   assert.equal(classifySource({ url: S, referrer: '', userAgent: 'Mozilla/5.0 (Linux; Android 14; wv) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/450.0]' }).source, 'social');
   for (const ua of ['AdsBot-Google (+http://www.google.com/adsbot.html)', 'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Googlebot/2.1; +http://www.google.com/bot.html) Chrome/120 Safari/537.36',
@@ -57,4 +68,27 @@ test('visits are recorded with their source; visitors list and overview show the
   const o = await t.api('get', '/overview');
   assert.equal(o.status, 200);
   assert.deepEqual(o.body.sources, { google_ads: { visits: 1, chats: 1 }, organic: { visits: 1, chats: 0 }, meta_ads: { visits: 1, chats: 0 }, direct: { visits: 1, chats: 0 } });
+});
+
+test('AI assistants: visits recorded earlier as organic move to the AI source, with the chat that started from them', async () => {
+  const t = await newTenant('AI');
+  const site = (await addWebsite(t, 'ai.lk')).body.website;
+  const { db } = await import('../src/db/index.js');
+  const { up } = await import('../src/db/migrations/020_ai_sources.js');
+  const base = { org_id: t.org.id, website_id: site.id };
+  const open = async (id, visits, chatAt) => {
+    const last = visits.at(-1);
+    await db('visitors').insert({ ...base, id, token_hash: id, source: last[0], source_detail: last[1], created_at: '2026-12-01T00:00:00.000Z', last_seen_at: last[2] });
+    for (const [source, source_detail, created_at] of visits) await db('visits').insert({ ...base, id: `${id}-${created_at}`.slice(0, 36), visitor_id: id, source, source_detail, created_at });
+    const model = await db('conversations').first();
+    await db('conversations').insert({ ...model, ...base, id: `c-${id}`, visitor_id: id, contact_id: null, assigned_user_id: null, department_id: null, source: 'organic', created_at: chatAt });
+  };
+  await open('a', [['organic', 'chatgpt.com', '2026-12-02']], '2026-12-03');
+  await open('b', [['organic', 'google.com', '2026-12-02'], ['organic', 'gemini.google.com', '2026-12-05']], '2026-12-03'); // chatted after the Google visit
+  await up(db);
+  assert.deepEqual(await db('visits').where(base).orderBy('visitor_id').orderBy('created_at').select('source', 'source_detail'),
+    [{ source: 'ai', source_detail: 'ChatGPT' }, { source: 'organic', source_detail: 'google.com' }, { source: 'ai', source_detail: 'Gemini' }]);
+  assert.equal((await db('visitors').where({ id: 'b' }).first()).source, 'ai');
+  assert.equal((await db('conversations').where({ id: 'c-a' }).first()).source, 'ai');
+  assert.equal((await db('conversations').where({ id: 'c-b' }).first()).source, 'organic');
 });
