@@ -7,11 +7,11 @@ import { notifyUser } from './notifications.js';
 export const STAGES = ['new', 'interested', 'quotation', 'won', 'lost'];
 
 /** Stage / deal value / owner change on a contact: keeps the stage dates right. Returns the update to apply. */
-export function stagePatch(contact, { stage, deal_value, owner_user_id }) {
+export function stagePatch(contact, { stage, deal_value, owner_user_id }, reason = 'manual') {
   const upd = {};
   if (stage !== undefined && stage !== contact.stage) {
     if (!STAGES.includes(stage)) throw badRequest('Unknown stage');
-    upd.stage = stage; upd.stage_changed_at = now();
+    upd.stage = stage; upd.stage_changed_at = now(); upd.stage_reason = reason; // manual, or the automatic rule that moved it
     upd.won_at = stage === 'won' ? now() : null;
   }
   if (deal_value !== undefined) upd.deal_value = deal_value === null || deal_value === '' ? null : Math.max(0, Number(deal_value) || 0);

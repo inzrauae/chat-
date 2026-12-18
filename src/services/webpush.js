@@ -131,3 +131,74 @@ export async function sendPushTest(orgId, userId) {
   }
   return { sent };
 }
+
+// ------------------------------------------------------------------ every bell notification on the desktop
+/**
+ * Which 🔔 notifications also pop up on the desktop, grouped by the setting that turns them on or off.
+ * Anything not listed (welcome mail, setup reminders) stays in the bell only.
+ */
+export const PUSH_GROUPS = {
+  new_messages: ['offline_message'],
+  chat_assigned: ['chat_assigned'],
+  task_due: ['task_due', 'lead_update'], // follow-ups and sales pipeline news (new interested lead, may have paid…)
+  connection_problem: ['connection_problem'],
+  account: ['payment_failed', 'payment_confirmation', 'invoice_delivery', 'subscription_renewal', 'payment_reminder', 'suspension_warning',
+    'account_suspended', 'subscription_cancelled', 'trial_expired', 'usage_limit_reached', 'usage_limit_warning', 'storage_limit_warning', 'support_reply', 'deletion_scheduled'],
+};
+const GROUP_OF = Object.fromEntries(Object.entries(PUSH_GROUPS).flatMap(([g, types]) => types.map((t) => [t, g])));
+export const PREF_DEFAULTS = { web_push: true, new_messages: true, chat_assigned: true, task_due: true, connection_problem: true, account: true, unassigned_only: false };
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Send to one device; retries once on a temporary failure, removes devices the browser has dropped. */
+async function deliver(sub, payload, ttl) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await webpush.sendNotification({ endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, JSON.stringify(payload), { TTL: ttl, timeout: 10000 });
+      await db('push_subscriptions').where({ id: sub.id }).update({ last_used_at: now(), updated_at: now() });
+      return { status: 'sent', code: 201 };
+    } catch (e) {
+      const code = e.statusCode || null;
+      if (code === 404 || code === 410) { await db('push_subscriptions').where({ id: sub.id }).delete(); return { status: 'expired', code, error: e.message }; }
+      const temporary = !code || code === 429 || code >= 500;
+      if (temporary && attempt < 2 && !config.isTest) { await sleep(2000); continue; }
+      return { status: 'failed', code, error: e.message };
+    }
+  }
+}
+
+/** Pop up a 🔔 notification on all of this person's devices (if their settings allow it). Never includes secrets or customer details beyond the title/body already shown in the bell. */
+export async function sendUserPush(orgId, userId, type, payload) {
+  const group = GROUP_OF[type];
+  if (!group || !orgId || !setup()) return { sent: 0 };
+  const m = await db('memberships').where({ org_id: orgId, user_id: userId, status: 'active' }).first();
+  if (!m) return { sent: 0 };
+  const prefs = { ...PREF_DEFAULTS, ...fromJson(m.notification_preferences, {}) };
+  if (prefs.web_push === false || prefs[group] === false) return { sent: 0 };
+  const url = payload.action_url || '/app';
+  const conv = /#\/inbox\/([\w-]+)/.exec(url)?.[1] || null;
+  const body = { title: String(payload.title || 'Applantics LiveChat').slice(0, 120), body: String(payload.body || '').slice(0, 240),
+    url: url.startsWith('http') ? url : `${config.appUrl}${url}`, conversationId: conv, tag: conv ? `conversation-${conv}` : `${type}-${Date.now()}` };
+  let sent = 0;
+  for (const sub of await db('push_subscriptions').where({ org_id: orgId, user_id: userId })) {
+    const r = await deliver(sub, body, type === 'task_due' || type === 'connection_problem' ? 4 * 3600 : 3600);
+    await logDelivery({ orgId, userId, subscriptionId: r.status === 'expired' ? null : sub.id, conversationId: null, messageId: null, status: r.status, statusCode: r.code, error: r.error });
+    if (r.status === 'sent') sent += 1;
+  }
+  return { sent };
+}
+
+// ------------------------------------------------------------------ devices
+const deviceName = (ua = '') => {
+  const browser = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+  const os = /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iPhone / iPad' : /Mac OS X/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : '';
+  return os ? `${browser} on ${os}` : browser;
+};
+/** This person's devices with notifications on. `endpoint_tail` lets a browser recognise itself without exposing the full push address. */
+export async function listDevices(orgId, userId) {
+  return (await db('push_subscriptions').where({ org_id: orgId, user_id: userId }).orderBy('created_at', 'desc'))
+    .map((s) => ({ id: s.id, name: deviceName(s.user_agent), created_at: s.created_at, last_used_at: s.last_used_at, endpoint_tail: String(s.endpoint).slice(-24) }));
+}
+export async function removeDevice(orgId, userId, id) {
+  const n = await db('push_subscriptions').where({ org_id: orgId, user_id: userId, id }).delete();
+  if (!n) throw badRequest('Device not found');
+}

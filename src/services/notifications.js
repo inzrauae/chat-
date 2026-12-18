@@ -4,6 +4,7 @@ import { sendMail } from '../lib/mailer.js';
 import { config } from '../config.js';
 import { orgMailEnabled, sendOrgMail } from './email.js';
 import { bus } from '../lib/bus.js';
+import { sendUserPush } from './webpush.js';
 
 const ORG_MAIL_TYPES = new Set(['offline_message']);
 
@@ -26,6 +27,8 @@ export async function notifyUser(userId, orgId, type, payload, dedupeKey, { emai
   } catch { return false; } // dedupe race
   // Live to the user's open dashboards: the 🔔 updates and a sound plays.
   bus.emit('notification.created', { userId, orgId, notification: { type, title: payload.title, body: payload.body || '', action_url: payload.action_url || null, quiet: Boolean(payload.quiet) } });
+  // …and as a desktop notification on their devices with notifications turned on (works with the dashboard closed).
+  sendUserPush(orgId, userId, type, payload).catch((e) => console.error('[webpush]', e.message));
   if (email) {
     const link = payload.action_url ? `\n\n${payload.action_label || 'Open'}: ${config.appUrl}${payload.action_url}` : '';
     const text = `Hi ${user.name},\n\n${payload.body}${link}\n\n— ${await platformName()}`;
@@ -51,10 +54,10 @@ export async function connectionAlert(row, prevError, name, why) {
   }, `conn:${row.id}:${new Date().toISOString().slice(0, 10)}`).catch((e) => { console.error('[notify]', e.message); return false; });
 }
 
-export async function notifyOrgAdmins(orgId, type, payload, dedupeKey) {
+export async function notifyOrgAdmins(orgId, type, payload, dedupeKey, opts) {
   const admins = await db('memberships').where({ org_id: orgId, status: 'active' }).whereIn('role', ['owner', 'admin']);
   let sent = false;
-  for (const m of admins) sent = (await notifyUser(m.user_id, orgId, type, payload, dedupeKey ? `${dedupeKey}:${m.user_id}` : null)) || sent;
+  for (const m of admins) sent = (await notifyUser(m.user_id, orgId, type, payload, dedupeKey ? `${dedupeKey}:${m.user_id}` : null, opts)) || sent;
   return sent;
 }
 

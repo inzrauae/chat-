@@ -28,6 +28,7 @@ import * as whatsapp from '../../services/whatsapp.js';
 import * as metamsg from '../../services/metamsg.js';
 import * as wacampaigns from '../../services/wacampaigns.js';
 import * as files from '../../services/files.js';
+import * as salesauto from '../../services/salesauto.js';
 import * as crm from '../../services/crm.js';
 import express from 'express';
 
@@ -314,11 +315,24 @@ r.get(`${base}/conversations`, async (req, res) => {
   if (req.query.website_id) q.where('c.website_id', req.query.website_id);
   if (req.query.channel) q.where('c.channel', String(req.query.channel));
   if (req.query.exclude_channel) q.whereNot('c.channel', String(req.query.exclude_channel)); // Inbox = website chats only (emails have their own tab)
+  // Inbox categories: website (live chat + offline form), whatsapp, email, social (Facebook Messenger + Instagram).
+  const SOCIAL = ['messenger', 'instagram']; const NOT_WEBSITE = ['whatsapp', 'email', ...SOCIAL];
+  const catFilter = (x, cat) => (cat === 'website' ? x.whereNotIn('c.channel', NOT_WEBSITE) : cat === 'social' ? x.whereIn('c.channel', SOCIAL)
+    : ['whatsapp', 'email'].includes(cat) ? x.where('c.channel', cat) : x);
+  catFilter(q, String(req.query.category || ''));
   if (req.query.assigned === 'me') q.where('c.assigned_user_id', req.user.id);
   if (req.query.assigned === 'unassigned') q.whereNull('c.assigned_user_id');
   if (req.query.q) q.where((x) => x.where('c.subject', 'like', `%${req.query.q}%`).orWhere('v.email', 'like', `%${req.query.q}%`).orWhere('v.name', 'like', `%${req.query.q}%`).orWhere('v.phone', 'like', `%${req.query.q}%`));
   const rows = await q;
-  res.json({ conversations: rows.map((c) => ({ ...c, tags: fromJson(c.tags, []), bot_active: !!c.bot_active })) });
+  // Open-chat count per category, for the numbers on the category tabs.
+  let counts;
+  if (req.query.with_counts) {
+    const byCh = await chat.conversationScope(db('conversations as c'), req.org.id, { ...req.member, user_id: req.user.id })
+      .where('c.status', 'open').groupBy('c.channel').select('c.channel').count({ n: '*' });
+    counts = { all: 0, website: 0, whatsapp: 0, email: 0, social: 0 };
+    for (const { channel, n } of byCh) { const k = SOCIAL.includes(channel) ? 'social' : ['whatsapp', 'email'].includes(channel) ? channel : 'website'; counts[k] += Number(n); counts.all += Number(n); }
+  }
+  res.json({ conversations: rows.map((c) => ({ ...c, tags: fromJson(c.tags, []), bot_active: !!c.bot_active })), counts });
 });
 r.get(`${base}/conversations/:id`, async (req, res) => {
   const c = await chat.getConversationFor(req.org.id, { ...req.member, user_id: req.user.id }, req.params.id);
@@ -339,6 +353,12 @@ r.post(`${base}/conversations/:id/messages`, async (req, res) => {
   const b = validate(z.object({ body: z.string().max(10000).default(''), is_internal_note: z.boolean().optional(), attachments: z.array(z.union([z.string(), z.object({ id: z.string() }).passthrough()])).max(10).optional() }), req.body);
   b.attachments = await files.resolveAttachments(req.org.id, { type: 'agent' }, b.attachments);
   res.status(201).json({ message: await chat.agentMessage(req.org.id, { ...req.member, user_id: req.user.id }, req.user, req.params.id, b) });
+});
+// Sales stage from the chat screen: Interested / Quotation sent / Won / Lost (creates the CRM contact if the chat has none).
+r.post(`${base}/conversations/:id/stage`, async (req, res) => {
+  const b = validate(z.object({ stage: z.enum(crm.STAGES), deal_value: z.number().min(0).max(1e12).nullable().optional() }), req.body);
+  const conv = await chat.getConversationFor(req.org.id, { ...req.member, user_id: req.user.id }, req.params.id);
+  res.json(await salesauto.markFromChat(conv, req.user, b));
 });
 r.patch(`${base}/conversations/:id`, async (req, res) => {
   const b = validate(z.object({ status: z.enum(['open', 'pending', 'closed']).optional(), assigned_user_id: z.string().nullable().optional(), department_id: z.string().nullable().optional(), tags: z.array(z.string().max(50)).optional() }), req.body);
@@ -423,6 +443,22 @@ r.patch(`${base}/contacts/:id`, async (req, res) => {
 });
 
 // ------------------------------------------------------------------ sales pipeline + follow-up reminders
+r.get(`${base}/sales-automation`, async (req, res) => res.json({ rules: await salesauto.getRules(req.org.id) }));
+r.put(`${base}/sales-automation`, requireRole('admin'), async (req, res) => {
+  const b = validate(z.object({ interest_words: z.boolean().optional(), quote_files: z.boolean().optional(), slip_alert: z.boolean().optional(), lost_days: z.number().int().min(0).max(365).optional(),
+    wa_phone: z.string().max(25).optional(), wa_integration_id: z.string().max(36).optional() }), req.body);
+  if (b.wa_phone) { const d = b.wa_phone.replace(/\D/g, ''); if (d.length < 9 || d.length > 15) throw badRequest('Write your WhatsApp number with the country code, e.g. +94 77 123 4567'); b.wa_phone = `+${d.startsWith('0') ? `94${d.slice(1)}` : d}`; }
+  if (b.wa_integration_id && !(await whatsapp.numberForOrg(req.org.id, b.wa_integration_id))) throw badRequest('Choose one of your connected WhatsApp numbers.');
+  const rules = await salesauto.saveRules(req.org.id, b);
+  await audit({ orgId: req.org.id, actorId: req.user.id, action: 'sales_automation.updated', targetType: 'organization', targetId: req.org.id, meta: b });
+  res.json({ rules });
+});
+r.post(`${base}/sales-automation/wa-test`, requireRole('admin'), async (req, res) => {
+  const r2 = await salesauto.sendWaAlert(req.org.id, `✅ Test from Applantics LiveChat: sales lead alerts will arrive on this WhatsApp.`);
+  if (!r2.ok) throw badRequest(r2.error);
+  res.json({ ok: true });
+});
+r.post(`${base}/sales-automation/wa-template`, requireRole('admin'), requireFeature('whatsapp'), async (req, res) => res.status(201).json(await salesauto.createAlertTemplate(req.org.id, req.user)));
 /** Board: contacts per stage (newest activity first, up to 150 each) with their next follow-up, and leads / sales per traffic source. */
 r.get(`${base}/pipeline`, async (req, res) => {
   const days = [30, 90, 365].includes(Number(req.query.days)) ? Number(req.query.days) : 0;
@@ -946,7 +982,8 @@ r.delete(`${base}/push/subscriptions`, async (req, res) => {
 });
 r.patch(`${base}/push/preferences`, async (req, res) => {
   requireDashboardOrigin(req);
-  const b = validate(z.object({ web_push: z.boolean().optional(), new_messages: z.boolean().optional(), unassigned_only: z.boolean().optional() }), req.body);
+  const b = validate(z.object({ web_push: z.boolean().optional(), new_messages: z.boolean().optional(), unassigned_only: z.boolean().optional(),
+    chat_assigned: z.boolean().optional(), task_due: z.boolean().optional(), connection_problem: z.boolean().optional(), account: z.boolean().optional() }), req.body);
   const row = await db('memberships').where({ org_id: req.org.id, user_id: req.user.id }).first();
   if (!row) throw notFound();
   const prefs = { ...fromJson(row.notification_preferences, {}), ...b };
@@ -955,7 +992,14 @@ r.patch(`${base}/push/preferences`, async (req, res) => {
 });
 r.get(`${base}/push/preferences`, async (req, res) => {
   const row = await db('memberships').where({ org_id: req.org.id, user_id: req.user.id }).first();
-  res.json({ preferences: row ? { web_push: true, new_messages: true, unassigned_only: false, ...fromJson(row.notification_preferences, {}) } : {} });
+  res.json({ preferences: row ? { ...webpush.PREF_DEFAULTS, ...fromJson(row.notification_preferences, {}) } : {} });
+});
+r.get(`${base}/push/devices`, async (req, res) => res.json({ devices: await webpush.listDevices(req.org.id, req.user.id) }));
+r.delete(`${base}/push/devices/:id`, async (req, res) => {
+  requireDashboardOrigin(req);
+  await webpush.removeDevice(req.org.id, req.user.id, req.params.id);
+  await audit({ orgId: req.org.id, actorId: req.user.id, action: 'push.device_removed', targetType: 'push_subscription', targetId: req.params.id });
+  res.json({ ok: true });
 });
 r.post(`${base}/push/test`, async (req, res) => {
   requireDashboardOrigin(req);

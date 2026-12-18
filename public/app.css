@@ -455,3 +455,57 @@ fieldset.aud>p{margin:0 0 8px}
 .aud-table td{padding:5px 8px;border-bottom:1px solid var(--line)}.aud-table td:nth-child(3){white-space:nowrap}
 .aud-table .src-dot{margin-right:5px}
 @media(max-width:640px){.aud-row{grid-template-columns:1fr;gap:4px}.aud-row>span{padding-top:0}}
+
+/* Desktop notifications settings */
+.notif-card h3{display:flex;align-items:center;gap:8px}
+.notif-card h4{margin:16px 0 8px;font-size:13px}
+.notif-status{display:flex;gap:8px;align-items:flex-start;padding:9px 12px;border-radius:10px;font-size:13px;border:1px solid var(--line);background:var(--surface)}
+.notif-status .ic{flex:none;margin-top:1px}
+.notif-status.ok{border-color:color-mix(in srgb,#16a34a 40%,var(--line));background:color-mix(in srgb,#16a34a 8%,var(--surface))}
+.notif-status.ok .ic{color:#16a34a}
+.notif-status.bad{border-color:color-mix(in srgb,#dc2626 45%,var(--line));background:color-mix(in srgb,#dc2626 7%,var(--surface))}
+.notif-status.bad .ic{color:#dc2626}
+.notif-prefs{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:4px 16px}
+.notif-prefs label{margin:0}
+.notif-prefs input:disabled+*,.notif-prefs label:has(input:disabled){opacity:.5}
+.notif-devices{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:10px}
+.notif-devices .nd{display:flex;gap:10px;align-items:center;padding:9px 12px;border-bottom:1px solid var(--line)}
+.notif-devices .nd:last-child{border-bottom:0}
+.notif-devices .grow{flex:1;min-width:0}
+.notif-help{margin-top:14px}.notif-help summary{cursor:pointer;font-weight:600;font-size:13px;color:var(--brand)}.notif-help ol{margin:8px 0 0;padding-left:20px;line-height:1.6}
+
+/* Inbox category tabs: All / Website / WhatsApp / Email / Facebook */
+.cats{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:-4px -14px 0;padding:0 10px;overflow-x:auto;scrollbar-width:none}.cats::-webkit-scrollbar{display:none}
+.cats button{flex:none;display:inline-flex;align-items:center;gap:5px;border:0;background:none;padding:7px 6px 9px;font-size:12.5px;font-weight:600;color:var(--muted);cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px}
+.cats button:hover{color:var(--ink)}.cats button.on{color:var(--brand);border-bottom-color:var(--brand)}
+.cats button i{font-style:normal;font-size:11px;font-weight:700;min-width:16px;padding:0 5px;border-radius:999px;background:var(--line);color:var(--ink-2);line-height:16px;text-align:center}.cats button i:empty{display:none}
+.cats button.whatsapp.on{color:#16a34a;border-bottom-color:#16a34a}.cats button.whatsapp svg{color:#16a34a}
+.cats button.email.on{color:#2563eb;border-bottom-color:#2563eb}.cats button.social svg{color:#1877f2}
+.cats button[hidden]{display:none}
+.cats{gap:0;justify-content:space-between;padding:0 8px}.cats button{gap:4px;padding:7px 5px 9px;font-size:12px}.cats button svg{width:13px;height:13px}
+.cats button i{min-width:15px;padding:0 4px;font-size:10.5px;line-height:15px}
+
+/* Sales stage buttons under the chat header */
+.stagebar{display:flex;align-items:center;gap:6px;padding:7px 18px;border-bottom:1px solid var(--line);background:var(--surface);overflow-x:auto;scrollbar-width:none}.stagebar::-webkit-scrollbar{display:none}
+.stagebar .sb-l{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;color:var(--muted);margin-right:2px;flex:none}
+.stagebar button{flex:none;display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line-2);background:var(--surface);color:var(--ink-2);border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap}
+.stagebar button::before{content:'';width:7px;height:7px;border-radius:50%;background:var(--st)}
+.stagebar button:hover{border-color:var(--st)}
+.stagebar button.on{background:var(--st);border-color:var(--st);color:#fff}.stagebar button.on::before{background:#fff}
+@media(max-width:640px){.stagebar{padding:6px 10px}.stagebar .sb-l span{display:none}}
+/* Sales pipeline: automatic moves */
+.auto-card summary{list-style:none;cursor:pointer}.auto-card summary::-webkit-details-marker{display:none}
+.auto-card summary h3{display:flex;align-items:center;gap:8px;margin:0}.auto-card summary h3 .muted{margin-left:auto;font-weight:500}
+.auto-card[open] summary h3{margin-bottom:4px}
+.auto-rules{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-top:6px}
+.auto-rule{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);border-left:3px solid var(--st);border-radius:10px;padding:10px 12px;font-size:12.5px;color:var(--ink-2);cursor:pointer;margin:0}
+.auto-rule input{margin-top:3px;flex:none}.auto-rule b{display:block;color:var(--ink);font-size:13px;margin-bottom:2px}
+.auto-rule select{width:auto;display:inline-block;padding:1px 4px;font-size:12px;height:auto}
+@media(min-width:641px){.stagebar{flex-wrap:wrap;row-gap:5px}}
+
+/* Lead alerts on my WhatsApp + /won style commands in the reply box */
+.wa-alert{margin-top:12px;border:1px solid var(--line);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.wa-alert>div:first-child{display:flex;flex-direction:column;gap:2px}.wa-alert b{display:inline-flex;align-items:center;gap:6px;font-size:13px}.wa-alert b svg{color:#16a34a}
+.wa-alert-row{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}.wa-alert-row label{margin:0;font-size:12px;flex:1 1 200px}.wa-alert-row input,.wa-alert-row select{margin-top:4px}
+.wa-alert p{margin:0}.wa-err{color:#dc2626}
+.cmd-hint{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap}.cmd-hint b{font-weight:600;color:var(--brand)}.cmd-hint>span{color:var(--muted)}

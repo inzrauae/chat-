@@ -94,6 +94,12 @@
     });
     s.on('visitor:offline', (v) => { S.visitors.delete(v.visitor_id); if (S.view === 'visitors') views.visitors(); navCounts(); });
     s.on('visitor:page', (v) => { const x = S.visitors.get(v.visitor_id); if (x) Object.assign(x, v); if (S.view === 'visitors') views.visitors(); });
+    // Sales stage changed (by a teammate, or automatically): the pipeline board and the open chat's stage bar follow.
+    s.on('pipeline:changed', (c) => {
+      const cs = S.convStage;
+      if (cs && (cs.contact_id === c.id || cs.id === c.conversation_id)) { Object.assign(cs, { contact_id: c.id, stage: c.stage, deal_value: c.deal_value }); drawStageBar(); }
+      if (S.view === 'pipeline') { clearTimeout(S.pipeT); S.pipeT = setTimeout(() => { if (S.view === 'pipeline' && !document.querySelector('.modal')) views.pipeline().catch(() => {}); }, 700); }
+    });
     // 🔔 notifications (chat assigned to you, offline messages, account alerts…) arrive live with a sound.
     s.on('notification', (n) => {
       if (n.org_id && n.org_id !== S.org.id) return;
@@ -293,6 +299,9 @@ ${settingsTabs()}<div class="content ${flush ? 'flush' : ''}" id="content">${con
 
   // ------------------------------------------------------------------ inbox
   let listFilter = 'open';
+  // Inbox categories (tabs above the list). Facebook & Instagram only shows when there are such chats.
+  const INBOX_CATS = [['all', '', 'All'], ['website', 'globe', 'Website'], ['whatsapp', 'whatsapp', 'WhatsApp'], ['email', 'mail', 'Email'], ['social', 'messenger', 'Facebook']];
+  let listCat = INBOX_CATS.some(([v]) => v === localStorage.getItem('inboxCat')) ? localStorage.getItem('inboxCat') : 'all';
   // ------------------------------------------------------------------ overview (home)
   const dur = (s) => (s === null || s === undefined ? '—' : s < 60 ? `${s}s` : s < 3600 ? `${Math.round(s / 60)}m` : `${Math.floor(s / 3600)}h ${Math.round((s % 3600) / 60)}m`);
   let ovTimer = null;
@@ -367,10 +376,11 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
     }, 10000);
   };
 
-  // 💬 Inbox = website chats only; 📧 Email = emails only. Same screen, same filters, separate lists.
+  // 💬 Inbox has category tabs (All / Website / WhatsApp / Email / Facebook); 📧 Email opens it on the Email tab.
   views.inbox = async (id) => {
     shell(`<div class="inbox ${id ? 'has-conv' : ''}" id="inbox"><div class="clist-wrap"><div class="clist-head">
 <div class="search">${ic('search', 15)}<input id="q" placeholder="${S.view === 'email' ? 'Search emails by name, address or subject' : 'Search by name, email or phone'}"></div>
+<div class="cats" id="cats">${INBOX_CATS.map(([v, icon, l]) => `<button type="button" data-c="${v}" class="${v}"${v === 'social' ? ' hidden' : ''}>${icon ? ic(icon, 14) : ''}<span>${l}</span><i></i></button>`).join('')}</div>
 <div class="chips" id="flt">${[['open', 'Open'], ['mine', 'Mine'], ['unassigned', 'Unassigned'], ['pending', 'Pending'], ['closed', 'Resolved'], ['', 'All']].map(([v, l]) => `<button type="button" data-v="${v}">${l}</button>`).join('')}</div></div>
 <div class="clist" id="clist"></div></div>
 <div class="chat" id="chat"><div class="chat-empty">${ic('chat', 34)}<b>Select a conversation</b><span>Choose a chat from the list to read and reply.</span></div></div><div class="panel-side" id="pside"></div></div>`, { flush: true });
@@ -378,6 +388,12 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
     const markChips = () => chips.forEach((b) => b.classList.toggle('on', b.dataset.v === listFilter));
     chips.forEach((b) => { b.onclick = () => { listFilter = b.dataset.v; markChips(); refreshList(); }; });
     markChips();
+    const cat = () => (S.view === 'email' ? 'email' : listCat);
+    const cats = document.querySelectorAll('#cats button');
+    cats.forEach((b) => { b.classList.toggle('on', b.dataset.c === cat());
+      b.onclick = () => { listCat = b.dataset.c; localStorage.setItem('inboxCat', listCat);
+        if (S.view === 'email' && listCat !== 'email') { location.hash = '#/inbox'; return; }
+        cats.forEach((x) => x.classList.toggle('on', x === b)); refreshList(); }; });
     let qt; document.getElementById('q').oninput = () => { clearTimeout(qt); qt = setTimeout(refreshList, 300); };
     await Promise.all([loadList(), id ? openConversation(id) : null]); // list and chat load together
   };
@@ -391,16 +407,44 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
     if (['open', 'pending', 'closed'].includes(listFilter)) qs.set('status', listFilter);
     if (listFilter === 'mine') { qs.set('assigned', 'me'); qs.set('status', 'open'); }
     if (listFilter === 'unassigned') { qs.set('assigned', 'unassigned'); qs.set('status', 'open'); }
-    if (S.view === 'email') qs.set('channel', 'email'); else qs.set('exclude_channel', 'email');
+    const category = S.view === 'email' ? 'email' : listCat; if (category !== 'all') qs.set('category', category); qs.set('with_counts', '1');
     const q =document.getElementById('q')?.value; if (q) qs.set('q', q);
-    const { conversations } = await api(O(`/conversations?${qs}`));
+    const { conversations, counts } = await api(O(`/conversations?${qs}`));
+    if (counts) document.querySelectorAll('#cats button').forEach((b) => { const n = counts[b.dataset.c] || 0; b.querySelector('i').textContent = n || '';
+      if (b.dataset.c === 'social') b.hidden = !n && category !== 'social'; });
     const statusTag = { open: ['info', 'Open'], pending: ['warn', 'Pending'], closed: ['ok', 'Resolved'] };
     el.innerHTML = conversations.map((c) => { const name = c.visitor_name || c.visitor_email || 'Visitor'; const [k, l] = statusTag[c.status] || ['', c.status];
       return `<a href="#/${S.view === 'email' ? 'email' : 'inbox'}/${c.id}" class="${c.id === S.convId ? 'on' : ''}${S.unreadConvs.has(c.id) || S.unreadEmails.has(c.id) ? ' unread' : ''}">${avatar(name)}<div class="ct"><b><span>${esc(name)}</span><span class="muted small" style="font-weight:500">${ago(c.last_message_at)}</span></b>
 <div class="p">${esc(c.subject || 'New conversation')}</div><div class="meta">${siteTag(c.website_name, c.channel)}${c.status !== 'open' ? `<span class="tag ${k}">${l}</span>` : ''}<span class="tag ${c.assignee_name || c.tg_assignee ? '' : 'warn'}">${c.assignee_name ? `${ic('user', 12)}${esc(c.assignee_name)}` : c.tg_assignee ? `${ic('send', 12)}${esc(c.tg_assignee)}` : 'Unassigned'}</span>${c.bot_active ? `<span class="tag">${ic('bot', 12)}AI</span>` : ''}${c.channel === 'offline_form' ? `<span class="tag">${ic('mail', 12)}Offline</span>` : ''}${c.channel === 'email' ? `<span class="tag info">${ic('mail', 12)}Email</span>` : ''}</div></div></a>`; }).join('')
-      || (S.view === 'email'
+      || (category === 'whatsapp' ? `<div class="empty"><b>${ic('whatsapp', 28)}</b>No WhatsApp chats here. Messages to your connected WhatsApp numbers appear instantly.</div>`
+        : category === 'social' ? `<div class="empty"><b>${ic('messenger', 28)}</b>No Facebook or Instagram messages here.</div>`
+        : category === 'all' ? `<div class="empty"><b>${ic('inbox', 28)}</b>No conversations here.</div>`
+        : category === 'email'
         ? `<div class="empty"><b>${ic('mail', 28)}</b>No emails yet. Customer emails to your connected mailboxes appear here within a minute.<br><a href="#/integrations">Manage mailboxes</a></div>`
         : `<div class="empty"><b>${ic('inbox', 28)}</b>No conversations here. New chats from your websites appear instantly.</div>`);
+  }
+  const setStage = (stage, extra = {}) => { const cs = S.convStage; return api(O(`/conversations/${cs.id}/stage`), { method: 'POST', body: { stage, ...extra } })
+    .then((r) => { Object.assign(cs, { contact_id: r.contact_id, stage: r.stage, deal_value: r.deal_value }); drawStageBar(); toast(`Moved to ${stageName(r.stage)} in the Sales pipeline`); }).catch(fail); };
+  // Typed in the reply box: /interested, /quote 120000, /won 95000 (or 95k), /lost, /new. Not sent to the customer.
+  const STAGE_CMDS = { new: 'new', interested: 'interested', int: 'interested', quote: 'quotation', quotation: 'quotation', won: 'won', paid: 'won', lost: 'lost' };
+  const stageCommand = (text) => {
+    const m = String(text).trim().match(/^\/([a-z]+)(?:\s+(?:rs\.?\s*)?([\d.,]+)\s*([km])?)?\s*$/i);
+    if (!m || !STAGE_CMDS[m[1].toLowerCase()]) return null;
+    let amount = m[2] ? Number(m[2].replace(/,/g, '')) : null;
+    if (amount !== null && m[3]) amount *= m[3].toLowerCase() === 'k' ? 1000 : 1000000;
+    return { stage: STAGE_CMDS[m[1].toLowerCase()], amount: Number.isFinite(amount) ? Math.round(amount) : null };
+  };
+  // Sales stage of the chat's customer, right under the chat header: one click moves them in the Sales pipeline.
+  function drawStageBar() {
+    const el = document.getElementById('stagebar'); const cs = S.convStage; if (!el || !cs) return;
+    el.innerHTML = `<span class="sb-l">${ic('kanban', 14)}<span>Sales</span></span>${STAGES.map(([k, l]) => `<button type="button" class="st-${k}${cs.stage === k ? ' on' : ''}" data-st="${k}">${l}${k === cs.stage && cs.deal_value && ['quotation', 'won'].includes(k) ? ` · ${rs(cs.deal_value)}` : ''}</button>`).join('')}`;
+    el.querySelectorAll('button').forEach((b) => { b.onclick = () => {
+      const stage = b.dataset.st; if (stage === cs.stage && !['quotation', 'won'].includes(stage)) return;
+      const save = (extra = {}) => setStage(stage, extra);
+      if (stage === 'quotation' || stage === 'won') formModal(stage === 'won' ? '🎉 Advance paid? Mark as Won' : 'Quotation sent', [{ name: 'deal_value', label: stage === 'won' ? 'Sale amount (Rs)' : 'Quotation amount (Rs)', type: 'number', min: 0, step: '1', value: cs.deal_value ?? '', nullable: true, help: 'Optional. Shows in the Sales pipeline and the sales-by-source report.' }],
+        (x) => save(x.deal_value === null || x.deal_value === undefined ? {} : { deal_value: x.deal_value }), stage === 'won' ? 'Mark as Won' : 'Save');
+      else save();
+    }; });
   }
   async function openConversation(id, keepScroll) {
     S.convId = id; S.unreadConvs.delete(id); S.unreadEmails.delete(id); navCounts();
@@ -414,7 +458,7 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
 <select id="asg" style="width:auto"><option value="">Unassigned</option>${team.map((m) => `<option value="${m.user_id}" ${m.user_id === c.assigned_user_id ? 'selected' : ''}>${esc(m.name)}${m.online ? ' 🟢' : ''}</option>`).join('')}</select>
 ${has('chat_takeover') && can('manager') && c.assigned_user_id && c.assigned_user_id !== S.me.id ? '<button class="btn ghost sm" id="take">Take over</button>' : ''}
 ${c.status !== 'closed' ? '<button class="btn ghost sm" id="close">Close</button>' : '<button class="btn ghost sm" id="reopen">Reopen</button>'}</div>
-<div class="msgs" id="msgs">${d.messages.map(msgHtml).join('')}</div><div class="typing" id="typing"></div>
+<div class="stagebar" id="stagebar"></div><div class="msgs" id="msgs">${d.messages.map(msgHtml).join('')}</div><div class="typing" id="typing"></div>
 <div class="composer"><textarea id="reply" rows="1" placeholder="${matchMedia('(max-width:900px)').matches ? 'Message' : 'Type a reply… (Enter to send, Shift+Enter for new line, / for canned responses)'}"></textarea><div class="row"><button type="button" class="btn ghost icon-btn sm" id="attach" title="Send a photo or file (or paste / drop it here)" aria-label="Send a photo or file">${ic('clip', 16)}</button><input type="file" id="afile" hidden multiple accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.mp3,.m4a,.ogg,.wav,.mp4,.mov"><label class="inline small" style="margin:0"><input type="checkbox" id="note"> Internal note</label><span class="muted small" id="cannedhint"></span><button class="btn right" id="send" aria-label="Send">${ic('send', 16)}<span>Send</span></button></div></div>`;
     const social = { whatsapp: 'WhatsApp', messenger: 'Facebook Messenger', instagram: 'Instagram' }[c.channel];
     const facts = social ? [['Name', v.name], ['Channel', social], ['WhatsApp', v.phone], ['Email', v.email]].filter(([k, val]) => val || k === 'Name')
@@ -423,10 +467,14 @@ ${c.status !== 'closed' ? '<button class="btn ghost sm" id="close">Close</button
 <h3 style="margin-top:16px">Tags</h3><input id="tags" value="${esc((c.tags || []).join(', '))}" placeholder="billing, vip">${d.contact ? `<p><a href="#/contacts/${d.contact.id}">Open CRM contact →</a></p>` : ''}
 <p><button class="btn ghost sm" id="addtask">${ic('task', 14)}Add follow-up</button></p>
 ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}</p>` : ''}${v.id && can('manager') ? `<p><button class="btn ghost sm" id="ban">${v.banned ? 'Unban' : 'Ban'} visitor</button></p>` : ''}`;
+    S.convStage = { id, contact_id: d.contact?.id || null, stage: d.contact?.stage || 'new', deal_value: d.contact?.deal_value ?? null };
+    drawStageBar();
     const msgs = document.getElementById('msgs'); msgs.scrollTop = msgs.scrollHeight;
     const reply = document.getElementById('reply'); if (!keepScroll) reply.focus();
     const send = async () => {
       const body = reply.value.trim(); if (!body) return;
+      const cmd = stageCommand(body);
+      if (cmd && !canned.some((x) => `/${x.shortcut}` === body)) { reply.value = ''; document.getElementById('cannedhint').innerHTML = ''; return setStage(cmd.stage, cmd.amount !== null ? { deal_value: cmd.amount } : {}); }
       reply.value = ''; reply.style.height = '';
       try { await api(O(`/conversations/${id}/messages`), { method: 'POST', body: { body, is_internal_note: document.getElementById('note').checked } }); chime('out'); } catch (x) { reply.value = body; fail(x); }
     };
@@ -462,7 +510,9 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
     reply.oninput = () => {
       const m = reply.value.match(/^\/(\S*)$/);
       const hint = document.getElementById('cannedhint');
-      if (m) { const hit = canned.filter((x) => x.shortcut.startsWith(m[1])).slice(0, 3); hint.innerHTML = hit.map((x) => `<a href="#" data-c="${esc(x.id)}">/${esc(x.shortcut)}</a>`).join(' '); hint.querySelectorAll('a').forEach((a) => a.onclick = (e) => { e.preventDefault(); reply.value = canned.find((x) => x.id === a.dataset.c).body; hint.innerHTML = ''; reply.focus(); }); }
+      const sm = reply.value.match(/^\/([a-z]*)(\s.*)?$/i);
+      const cmds = sm ? ['interested', 'quote', 'won', 'lost'].filter((k) => k.startsWith(sm[1].toLowerCase()) || sm[1].toLowerCase().startsWith(k)) : [];
+      if (m || cmds.length) { const hit = m ? canned.filter((x) => x.shortcut.startsWith(m[1])).slice(0, 3) : []; hint.innerHTML = (cmds.length ? `<span class="cmd-hint">${ic('kanban', 12)}${cmds.map((k) => `<b>/${k}${k === 'quote' || k === 'won' ? ' 120000' : ''}</b>`).join(' ')} <span>moves the customer in the Sales pipeline (Enter)</span></span> ` : '') + hit.map((x) => `<a href="#" data-c="${esc(x.id)}">/${esc(x.shortcut)}</a>`).join(' '); hint.querySelectorAll('a').forEach((a) => a.onclick = (e) => { e.preventDefault(); reply.value = canned.find((x) => x.id === a.dataset.c).body; hint.innerHTML = ''; reply.focus(); }); }
       else hint.innerHTML = '';
       S.socket?.emit('typing', { conversation_id: id, typing: true }); clearTimeout(tt); tt = setTimeout(() => S.socket?.emit('typing', { conversation_id: id, typing: false }), 1500);
     };
@@ -588,7 +638,8 @@ ${done.length ? `<details class="card tasks-card"><summary><b>Done</b> <span cla
 
   views.pipeline = async () => {
     const days = Number(localStorage.getItem('al_pipe_days') || 30); const q = S.pipeQ || '';
-    const d = await api(O(`/pipeline?days=${days}${q ? `&q=${encodeURIComponent(q)}` : ''}`));
+    const [d, { rules }, waNums] = await Promise.all([api(O(`/pipeline?days=${days}${q ? `&q=${encodeURIComponent(q)}` : ''}`)), api(O('/sales-automation')).catch(() => ({ rules: null })),
+      can('admin') ? api(O('/whatsapp')).then((r) => r.items.filter((n) => n.is_active !== false)).catch(() => []) : []]);
     if (S.view !== 'pipeline') return;
     const rep = d.report; const keys = [...Object.keys(SRC), 'none'].filter((k) => rep[k]);
     const name = (k) => (k === 'none' ? 'WhatsApp, email or added by hand' : SRC[k]);
@@ -606,9 +657,49 @@ ${keys.sort((a, b) => rep[b].won_value - rep[a].won_value || rep[b].won - rep[a]
 <tr class="tot"><td>Total</td><td>${num(tot.leads)}</td><td>${num(tot.won)}</td><td></td><td></td><td>${tot.value ? rs(tot.value) : '—'}</td></tr></tbody></table>`
   : '<div class="empty">No leads in this period yet. A lead is created when a customer shares their name, phone or email in a chat.</div>'}
 <p class="muted small" style="margin:10px 0 0">Win rate = won ÷ (won + lost). Move a customer to <b>Won</b> and enter the sale value to see which ads really pay off.</p></div>
+${rules ? `<details class="card auto-card" id="auto" ${localStorage.getItem('al_auto_open') === '0' ? '' : 'open'}><summary><h3>${ic('bolt', 16)}Automatic moves<span class="muted small">${[rules.interest_words, rules.quote_files, rules.slip_alert, rules.lost_days > 0].filter(Boolean).length} of 4 on</span></h3></summary>
+<p class="muted chart-subtitle">In every chat (WhatsApp, website, email) you can also mark the customer yourself with the <b>Sales</b> buttons under the chat name.</p>
+<div class="auto-rules">
+<label class="auto-rule st-interested"><input type="checkbox" data-r="interest_words" ${rules.interest_words ? 'checked' : ''}><span><b>New lead → Interested</b>when the customer asks about price or details (“price?”, “how much”, “මිල කීයද”, “gana kiyada”)</span></label>
+<label class="auto-rule st-quotation"><input type="checkbox" data-r="quote_files" ${rules.quote_files ? 'checked' : ''}><span><b>→ Quotation sent</b>when you send a file with “quotation” in its name (e.g. Quotation-POS.pdf)</span></label>
+<label class="auto-rule st-won"><input type="checkbox" data-r="slip_alert" ${rules.slip_alert ? 'checked' : ''}><span><b>Payment alert</b>after a quotation, if the customer sends a photo/PDF or says “paid”, you get a 🔔 to check the advance and mark <b>Won</b></span></label>
+<label class="auto-rule st-lost"><input type="checkbox" data-r="lost" ${rules.lost_days > 0 ? 'checked' : ''}><span><b>→ Lost</b>when an Interested or Quotation-sent customer doesn’t reply for <select id="lostDays">${[3, 5, 7, 10, 14, 30].map((n) => `<option value="${n}" ${n === (rules.lost_days || 7) ? 'selected' : ''}>${n} days</option>`).join('')}</select>. If they reply later, they move back to Interested.</span></label>
+</div>
+<div class="wa-alert"><div><b>${ic('whatsapp', 15)} Lead alerts on my WhatsApp</b><span class="muted small">New interested lead, “may have paid”, customer came back, leads moved to Lost: sent to your own phone from your business number.</span></div>
+${waNums.length ? `<div class="wa-alert-row"><label>Your WhatsApp number<input id="waPhone" placeholder="+94 77 123 4567" value="${esc(rules.wa_phone || '')}"></label>
+<label>Send from<select id="waFrom">${waNums.map((n) => `<option value="${esc(n.id)}" ${n.id === rules.wa_integration_id ? 'selected' : ''}>${esc(n.display_phone || n.verified_name || 'WhatsApp')}${n.website_name ? ` · ${esc(n.website_name)}` : ''}</option>`).join('')}</select></label>
+<button type="button" class="btn sm" id="waSave">Save</button><button type="button" class="btn ghost sm" id="waTest" ${rules.wa_phone ? '' : 'disabled'}>Send a test</button></div>
+<p class="small ${rules.wa_last_error ? 'wa-err' : 'muted'}" id="waState">${rules.wa_last_error ? `⚠️ ${esc(rules.wa_last_error)}` : rules.wa_last_sent_at ? `✅ Last alert sent ${ago(rules.wa_last_sent_at)} ago` : rules.wa_phone ? 'Saved. Press “Send a test”.' : ''}</p>
+<p class="muted small">WhatsApp allows free text only within 24 hours after your phone last messaged the business number. ${rules.wa_template ? `Outside that, the approved template <b>${esc(rules.wa_template)}</b> is used (Meta charges a small fee per message). <a href="#/wacampaigns">Check its approval status</a>.` : `To always receive alerts, <a href="#" id="waTpl">create the alert template</a> (one click; Meta approves it in minutes to a day; small fee per message).`}</p>`
+  : '<p class="muted small">Connect a WhatsApp number in <a href="#/integrations">Integrations</a> first.</p>'}</div>
+${can('admin') ? '' : '<p class="muted small">Only admins can change these.</p>'}</details>` : ''}
 <div class="board">${STAGES.map(([k, l]) => `<section class="col st-${k}" data-stage="${k}"><header><b>${l}</b><span>${num(d.stages[k].total)}${d.stages[k].value ? ` · ${rs(d.stages[k].value)}` : ''}</span></header>
 <div class="cards">${d.stages[k].contacts.map(card).join('') || '<p class="muted small none">Drag customers here</p>'}${d.stages[k].total > d.stages[k].contacts.length ? `<p class="muted small none">+ ${num(d.stages[k].total - d.stages[k].contacts.length)} more (search to find them)</p>` : ''}</div></section>`).join('')}</div>`);
     document.getElementById('pdays').onchange = (e) => { localStorage.setItem('al_pipe_days', e.target.value); views.pipeline(); };
+    const auto = document.getElementById('auto');
+    if (auto) {
+      auto.ontoggle = () => localStorage.setItem('al_auto_open', auto.open ? '1' : '0');
+      const inputs = auto.querySelectorAll('input[data-r], #lostDays');
+      if (!can('admin')) inputs.forEach((x) => { x.disabled = true; });
+      const saveRules = () => {
+        const b = {}; auto.querySelectorAll('input[data-r]').forEach((x) => { if (x.dataset.r !== 'lost') b[x.dataset.r] = x.checked; });
+        b.lost_days = auto.querySelector('[data-r=lost]').checked ? Number(document.getElementById('lostDays').value) : 0;
+        api(O('/sales-automation'), { method: 'PUT', body: b }).then(({ rules: r }) => {
+          auto.querySelector('summary .muted').textContent = `${[r.interest_words, r.quote_files, r.slip_alert, r.lost_days > 0].filter(Boolean).length} of 4 on`; toast('Saved');
+        }).catch(fail);
+      };
+      inputs.forEach((x) => { x.onchange = saveRules; });
+      const st = document.getElementById('waState');
+      const waSave = document.getElementById('waSave');
+      if (waSave) waSave.onclick = () => api(O('/sales-automation'), { method: 'PUT', body: { wa_phone: document.getElementById('waPhone').value.trim(), wa_integration_id: document.getElementById('waFrom').value } })
+        .then(({ rules: r }) => { document.getElementById('waPhone').value = r.wa_phone; document.getElementById('waTest').disabled = !r.wa_phone; st.className = 'small muted'; st.textContent = 'Saved. Press “Send a test”.'; toast('Saved'); }).catch(fail);
+      const waTest = document.getElementById('waTest');
+      if (waTest) waTest.onclick = () => { waTest.disabled = true; api(O('/sales-automation/wa-test'), { method: 'POST' })
+        .then(() => { st.className = 'small muted'; st.textContent = '✅ Test sent. Check WhatsApp on your phone.'; })
+        .catch((x) => { st.className = 'small wa-err'; st.textContent = `⚠️ ${x.message}`; }).finally(() => { waTest.disabled = false; }); };
+      const waTpl = document.getElementById('waTpl');
+      if (waTpl) waTpl.onclick = (e) => { e.preventDefault(); api(O('/sales-automation/wa-template'), { method: 'POST' }).then(() => { toast('Template sent to Meta for approval'); views.pipeline(); }).catch(fail); };
+    }
     let qt; document.getElementById('pq').oninput = (e) => { clearTimeout(qt); qt = setTimeout(() => { S.pipeQ = e.target.value.trim(); views.pipeline(); }, 400); };
     const all = Object.values(d.stages).flatMap((s) => s.contacts);
     const move = async (id, stage) => {
@@ -1331,63 +1422,109 @@ ${table([['Ticket', 'number'], ['Subject', 'subject'], ['Category', (t) => tag(t
     const logs = can('admin') ? (await api(O('/audit-logs'))).logs : [];
     const push = await api(O('/push/config')).catch(() => ({ enabled: false, publicKey: null }));
     const pushPrefs = await api(O('/push/preferences')).catch(() => ({ preferences: { web_push: true, new_messages: true } }));
+    const pushDevices = await api(O('/push/devices')).catch(() => ({ devices: [] }));
     const pushLog = can('admin') ? await api(O('/push/delivery-log')).catch(() => ({ log: [] })) : { log: [] };
     shell(`<h1>Settings</h1><div class="grid g2"><div class="card"><h3>Organisation</h3><form id="of">${[{ name: 'name', label: 'Name', value: S.org.name }, { name: 'country', label: 'Country', value: S.org.country }, { name: 'industry', label: 'Industry', value: S.org.industry }, { name: 'timezone', label: 'Time zone', value: S.org.timezone },
       { name: 'language', label: 'Language', value: S.org.language }, { name: 'default_currency', label: 'Billing currency', type: 'select', value: S.org.default_currency, options: [['USD', 'USD'], ['LKR', 'LKR']] }].map(UI.fieldHtml).join('')}<p class="muted small">Workspace ID: ${esc(S.org.id)} · slug: ${esc(S.org.slug)}</p>${can('admin') ? '<button class="btn">Save</button>' : ''}</form></div>
 <div class="card"><h3>Your profile</h3><form id="pf"><label>Name<input name="name" value="${esc(S.me.name)}"></label><label>Current password<input name="current_password" type="password"></label><label>New password<input name="password" type="password" minlength="8"></label><button class="btn">Update</button></form></div></div>
-<div class="card"><h3>Browser notifications</h3>
-<p class="muted small">${push.enabled ? 'Receive customer chat alerts even when the dashboard is closed.' : 'Web Push delivery is not configured on this server.'}</p>
-<label><input type="checkbox" id="pushEnabled" ${pushPrefs.preferences.web_push !== false ? 'checked' : ''}> Enable Web Push</label>
-<label><input type="checkbox" id="pushMessages" ${pushPrefs.preferences.new_messages !== false ? 'checked' : ''}> Notify for new customer messages</label>
-<div class="row" style="margin-top:12px"><button class="btn" id="enablePush" ${push.enabled ? '' : 'disabled'}>Enable notifications</button><button class="btn ghost" id="testPush" ${push.enabled ? '' : 'disabled'}>Send test</button><button class="btn ghost" id="disablePush">Disable on this device</button></div></div>
+<div class="card notif-card" id="notif"><h3>${ic('bell', 18)}Desktop notifications</h3>
+<p class="muted small">${push.enabled ? 'Get a Windows notification for new chats, follow-ups and problems, even when the dashboard tab is closed.' : 'Desktop notifications are not set up on this server.'}</p>
+<div class="notif-status" id="nStatus">Checking this device…</div>
+<div class="row" style="margin:10px 0 4px"><button class="btn" id="enablePush" ${push.enabled ? '' : 'disabled'}>${ic('bell', 16)}Turn on for this device</button><button class="btn ghost" id="testPush" ${push.enabled ? '' : 'disabled'}>Send a test</button><button class="btn ghost" id="disablePush">Turn off for this device</button></div>
+<h4>Notify me about</h4><div class="notif-prefs">
+<label class="inline"><input type="checkbox" data-pref="web_push"> <b>All desktop notifications</b> <span class="muted small">(main switch)</span></label>
+<label class="inline"><input type="checkbox" data-pref="new_messages"> New customer messages</label>
+<label class="inline"><input type="checkbox" data-pref="chat_assigned"> Chats assigned to me</label>
+<label class="inline"><input type="checkbox" data-pref="task_due"> Follow-up reminders and sales leads</label>
+${can('admin') ? `<label class="inline"><input type="checkbox" data-pref="connection_problem"> WhatsApp / email / Facebook disconnected</label>
+<label class="inline"><input type="checkbox" data-pref="account"> Account and billing</label>` : ''}</div>
+<h4>My devices</h4><div id="nDevices"></div>
+<details class="notif-help"><summary>Not seeing notifications on Windows?</summary><ol class="small">
+<li>Windows <b>Settings → System → Notifications</b>: turn notifications on, and turn on <b>Google Chrome</b> (or Microsoft Edge). Turn off <b>Do not disturb</b>.</li>
+<li>Chrome <b>Settings → System</b>: turn on <b>"Continue running background apps when Google Chrome is closed"</b>. Then notifications arrive even with all Chrome windows closed.</li>
+<li>If this page says <b>Blocked</b>: click the icon left of the address bar → <b>Notifications → Allow</b>, then reload.</li>
+<li>Notifications cannot arrive while the PC is shut down or offline. Ones from the last few hours are shown when it comes back online.</li></ol></details></div>
 ${can('admin') ? `<div class="card"><h3>Browser notification delivery log</h3>${pushLog.log.length ? table([['When', (l) => dt(l.created_at)], ['Agent', (l) => esc(l.agent_name || 'Agent')], ['Conversation', (l) => esc(l.conversation_subject || l.conversation_id || 'Test')], ['Status', (l) => tag(l.status, l.status === 'sent' ? 'ok' : 'bad')], ['HTTP', (l) => esc(l.status_code || '-')]], pushLog.log) : '<p class="muted">No push delivery attempts yet.</p>'}</div>` : ''}
 ${can('owner') ? `<div class="card"><h3>Your data</h3><p>Export everything in this workspace (businesses, websites, contacts, conversations, messages, invoices) as JSON.</p><a class="btn ghost" href="${O('/export')}">Download export</a>
 <h3 style="margin-top:20px;color:var(--bad)">Delete workspace</h3>${S.org.scheduled_deletion_at ? `<p>Scheduled for deletion on <b>${date(S.org.scheduled_deletion_at)}</b>.</p><button class="btn" id="undel">Cancel deletion</button>` : '<p>Your workspace will be scheduled for permanent deletion after the retention period. You can export your data until then.</p><button class="btn danger" id="del">Delete workspace</button>'}</div>` : ''}
 ${logs.length ? `<div class="card"><h3>Audit log</h3>${table([['When', (l) => dt(l.created_at)], ['Who', (l) => esc(l.actor_name || l.actor_type)], ['Action', 'action']], logs.slice(0, 50))}</div>` : ''}`);
     document.getElementById('of').onsubmit = async (e) => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); for (const k in b) if (!b[k]) delete b[k]; await api(O(), { method: 'PATCH', body: b }).then(async () => { toast('Saved'); await loadOrg(S.org.id); }).catch(fail); };
     document.getElementById('pf').onsubmit = async (e) => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); for (const k in b) if (!b[k]) delete b[k]; await api('/api/auth/me', { method: 'PATCH', body: b }).then(() => toast('Profile updated')).catch(fail); };
-    const pushEnabled = document.getElementById('pushEnabled');
-    const pushMessages = document.getElementById('pushMessages');
-    const savePushPrefs = () => api(O('/push/preferences'), { method: 'PATCH', body: { web_push: pushEnabled.checked, new_messages: pushMessages.checked } }).then(() => toast('Notification preferences saved')).catch(fail);
-    pushEnabled.onchange = savePushPrefs;
-    pushMessages.onchange = savePushPrefs;
+    // Desktop notifications: status of this device, per-type settings, device list.
+    const prefs = pushPrefs.preferences || {};
+    document.querySelectorAll('#notif [data-pref]').forEach((c) => {
+      c.checked = prefs[c.dataset.pref] !== false;
+      c.onchange = () => api(O('/push/preferences'), { method: 'PATCH', body: { [c.dataset.pref]: c.checked } }).then(() => { prefs[c.dataset.pref] = c.checked; syncPrefs(); toast('Saved'); }).catch(fail);
+    });
+    const syncPrefs = () => document.querySelectorAll('#notif [data-pref]:not([data-pref="web_push"])').forEach((c) => { c.disabled = prefs.web_push === false; });
+    syncPrefs();
+    let devices = pushDevices.devices || []; let myTail = null;
+    const swReg = async () => ('serviceWorker' in navigator ? navigator.serviceWorker.getRegistration('/push-sw.js') : null);
+    const drawStatus = async () => {
+      const el = document.getElementById('nStatus'); if (!el) return;
+      const sub = await swReg().then((r) => r?.pushManager.getSubscription()).catch(() => null);
+      myTail = sub ? sub.endpoint.slice(-24) : null;
+      const perm = 'Notification' in window ? Notification.permission : 'unsupported';
+      const on = myTail && devices.some((d) => d.endpoint_tail === myTail);
+      el.className = `notif-status ${perm === 'denied' ? 'bad' : on ? 'ok' : 'off'}`;
+      el.innerHTML = perm === 'unsupported' ? `${ic('alert', 15)}This browser cannot show notifications. Use Chrome or Edge.`
+        : perm === 'denied' ? `${ic('alert', 15)}<span><b>Blocked in this browser.</b> Click the icon left of the address bar → Notifications → Allow, then reload this page.</span>`
+        : on ? `${ic('check', 15)}<span><b>On for this device.</b> ${prefs.web_push === false ? 'But the main switch below is off.' : 'You will get notifications even with this tab closed.'}</span>`
+        : `${ic('bell', 15)}<span><b>Off for this device.</b> Click "Turn on for this device".</span>`;
+      document.getElementById('enablePush').style.display = on ? 'none' : '';
+      document.getElementById('disablePush').style.display = on ? '' : 'none';
+      drawDevices();
+    };
+    const drawDevices = () => {
+      const box = document.getElementById('nDevices'); if (!box) return;
+      box.innerHTML = devices.length ? `<div class="notif-devices">${devices.map((d) => `<div class="nd">${ic(/Android|iPhone/.test(d.name) ? 'phone' : 'monitor', 16)}<div class="grow"><b>${esc(d.name)}</b>${d.endpoint_tail === myTail ? ' <span class="tag ok">This device</span>' : ''}<div class="muted small">Added ${esc(date(d.created_at))}${d.last_used_at ? ` · last notification ${esc(ago(d.last_used_at))}` : ''}</div></div><button class="btn ghost sm" data-rmdev="${esc(d.id)}">Remove</button></div>`).join('')}</div>`
+        : '<p class="muted small">No devices yet. Turn notifications on for each PC or phone you use.</p>';
+      box.querySelectorAll('[data-rmdev]').forEach((b) => b.onclick = async () => {
+        try {
+          await api(O(`/push/devices/${b.dataset.rmdev}`), { method: 'DELETE' });
+          const d = devices.find((x) => x.id === b.dataset.rmdev);
+          if (d && d.endpoint_tail === myTail) await swReg().then((r) => r?.pushManager.getSubscription()).then((s2) => s2?.unsubscribe()).catch(() => {});
+          devices = devices.filter((x) => x.id !== b.dataset.rmdev); toast('Device removed'); drawStatus();
+        } catch (e) { fail(e); }
+      });
+    };
+    const reloadDevices = async () => { devices = (await api(O('/push/devices')).catch(() => ({ devices: [] }))).devices; await drawStatus(); };
+    drawStatus();
     const enablePush = document.getElementById('enablePush');
     if (enablePush) enablePush.onclick = async () => {
       try {
         const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
         const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
-        if (ios && !installed) throw new Error('On iPhone/iPad: tap Share → "Add to Home Screen", open Applantics Chat from the home screen, then press Enable notifications there.');
-        if (!('serviceWorker' in navigator) || !('PushManager' in window)) throw new Error('This browser does not support notifications. On Android use Chrome; on iPhone update to iOS 16.4 or newer.');
+        if (ios && !installed) throw new Error('On iPhone/iPad: tap Share → "Add to Home Screen", open Applantics Chat from the home screen, then turn notifications on there.');
+        if (!('serviceWorker' in navigator) || !('PushManager' in window)) throw new Error('This browser does not support notifications. Use Chrome or Edge.');
         if (location.protocol !== 'https:' && location.hostname !== 'localhost') throw new Error('HTTPS is required');
+        // The browser's permission question is only shown after this click, never by itself.
         const permission = await Notification.requestPermission();
-        if (permission !== 'granted') throw new Error('Notification permission was not granted');
+        if (permission !== 'granted') { await drawStatus(); throw new Error('Notifications were not allowed in the browser.'); }
         const registration = await navigator.serviceWorker.register('/push-sw.js');
         await navigator.serviceWorker.ready;
-        const key = push.publicKey;
-        const converted = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+        const converted = Uint8Array.from(atob(push.publicKey.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
         let subscription = await registration.pushManager.getSubscription();
         if (!subscription) subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: converted });
         const json = subscription.toJSON();
         await api(O('/push/subscriptions'), { method: 'POST', body: { endpoint: json.endpoint, keys: json.keys } });
-        pushEnabled.checked = true;
-        await savePushPrefs();
-        toast('Browser notifications enabled');
+        if (prefs.web_push === false) { await api(O('/push/preferences'), { method: 'PATCH', body: { web_push: true } }); prefs.web_push = true; document.querySelector('#notif [data-pref="web_push"]').checked = true; syncPrefs(); }
+        await reloadDevices();
+        toast('Desktop notifications are on for this device');
       } catch (e) { fail(e); }
     };
     const testPush = document.getElementById('testPush');
-    if (testPush) testPush.onclick = () => api(O('/push/test'), { method: 'POST' }).then((r) => toast(r.sent ? 'Test notification sent' : 'No devices subscribed')).catch(fail);
+    if (testPush) testPush.onclick = () => api(O('/push/test'), { method: 'POST' }).then((r) => toast(r.sent ? `Test sent to ${r.sent} device${r.sent === 1 ? '' : 's'}. It should pop up in a few seconds.` : 'No devices: turn notifications on first')).then(reloadDevices).catch(fail);
     const disablePush = document.getElementById('disablePush');
     disablePush.onclick = async () => {
       try {
-        const registration = await navigator.serviceWorker.getRegistration('/push-sw.js');
-        const subscription = registration && await registration.pushManager.getSubscription();
+        const subscription = await swReg().then((r) => r?.pushManager.getSubscription());
         if (subscription) {
           await api(O('/push/subscriptions'), { method: 'DELETE', body: { endpoint: subscription.endpoint } });
           await subscription.unsubscribe();
         }
-        pushEnabled.checked = false;
-        await savePushPrefs();
-        toast('Notifications disabled on this device');
+        await reloadDevices();
+        toast('Notifications turned off for this device');
       } catch (e) { fail(e); }
     };
     const del = document.getElementById('del'); if (del) del.onclick = () => formModal('Delete workspace', [{ name: 'confirm', label: `Type "${S.org.slug}" to confirm`, required: true }], (b) => api(O('/delete'), { method: 'POST', body: b }).then(async () => { await loadOrg(S.org.id); views.settings(); }), 'Schedule deletion');

@@ -151,6 +151,7 @@ export async function attachRealtime(httpServer) {
     widget.to(`visitor:${visitorId}`).emit('invite', { message, agent: name });
     void orgId;
   });
+  bus.on('contact.stage', ({ orgId, contact, conversationId }) => agent.to(`org:${orgId}`).emit('pipeline:changed', { ...contact, conversation_id: conversationId }));
   bus.on('website.installed', ({ orgId, websiteId }) => agent.to(`org:${orgId}`).emit('website:installed', { website_id: websiteId }));
   bus.on('notification.created', ({ userId, orgId, notification }) => agent.to(`user:${userId}`).emit('notification', { ...notification, org_id: orgId || null }));
 
