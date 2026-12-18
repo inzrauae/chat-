@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { config } from '../config.js';
 import { db, toJson, fromJson, now } from '../db/index.js';
 import { uuid, randomString, safeEqual } from '../lib/crypto.js';
@@ -8,6 +9,7 @@ import { bus } from '../lib/bus.js';
 import { encryptSecret, decryptSecret } from './email.js';
 import { publicMessage, postMessage, updateVisitorIdentity } from './chat.js';
 import { connectionAlert } from './notifications.js';
+import { fileForDownload, filesAsText } from './files.js';
 
 /**
  * WhatsApp channel (Meta WhatsApp Cloud API). Each connected number is an `integrations` row of type
@@ -29,6 +31,7 @@ export const waHooks = { incoming: [], status: [] };
 export async function graph(token, method, path, body) {
   if (config.isTest) {
     testOutbox.push({ method, path, body });
+    if (path.endsWith('/media')) { const f = body.get('file'); if (f.name.startsWith('upload-fails')) throw new Error('Media upload error'); return { id: `media-${f.name}` }; }
     if (method === 'GET' && path.includes('/message_templates')) return { data: testTemplates };
     if (method === 'GET') return { id: path.split('/')[1]?.split('?')[0], display_phone_number: '+94 70 139 0139', verified_name: 'Test Shop', messaging_limit_tier: 'TIER_1K' };
     if (method === 'POST' && path.endsWith('/message_templates')) { testTemplates.push({ name: body.name, language: body.language, category: body.category, status: 'PENDING', components: body.components }); return { id: `tpl-${uuid()}`, status: 'PENDING', category: body.category }; }
@@ -38,9 +41,10 @@ export async function graph(token, method, path, body) {
     if (body?.to === '94000000003') { const e = new Error('Error validating access token'); e.code = 190; throw e; }
     return { success: true, messages: [{ id: `wamid.test-${uuid()}` }] };
   }
+  const form = body instanceof FormData; // a file upload: fetch sets the content type itself
   const res = await fetch(`${GRAPH()}${path}`, {
-    method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-    body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20000),
+    method, headers: { Authorization: `Bearer ${token}`, ...(body && !form ? { 'Content-Type': 'application/json' } : {}) },
+    body: form ? body : body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(form ? 60000 : 20000),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data.error) {
@@ -260,7 +264,37 @@ async function deliveryFailed(row, s) {
 }
 
 // ------------------------------------------------------------------ replies
-/** Send an agent's reply in a WhatsApp conversation. */
+/** How WhatsApp can show this file itself, or null when it only accepts a link to it. */
+function waKind(f) {
+  if (/^image\/(jpeg|png)$/.test(f.mime)) return f.size <= 5 * 1024 * 1024 ? 'image' : 'document';
+  return /^(application\/(pdf|msword|vnd\.(ms-|openxmlformats-).*)|text\/plain)$/.test(f.mime) ? 'document' : null;
+}
+
+/** Upload a message's files to WhatsApp. Files it does not take, or that fail to upload, come back in `links`. */
+async function uploadFiles(token, phoneId, attachments) {
+  const ready = [], links = [];
+  for (const a of attachments || []) {
+    const f = a.id ? await fileForDownload(a.id) : null;
+    const kind = f && waKind(f);
+    if (!kind) { links.push(a); continue; }
+    try {
+      const form = new FormData();
+      form.append('messaging_product', 'whatsapp');
+      form.append('type', f.mime);
+      form.append('file', new Blob([await fs.promises.readFile(f.abs)], { type: f.mime }), f.name);
+      const { id } = await graph(token, 'POST', `/${phoneId}/media`, form);
+      if (!id) throw new Error('WhatsApp returned no file id');
+      ready.push({ type: kind, [kind]: { id, ...(kind === 'document' ? { filename: f.name } : {}) } });
+    } catch (e) {
+      if (e.code === 190 || e.status === 401) throw e;
+      console.error('[whatsapp] file upload failed, sending a link:', e.message);
+      links.push(a);
+    }
+  }
+  return { ready, links };
+}
+
+/** Send an agent's reply in a WhatsApp conversation. Photos and documents go as real files, with the text as caption. */
 export async function sendWhatsAppReply(conversation, message) {
   const row = await allNumbers({ id: conversation.whatsapp_id }).first();
   if (!row) return false;
@@ -268,12 +302,19 @@ export async function sendWhatsAppReply(conversation, message) {
   const visitor = conversation.visitor_id ? await db('visitors').where({ id: conversation.visitor_id }).first() : null;
   const to = String(visitor?.phone || '').replace(/\D/g, '');
   if (!to) return false;
-  const files = (message.attachments || []).map((a) => `📎 ${a.name || 'file'}: ${a.url?.startsWith('http') ? a.url : `${config.appUrl}${a.url || ''}`}`);
-  const text = [message.body, ...files].filter(Boolean).join('\n').slice(0, 4096);
-  if (!text) return false;
+  if (!message.body && !message.attachments?.length) return false;
   try {
-    const r = await graph(decryptSecret(c.access_token_enc), 'POST', `/${c.phone_number_id}/messages`, { messaging_product: 'whatsapp', recipient_type: 'individual', to, type: 'text', text: { body: text, preview_url: true } });
-    const wamid = r.messages?.[0]?.id;
+    const token = decryptSecret(c.access_token_enc);
+    const { ready, links } = await uploadFiles(token, c.phone_number_id, message.attachments);
+    const text = [message.body, filesAsText(links, config.appUrl)].filter(Boolean).join('\n').slice(0, 4096);
+    const parts = [...ready];
+    if (text && ready.length && text.length <= 1024) parts[0] = { ...ready[0], [ready[0].type]: { ...ready[0][ready[0].type], caption: text } };
+    else if (text) parts.unshift({ type: 'text', text: { body: text, preview_url: true } });
+    let wamid = null;
+    for (const part of parts) {
+      const r = await graph(token, 'POST', `/${c.phone_number_id}/messages`, { messaging_product: 'whatsapp', recipient_type: 'individual', to, ...part });
+      wamid = wamid || r.messages?.[0]?.id;
+    }
     if (wamid) await db('messages').where({ id: message.id }).update({ wa_message_id: wamid });
     if (c.last_error) await saveConfig(row.id, { last_error: null });
     return true;

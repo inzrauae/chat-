@@ -75,5 +75,5 @@ export async function fileForDownload(id) {
   return fs.existsSync(abs) ? { ...f, abs } : null;
 }
 
-/** Text form of a message's files, for channels that only carry text (Telegram, WhatsApp, email). */
+/** Text form of a message's files, for channels that only carry text, or files a channel cannot take. */
 export const filesAsText = (attachments, appUrl) => (attachments || []).map((a) => `📎 ${a.name || 'file'}: ${String(a.url || '').startsWith('http') ? a.url : `${appUrl}${a.url || ''}`}`).join('\n');

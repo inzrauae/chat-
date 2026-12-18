@@ -116,3 +116,42 @@ test('whatsapp: when the token stops working, admins get one "disconnected" noti
   await new Promise((r) => setTimeout(r, 100));
   assert.equal((await c.db('notifications').where({ org_id: t.org.id, type: 'connection_problem' })).length, 1, 'not repeated while still broken');
 });
+
+test('whatsapp: a PDF or photo is sent as a real file with the text as caption; a link only when WhatsApp cannot take it', async () => {
+  const { saveUpload } = await import('../src/services/files.js');
+  const t = await newTenant('WA5');
+  await subscribe(t, 'business');
+  const site = (await addWebsite(t, 'files.lk')).body.website;
+  await t.api('post', '/whatsapp').send({ website_id: site.id, phone_number_id: '3334445556667', access_token: 'tok', app_secret: SECRET });
+  await post(delivery('3334445556667', { from: '94770000111', text: 'Quotation please' }));
+  const conv = await c.db('conversations').where({ org_id: t.org.id, channel: 'whatsapp' }).first();
+  const up = (name, buffer) => saveUpload(t.org.id, { type: 'agent', id: 'x' }, { name, buffer: Buffer.from(buffer) });
+  const send = async (body, files) => {
+    wa.testOutbox.length = 0;
+    const r = await t.api('post', `/conversations/${conv.id}/messages`).send({ body, attachments: files.map((f) => f.id) });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    await waitFor(() => c.db('messages').where({ id: r.body.message.id }).whereNotNull('wa_message_id').first());
+    return { uploads: wa.testOutbox.filter((x) => x.path === '/3334445556667/media'), sent: wa.testOutbox.filter((x) => x.path === '/3334445556667/messages').map((x) => x.body) };
+  };
+  const pdf = await up('Quotation-QT-0007.pdf', '%PDF-1.4 test');
+
+  let r = await send('Here is your quotation', [pdf]);
+  assert.equal(r.uploads.length, 1);
+  const file = r.uploads[0].body.get('file');
+  assert.equal(file.type, 'application/pdf'); assert.equal(await file.text(), '%PDF-1.4 test');
+  assert.equal(r.sent.length, 1, 'one message, not a file and a link');
+  assert.equal(r.sent[0].type, 'document'); assert.equal(r.sent[0].to, '94770000111');
+  assert.deepEqual(r.sent[0].document, { id: 'media-Quotation-QT-0007.pdf', filename: 'Quotation-QT-0007.pdf', caption: 'Here is your quotation' });
+
+  r = await send('', [await up('shop.png', [0x89, 0x50, 0x4e, 0x47, 1])]);
+  assert.deepEqual(r.sent.map((x) => [x.type, x.image]), [['image', { id: 'media-shop.png' }]]);
+
+  r = await send('x'.repeat(1500), [pdf]); // too long for a caption
+  assert.deepEqual(r.sent.map((x) => x.type), ['text', 'document']); assert.equal(r.sent[1].document.caption, undefined);
+
+  r = await send('Files', [await up('all.zip', 'PK')]);
+  assert.deepEqual(r.sent.map((x) => x.type), ['text']); assert.match(r.sent[0].text.body, /all\.zip: http.*\/files\//);
+
+  r = await send('Files', [await up('upload-fails.pdf', '%PDF-1')]);
+  assert.deepEqual(r.sent.map((x) => x.type), ['text']); assert.match(r.sent[0].text.body, /upload-fails\.pdf: http/);
+});
