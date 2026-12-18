@@ -50,6 +50,21 @@ test('google meet: save keys, connect by OAuth, send a link from a chat, reconne
   assert.equal(msg.body, 'Join our Google Meet: https://meet.google.com/abc-defg-hij');
   const n = calls.length; assert.equal((await send(other)).status, 404); assert.equal(calls.length, n, 'no meeting is made for another workspace');
 
+  // Scheduled: the customer gets the date and time, the agent a reminder 10 minutes before that opens the chat.
+  const path = `/conversations/${m.body.conversation_id}/meet`;
+  assert.match(meet.meetingTime(new Date('2026-12-21T09:30:00Z'), 'Asia/Colombo'), /^Monday, 21 December 2026 at 3:00 ?pm \(Sri Lanka time\)$/i);
+  assert.equal((await t.api('post', path).send({ starts_at: new Date(Date.now() - 60000).toISOString() })).status, 400, 'not in the past');
+  assert.equal((await t.api('post', path).send({ starts_at: new Date(Date.now() + 3600000).toISOString(), timezone: 'Mars/Base' })).status, 400);
+  const at = new Date(Date.now() + 2 * 3600000);
+  const sch = await t.api('post', path).send({ starts_at: at.toISOString(), timezone: 'Asia/Colombo' });
+  assert.equal(sch.status, 201, JSON.stringify(sch.body));
+  assert.match(sch.body.message.body, /^Our Google Meet is scheduled for .+Sri Lanka time\)\.\nJoin here: https:\/\/meet\.google\.com\/abc-defg-hij$/);
+  const task = await c.db('tasks').where({ org_id: t.org.id }).first();
+  assert.equal(at - new Date(task.due_at), 600000); assert.equal(task.conversation_id, m.body.conversation_id);
+  await c.db('tasks').where({ id: task.id }).update({ due_at: new Date(Date.now() - 1000).toISOString() });
+  await (await import('../src/services/crm.js')).sendDueReminders();
+  assert.match((await c.db('notifications').where({ org_id: t.org.id, type: 'task_due' }).first()).payload, /#\/inbox\//);
+
   // Google access ended (token expired, refresh refused) → asks to reconnect and alerts the admins.
   await t.api('put', '/google-meet').send({ client_id: '123-abc.apps.googleusercontent.com', client_secret: 'GOCSPX-new' });
   refreshFails = null; // tokens that expire at once

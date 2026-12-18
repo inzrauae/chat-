@@ -357,12 +357,24 @@ r.post(`${base}/conversations/:id/messages`, async (req, res) => {
 });
 // Google Meet: create a meeting and send its link to the customer in this chat.
 r.post(`${base}/conversations/:id/meet`, async (req, res) => {
+  const b = validate(z.object({ starts_at: z.string().datetime().optional(), timezone: z.string().max(64).optional() }), req.body);
+  const at = b.starts_at ? new Date(b.starts_at) : null; let when = null;
+  if (at) {
+    if (at <= new Date()) throw badRequest('Choose a time in the future.');
+    if (at - Date.now() > 365 * 86400000) throw badRequest('Choose a time within one year.');
+    try { when = meet.meetingTime(at, b.timezone || 'Asia/Colombo'); } catch { throw badRequest('Unknown time zone'); }
+  }
   const member = { ...req.member, user_id: req.user.id };
-  await chat.getConversationFor(req.org.id, member, req.params.id);
+  const conv = await chat.getConversationFor(req.org.id, member, req.params.id);
   if ((await getEntitlements(req.org.id)).restricted) throw badRequest('Workspace is restricted. Update billing to continue replying.');
   const url = await meet.createMeeting(req.org.id);
-  const message = await chat.agentMessage(req.org.id, member, req.user, req.params.id, { body: `Join our Google Meet: ${url}` });
-  res.status(201).json({ url, message });
+  const message = await chat.agentMessage(req.org.id, member, req.user, req.params.id, { body: when ? `Our Google Meet is scheduled for ${when}.\nJoin here: ${url}` : `Join our Google Meet: ${url}` });
+  if (!at) return res.status(201).json({ url, message });
+  // Remind the agent 10 minutes before (🔔, desktop notification, email); it opens this chat with the Join button.
+  const v = conv.visitor_id ? await db('visitors').where({ id: conv.visitor_id, org_id: req.org.id }).first() : null;
+  const time = new Intl.DateTimeFormat('en-GB', { timeZone: b.timezone || 'Asia/Colombo', hour: 'numeric', minute: '2-digit', hour12: true }).format(at);
+  const task = await crm.createTask(req.org.id, req.user, { title: `Google Meet with ${v?.name || v?.phone || v?.email || 'customer'} at ${time}`, due_at: new Date(Math.max(Date.now(), at - 10 * 60000)), conversation_id: conv.id });
+  res.status(201).json({ url, message, when, task });
 });
 r.get(`${base}/google-meet`, async (req, res) => res.json(await meet.status(req.org.id, { admin: ['owner', 'admin'].includes(req.member.role) })));
 r.put(`${base}/google-meet`, requireRole('admin'), async (req, res) => {

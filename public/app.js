@@ -492,17 +492,28 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
       else save();
     }; });
   }
-  /** 📹 One click: new Google Meet, link sent to the customer, and a Join button for the agent. */
+  /** 📹 New Google Meet, now or at a chosen time: link sent to the customer, and a Join button for the agent. */
   async function meetModal(id, who) {
     const g = await cached('meet', () => api(O('/google-meet')), 30000).catch(() => ({ connected: false }));
     if (!g.connected) return modal('Google Meet is not connected', `<p>${can('admin') ? 'Connect your Google account once, then you can send a meeting link from any chat.' : 'Ask an admin to connect Google Meet in Integrations.'}</p>${can('admin') ? '<a class="btn" href="#/integrations" id="mt-int">Open Integrations</a>' : ''}`, (body, close) => { const a = body.querySelector('#mt-int'); if (a) a.onclick = () => close(); });
-    modal('Google Meet', `<p>Create a new meeting and send the link to <b>${esc(who)}</b>?</p><button class="btn" id="mt-go">${ic('video', 16)}Create and send</button>`, (body) => {
-      body.querySelector('#mt-go').onclick = async (e) => {
-        const b = e.currentTarget; b.disabled = true;
+    const hour = new Date(); hour.setHours(hour.getHours() + 1, 0, 0, 0);
+    modal('Google Meet', `<form id="mt-f"><p>Send a meeting link to <b>${esc(who)}</b></p>
+<div class="mt-when"><label class="inline"><input type="radio" name="when" value="now" checked> Start now</label><label class="inline"><input type="radio" name="when" value="later"> Schedule for later</label></div>
+<div id="mt-later" hidden><label>Date and time<input type="datetime-local" name="at" value="${localInput(hour)}" min="${localInput(new Date())}"></label><p class="muted small">The customer gets the date, time and link now. You get a reminder 10 minutes before.</p></div>
+<button class="btn" id="mt-go">${ic('video', 16)}<span>Create and send</span></button></form>`, (body) => {
+      const f = body.querySelector('#mt-f'); const later = () => f.elements.when.value === 'later';
+      f.querySelectorAll('[name=when]').forEach((r) => { r.onchange = () => { f.querySelector('#mt-later').hidden = !later(); f.elements.at.required = later(); f.querySelector('#mt-go span').textContent = later() ? 'Schedule and send' : 'Create and send'; }; });
+      f.onsubmit = async (e) => {
+        e.preventDefault(); const b = f.querySelector('#mt-go'); b.disabled = true;
         try {
-          const { url } = await api(O(`/conversations/${id}/meet`), { method: 'POST' }); chime('out');
-          const p = document.createElement('div'); p.innerHTML = `<p>${ic('check', 15)} Link added to the chat with <b>${esc(who)}</b>.</p><p class="small"><code style="user-select:all">${esc(url)}</code></p><a class="btn" href="${esc(url)}" target="_blank" rel="noopener">${ic('video', 16)}Join meeting</a><p class="muted small">Join with the connected Google account, so you can let the customer in.</p>`;
-          b.previousElementSibling.remove(); b.replaceWith(p);
+          const at = later() ? new Date(f.elements.at.value) : null;
+          const r = await api(O(`/conversations/${id}/meet`), { method: 'POST', body: at ? { starts_at: at.toISOString(), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone } : {} }); chime('out');
+          const p = document.createElement('div');
+          const cal = at ? `https://calendar.google.com/calendar/render?${new URLSearchParams({ action: 'TEMPLATE', text: `Google Meet with ${who}`, dates: [at, new Date(+at + 30 * 60000)].map((d) => d.toISOString().replace(/[-:]|\.\d{3}/g, '')).join('/'), details: r.url, location: r.url })}` : '';
+          p.innerHTML = `<p>${ic('check', 15)} ${at ? `Scheduled for <b>${esc(r.when)}</b>. The link was added` : 'Link added'} to the chat with <b>${esc(who)}</b>.</p><p class="small"><code style="user-select:all">${esc(r.url)}</code></p>
+<div class="row">${at ? `<a class="btn" href="${esc(cal)}" target="_blank" rel="noopener">${ic('clock', 16)}Add to my Google Calendar</a>` : `<a class="btn" href="${esc(r.url)}" target="_blank" rel="noopener">${ic('video', 16)}Join meeting</a>`}</div>
+<p class="muted small">${at ? 'You will get a reminder 10 minutes before. It is also in Follow-ups. To join, press Join meeting in this chat.' : ''} Join with the connected Google account, so you can let the customer in.</p>`;
+          f.replaceWith(p); if (at) refreshTasksDue();
         } catch (x) { fail(x); b.disabled = false; }
       };
     });

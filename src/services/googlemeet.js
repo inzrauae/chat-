@@ -122,3 +122,10 @@ export async function createMeeting(orgId) {
   if (c.last_error) await save(row.id, { last_error: null });
   return j.meetingUri;
 }
+
+/** "Friday, 18 December 2026 at 3:00 pm (Sri Lanka time)" in the agent's time zone. */
+export function meetingTime(date, timeZone) {
+  const f = (o) => new Intl.DateTimeFormat('en-GB', { timeZone, ...o }).format(date);
+  const zone = timeZone === 'Asia/Colombo' ? 'Sri Lanka time' : new Intl.DateTimeFormat('en-GB', { timeZone, timeZoneName: 'shortOffset' }).formatToParts(date).find((p) => p.type === 'timeZoneName').value;
+  return `${f({ weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).replace(/^(\w+) /, '$1, ')} at ${f({ hour: 'numeric', minute: '2-digit', hour12: true })} (${zone})`;
+}

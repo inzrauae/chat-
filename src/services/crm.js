@@ -103,7 +103,7 @@ export async function sendDueReminders() {
     if (!who) continue;
     const about = [t.contact_name, t.contact_phone].filter(Boolean).join(' · ');
     await notifyUser(who, t.org_id, 'task_due', { title: `⏰ Follow-up: ${t.title}`, body: about ? `${t.title} (${about})` : t.title,
-      action_url: t.contact_id ? `/app#/contacts/${t.contact_id}` : '/app#/tasks', action_label: 'Open' }, `task:${t.id}:${t.due_at}`).catch((e) => console.error('[tasks]', e.message));
+      action_url: t.conversation_id ? `/app#/inbox/${t.conversation_id}` : t.contact_id ? `/app#/contacts/${t.contact_id}` : '/app#/tasks', action_label: 'Open' }, `task:${t.id}:${t.due_at}`).catch((e) => console.error('[tasks]', e.message));
   }
   return due.length;
 }

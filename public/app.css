@@ -522,3 +522,6 @@ fieldset.aud>p{margin:0 0 8px}
 @media(max-width:1100px){.top .pushon{width:36px;padding:0;justify-content:center}.top .pushon span{display:none}}
 
 .m .meet-join{display:inline-flex;align-items:center;gap:6px;margin-top:8px;padding:6px 12px;border-radius:8px;background:#fff;color:#0b5d55;border:1px solid var(--line-2);font-weight:600;text-decoration:none}
+
+.mt-when{display:flex;flex-wrap:wrap;gap:8px 20px;margin:4px 0 14px}.mt-when label{margin:0}
+.mt-when input{width:auto;flex:none;margin:0}.mt-when label{width:auto;white-space:nowrap}
