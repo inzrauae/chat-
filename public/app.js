@@ -518,6 +518,19 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
       };
     });
   }
+  /** 📄 Quotation / Invoice: opens the ERP form for this customer. The ERP sends the finished PDF back into this chat. */
+  async function erpModal(id, who) {
+    const g = await cached('erp', () => api(O('/erp')), 15000).catch(() => ({ connected: false }));
+    if (!g.connected) return modal('Quotation / Invoice', `<p>Make quotations and invoices in your ERP and send them straight to the customer.</p><p>${can('admin') ? 'Connect the ERP once, then this button works in every chat.' : 'Ask an admin to connect the ERP in Integrations.'}</p>${can('admin') ? '<a class="btn" href="#/integrations" data-x>Connect the ERP</a>' : ''}`, (body, close) => { const a = body.querySelector('[data-x]'); if (a) a.onclick = close; });
+    modal('Quotation / Invoice', `<p>Make a document for <b>${esc(who)}</b>. The ERP opens in a new tab. When you save it there, the PDF is sent to this chat.</p>
+<div class="row"><button class="btn" data-k="quotation">New quotation</button><button class="btn" data-k="invoice">New invoice</button><button class="btn ghost" data-k="custom_bill">New custom bill</button></div>`, (body, close) => {
+      body.querySelectorAll('[data-k]').forEach((b) => { b.onclick = async () => {
+        const w = window.open('', '_blank'); // opened now, so the browser doesn't block it as a pop-up
+        try { const r = await api(O(`/conversations/${id}/erp-link`), { method: 'POST', body: { kind: b.dataset.k } }); if (w) { w.opener = null; w.location = r.url; } else location.href = r.url; close(); }
+        catch (x) { w?.close(); fail(x); }
+      }; });
+    });
+  }
   async function openConversation(id, keepScroll) {
     S.convId = id; S.unreadConvs.delete(id); S.unreadEmails.delete(id); navCounts();
     document.getElementById('inbox')?.classList.add('has-conv');
@@ -531,7 +544,7 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
 ${has('chat_takeover') && can('manager') && c.assigned_user_id && c.assigned_user_id !== S.me.id ? '<button class="btn ghost sm" id="take">Take over</button>' : ''}
 ${c.status !== 'closed' ? '<button class="btn ghost sm" id="close">Close</button>' : '<button class="btn ghost sm" id="reopen">Reopen</button>'}</div>
 <div class="stagebar" id="stagebar"></div><div class="msgs" id="msgs">${d.messages.map(msgHtml).join('')}</div><div class="typing" id="typing"></div>
-<div class="composer"><textarea id="reply" rows="1" placeholder="${matchMedia('(max-width:900px)').matches ? 'Message' : 'Type a reply… (Enter to send, Shift+Enter for new line, / for canned responses)'}"></textarea><div class="row"><button type="button" class="btn ghost icon-btn sm" id="attach" title="Send a photo or file (or paste / drop it here)" aria-label="Send a photo or file">${ic('clip', 16)}</button><button type="button" class="btn ghost icon-btn sm" id="meet" title="Create a Google Meet and send the link" aria-label="Create a Google Meet and send the link">${ic('video', 17)}</button><input type="file" id="afile" hidden multiple accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.mp3,.m4a,.ogg,.wav,.mp4,.mov"><label class="inline small" style="margin:0"><input type="checkbox" id="note"> Internal note</label><span class="muted small" id="cannedhint"></span><button class="btn right" id="send" aria-label="Send">${ic('send', 16)}<span>Send</span></button></div></div>`;
+<div class="composer"><textarea id="reply" rows="1" placeholder="${matchMedia('(max-width:900px)').matches ? 'Message' : 'Type a reply… (Enter to send, Shift+Enter for new line, / for canned responses)'}"></textarea><div class="row"><button type="button" class="btn ghost icon-btn sm" id="attach" title="Send a photo or file (or paste / drop it here)" aria-label="Send a photo or file">${ic('clip', 16)}</button><button type="button" class="btn ghost icon-btn sm" id="meet" title="Create a Google Meet and send the link" aria-label="Create a Google Meet and send the link">${ic('video', 17)}</button><button type="button" class="btn ghost icon-btn sm" id="erpdoc" title="Make a quotation or invoice and send it here" aria-label="Make a quotation or invoice and send it here">${ic('doc', 17)}</button><input type="file" id="afile" hidden multiple accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.mp3,.m4a,.ogg,.wav,.mp4,.mov"><label class="inline small" style="margin:0"><input type="checkbox" id="note"> Internal note</label><span class="muted small" id="cannedhint"></span><button class="btn right" id="send" aria-label="Send">${ic('send', 16)}<span>Send</span></button></div></div>`;
     const social = { whatsapp: 'WhatsApp', messenger: 'Facebook Messenger', instagram: 'Instagram' }[c.channel];
     const facts = social ? [['Name', v.name], ['Channel', social], ['WhatsApp', v.phone], ['Email', v.email]].filter(([k, val]) => val || k === 'Name')
       : [['Name', v.name], ['Email', v.email], ['WhatsApp', v.phone], ['Location', placeText(v)], ['Online', d.visitor_online ? '🟢 yes' : 'no'], ['Came from', v.source ? srcText(v) : null], ['Current page', v.current_url], ['Referrer', v.referrer], ['Page views', v.page_views], ['Visits', v.visits], ['Browser', (v.user_agent || '').slice(0, 60)]];
@@ -551,6 +564,7 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
       try { await api(O(`/conversations/${id}/messages`), { method: 'POST', body: { body, is_internal_note: document.getElementById('note').checked } }); chime('out'); } catch (x) { reply.value = body; fail(x); }
     };
     document.getElementById('send').onclick = send;
+    document.getElementById('erpdoc').onclick = () => erpModal(id, v.name || v.phone || v.email || 'this customer');
     document.getElementById('meet').onclick = () => meetModal(id, v.name || v.phone || v.email || 'this customer');
     // Photos and files: paperclip, paste (Ctrl+V a screenshot) or drag onto the chat. Each is uploaded, then sent with any typed text.
     const sendFiles = async (list) => {
@@ -1202,6 +1216,7 @@ ${err ? `<div class="card"><p class="err">${esc(err)}</p></div>` : table([['Name
     const content = document.querySelector('.content'); if (!content) return;
     const tgData = await api(O('/telegram')).catch(() => null); if (!tgData) return;
     const sites = await siteOpts();
+    if (S.view !== 'integrations' || !content.isConnected) return; // left this page while it was loading
     const siteName = (id) => (sites.find(([v]) => v === (id || '')) || [null, 'All websites'])[1];
     const card = document.createElement('div'); card.className = 'card';
     card.innerHTML = `<div class="row"><h3><span class="hi tg">${ic('send', 16)}</span>Telegram</h3><button class="btn sm right" id="tg-add">Connect a Telegram bot</button></div>
@@ -1219,6 +1234,7 @@ ${tgData.mode === 'polling' ? '<p class="muted small">Running in local mode: mes
     card.querySelectorAll('[data-tgd]').forEach((x) => x.onclick = () => confirm('Disconnect this Telegram bot?') && api(O(`/telegram/${x.dataset.tgd}`), { method: 'DELETE' }).then(() => views.integrations()).catch(fail));
     if (tgData.items.some((i) => !i.connected)) setTimeout(() => { if (location.hash.startsWith('#/integrations') && document.body.contains(card)) views.integrations(); }, 5000);
     await meetCard(content, card);
+    await erpCard(content, card);
     await emailCard(content, card);
     await mailboxCard(content, card);
     const waCard = await whatsappCard(content, card);
@@ -1236,11 +1252,35 @@ ${ready ? `<button class="btn ${g.connected ? 'ghost ' : ''}sm" id="gm-go">${g.c
 <p class="muted">${g.connected ? 'Press the camera button in any chat to create a meeting and send the link to the customer.' : 'Send a Google Meet link to a customer with one click from the chat.'}</p>
 ${g.last_error ? `<p class="err">${esc(g.last_error)}</p>` : ''}
 ${g.connected ? '' : `<ol class="small"><li>In Google Cloud, turn on <b>Google Meet REST API</b>.</li><li>In <b>Google Auth Platform → Clients</b>, create a <b>Web application</b> client with this redirect address:<pre class="code" style="margin:4px 0;user-select:all">${esc(g.redirect_uri)}</pre></li><li>Press <b>Add keys</b> and paste the Client ID and Client secret.</li><li>Press <b>Connect Google</b>. If Google says the app is not verified, press <b>Advanced</b> and continue: it is your own app.</li></ol>`}`;
+    if (!after.isConnected) return; // left Integrations while this was loading
     content.insertBefore(card, after.nextSibling);
     document.getElementById('gm-keys').onclick = () => formModal('Google Meet keys', [{ name: 'client_id', label: 'Client ID', value: g.client_id, required: true, help: 'Ends with .apps.googleusercontent.com' }, { name: 'client_secret', label: 'Client secret', type: 'password', required: !g.has_secret, help: g.has_secret ? 'Leave empty to keep the saved one.' : 'Stored encrypted on the server and never shown again.' }],
       (b) => api(O('/google-meet'), { method: 'PUT', body: b }).then(() => { toast('Keys saved. Now press Connect Google.'); views.integrations(); }), 'Save');
     const go = document.getElementById('gm-go'); if (go) go.onclick = () => api(O('/google-meet/connect'), { method: 'POST' }).then((r) => { location.href = r.url; }).catch(fail);
     const del = document.getElementById('gm-del'); if (del) del.onclick = () => confirm('Remove Google Meet from this workspace?') && api(O('/google-meet'), { method: 'DELETE' }).then(() => views.integrations()).catch(fail);
+  }
+
+  /** Applantics ERP: one connection code, pasted once in the ERP settings. */
+  async function erpCard(content, after) {
+    if (!can('admin')) return;
+    const g = await api(O('/erp')).catch(() => null); if (!g) return;
+    const card = document.createElement('div'); card.className = 'card'; card.id = 'erpcard';
+    card.innerHTML = `<div class="row"><h3><span class="hi">${ic('doc', 16)}</span>Applantics ERP</h3>${g.connected ? tag('connected', 'ok') : g.waiting ? tag('waiting for the ERP', 'warn') : ''}<span class="right"></span>
+<button class="btn ${g.connected ? 'ghost ' : ''}sm" id="erp-code">${g.connected || g.waiting ? 'New connection code' : 'Connect the ERP'}</button>${g.connected || g.waiting ? ' <button class="btn ghost sm" id="erp-del">Remove</button>' : ''}</div>
+<p class="muted">${g.connected ? `Connected to <b>${esc(g.erp_url)}</b>. Press the document button in any chat to make a quotation or invoice.` : 'Make a quotation or invoice from a chat. The ERP sends the PDF to that customer.'}</p>`;
+    if (!after.isConnected) return; // left Integrations while this was loading
+    content.insertBefore(card, after.nextSibling);
+    card.querySelector('#erp-code').onclick = async () => {
+      if ((g.connected || g.waiting) && !confirm('Make a new code? The old code stops working, and you must paste the new one in the ERP.')) return;
+      try {
+        const r = await api(O('/erp/code'), { method: 'POST' });
+        modal('Connect the ERP', `<ol class="small"><li>Copy this code. It is shown only once.</li><li>In the ERP, open <b>Settings → Chat connection</b>.</li><li>Paste the code and press <b>Connect</b>.</li></ol><pre class="code" style="user-select:all;white-space:pre-wrap;word-break:break-all">${esc(r.code)}</pre><p class="muted small">Keep it secret: anyone with this code can read customers and send messages in your chats.</p><button class="btn" id="erp-copy">Copy code</button>`, (body) => {
+          body.querySelector('#erp-copy').onclick = () => navigator.clipboard.writeText(r.code).then(() => toast('Code copied')).catch(() => toast('Select the code and copy it'));
+        });
+        views.integrations();
+      } catch (x) { fail(x); }
+    };
+    const del = card.querySelector('#erp-del'); if (del) del.onclick = () => confirm('Disconnect the ERP? The Quotation / Invoice button stops working.') && api(O('/erp'), { method: 'DELETE' }).then(() => views.integrations()).catch(fail);
   }
 
   /** Facebook Pages (Messenger) and their linked Instagram accounts: customer DMs arrive in the Inbox; agent replies go back on the same channel. */
@@ -1264,6 +1304,7 @@ ${copy('Callback URL', p.webhook_url)}${copy('Verify token', p.verify_token)}</d
 <li>Copy the <b>App secret</b> from <b>App settings → Basic</b>, and your <b>Page ID</b> (Facebook Page → About → Page transparency).</li>
 <li>Click <b>Connect a Facebook Page</b> and paste them. The linked Instagram account is found automatically. This page then shows the webhook values to paste into Meta.</li></ol>
 <p class="small muted">While your Meta app is in Development mode, only people with a role on the app can message it. Submit it for <b>App Review</b> (pages_messaging, instagram_manage_messages) to receive messages from all customers.</p>`}`;
+    if (!after.isConnected) return; // left Integrations while this was loading
     content.insertBefore(card, after.nextSibling);
     const fields = (p = {}) => [
       { name: 'website_id', label: 'Show these chats under website', type: 'select', value: p.website_id || sites[0]?.[0] || '', options: sites, required: true },
@@ -1304,6 +1345,7 @@ ${copy('Callback URL', n.webhook_url)}${copy('Verify token', n.verify_token)}</d
 <li>Copy the <b>App secret</b> from <b>App settings → Basic</b>.</li>
 <li>Click <b>Connect a WhatsApp number</b> and paste them. This page then shows the webhook values to paste back into Meta.</li></ol>
 <p class="small muted">Using the WhatsApp Business app on the same number? Choose "Connect WhatsApp Business app" when adding the number in Meta, so the app keeps working too.</p>`}`;
+    if (!after.isConnected) return; // left Integrations while this was loading
     content.insertBefore(card, after.nextSibling);
     const fields = (n = {}) => [
       { name: 'website_id', label: 'Show these chats under website', type: 'select', value: n.website_id || sites[0]?.[0] || '', options: sites, required: true },
@@ -1340,6 +1382,7 @@ ${data.items.length ? `<table><thead><tr><th>Mailbox</th><th>Website</th><th>Sta
 <td class="small">${esc(ago(m.last_checked_at))}</td>
 <td style="white-space:nowrap"><button class="btn ghost sm" data-mbc="${m.id}">Check now</button> <button class="btn ghost sm" data-mbe="${m.id}">Edit</button> <button class="btn ghost sm" data-mbp="${m.id}" data-a="${m.is_active ? 0 : 1}">${m.is_active ? 'Pause' : 'Resume'}</button> <button class="btn ghost sm" data-mbd="${m.id}">Remove</button></td></tr>`).join('')}</tbody></table>`
   : '<p class="small">Add a mailbox with its address and password. For cPanel, the servers are usually <code>mail.yourdomain.com</code>, IMAP port <b>993</b> and SMTP port <b>465</b>, and they are filled in for you.</p>'}`;
+    if (!after.isConnected) return; // left Integrations while this was loading
     content.insertBefore(card, after.nextSibling);
     const fields = (m = {}) => [
       { name: 'email', label: 'Email address', type: 'email', value: m.email || '', required: true, placeholder: 'support@yourdomain.com' },
@@ -1386,6 +1429,7 @@ ${s.last_error ? `<p class="small" style="color:var(--bad)">⚠️ ${esc(s.last_
   : `<ol class="small"><li>In <b>cPanel → Email Accounts</b>, create a mailbox (e.g. support@yourdomain.com), then open <b>Connect Devices</b> to see the outgoing (SMTP) server.</li>
 <li>Click <b>Connect your mailbox</b> and enter: host (e.g. <code>mail.yourdomain.com</code>), port <b>465</b> with <b>SSL/TLS</b>, username = the full email address, and the mailbox password.</li>
 <li>We test the connection before saving. Then use <b>Send test email</b>.</li></ol>`}`;
+    if (!after.isConnected) return; // left Integrations while this was loading
     content.insertBefore(card, after.nextSibling);
 
     const fields = [

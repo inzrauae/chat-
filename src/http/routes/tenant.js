@@ -25,6 +25,7 @@ import { hit } from '../../services/ratelimit.js';
 import * as webpush from '../../services/webpush.js';
 import * as mailboxes from '../../services/emailinbox.js';
 import * as meet from '../../services/googlemeet.js';
+import * as erp from '../../services/erp.js';
 import * as whatsapp from '../../services/whatsapp.js';
 import * as metamsg from '../../services/metamsg.js';
 import * as wacampaigns from '../../services/wacampaigns.js';
@@ -383,6 +384,14 @@ r.put(`${base}/google-meet`, requireRole('admin'), async (req, res) => {
 });
 r.post(`${base}/google-meet/connect`, requireRole('admin'), async (req, res) => res.json({ url: await meet.connectUrl(req.org.id, req.user) }));
 r.delete(`${base}/google-meet`, requireRole('admin'), async (req, res) => { await meet.disconnect(req.org.id, req.user); res.json({ ok: true }); });
+// Applantics ERP: make a quotation or invoice for this chat; the ERP sends the PDF back into it.
+r.post(`${base}/conversations/:id/erp-link`, async (req, res) => {
+  const b = validate(z.object({ kind: z.enum(Object.keys(erp.KINDS)) }), req.body);
+  res.json({ url: await erp.startLink(req.org.id, { ...req.member, user_id: req.user.id }, req.user, req.params.id, b.kind) });
+});
+r.get(`${base}/erp`, async (req, res) => res.json(await erp.status(req.org.id, { admin: ['owner', 'admin'].includes(req.member.role) })));
+r.post(`${base}/erp/code`, requireRole('admin'), async (req, res) => res.status(201).json({ code: await erp.createCode(req.org.id, req.user) }));
+r.delete(`${base}/erp`, requireRole('admin'), async (req, res) => { await erp.disconnect(req.org.id, req.user); res.json({ ok: true }); });
 // Sales stage from the chat screen: Interested / Quotation sent / Won / Lost (creates the CRM contact if the chat has none).
 r.post(`${base}/conversations/:id/stage`, async (req, res) => {
   const b = validate(z.object({ stage: z.enum(crm.STAGES), deal_value: z.number().min(0).max(1e12).nullable().optional() }), req.body);
@@ -729,7 +738,7 @@ r.delete(`${base}/mailboxes/:id`, requireRole('admin'), async (req, res) => { aw
 
 collection('integrations', 'integrations', {
   minRole: 'admin', json: ['config'], refs: { website_id: 'websites' },
-  listFilter: (q) => q.whereNotIn('type', ['telegram', 'email_smtp', 'email_inbox', 'whatsapp_cloud', 'meta_page', 'google_meet']),
+  listFilter: (q) => q.whereNotIn('type', ['telegram', 'email_smtp', 'email_inbox', 'whatsapp_cloud', 'meta_page', 'google_meet', 'erp']),
   serialize: (i) => ({ ...i, config: telegram.maskConfig(i.config) }),
   schema: z.object({ type: z.enum(['whatsapp', 'shopify', 'woocommerce', 'slack', 'zapier', 'messenger', 'email']), website_id: z.string().nullable().optional(), config: z.record(z.any()).optional(), is_active: z.boolean().optional() }),
   prepare: async (req, b) => {

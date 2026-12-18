@@ -12,6 +12,7 @@ import orgRoutes from './routes/orgs.js';
 import tenantRoutes from './routes/tenant.js';
 import widgetRoutes from './routes/widget.js';
 import webhookRoutes from './routes/webhooks.js';
+import erpRoutes from './routes/erp.js';
 import adminRoutes from './routes/admin.js';
 import affiliateRoutes from './routes/affiliate.js';
 import apiV1 from './routes/api-v1.js';
@@ -55,6 +56,7 @@ export function createApp() {
 
   // Webhooks need raw bodies for signature verification: mount before the JSON parser.
   app.use('/api/webhooks', webhookRoutes);
+  app.use('/api/erp', erpRoutes);
   // Widget API is public and CORS-enabled for customer websites.
   app.use('/widget/v1', widgetRoutes);
 

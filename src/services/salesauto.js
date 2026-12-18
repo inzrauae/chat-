@@ -66,8 +66,8 @@ async function move(contact, conv, { stage, deal_value, owner_user_id }, reason,
   if (!Object.keys(upd).length) return contact;
   await db('contacts').where({ id: contact.id, org_id: contact.org_id }).update({ ...upd, updated_at: now() });
   const fresh = { ...contact, ...upd };
-  if (upd.stage) {
-    await note(conv, noteText);
+  if (upd.stage) await note(conv, noteText);
+  if (upd.stage || (upd.deal_value !== undefined && upd.deal_value !== Number(contact.deal_value ?? NaN))) { // a new amount shows on open screens too
     bus.emit('contact.stage', { orgId: contact.org_id, contact: { id: contact.id, stage: fresh.stage, deal_value: fresh.deal_value ?? null }, conversationId: conv?.id || null });
   }
   return fresh;
