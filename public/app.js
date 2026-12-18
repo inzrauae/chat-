@@ -522,13 +522,22 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
   async function erpModal(id, who) {
     const g = await cached('erp', () => api(O('/erp')), 15000).catch(() => ({ connected: false }));
     if (!g.connected) return modal('Quotation / Invoice', `<p>Make quotations and invoices in your ERP and send them straight to the customer.</p><p>${can('admin') ? 'Connect the ERP once, then this button works in every chat.' : 'Ask an admin to connect the ERP in Integrations.'}</p>${can('admin') ? '<a class="btn" href="#/integrations" data-x>Connect the ERP</a>' : ''}`, (body, close) => { const a = body.querySelector('[data-x]'); if (a) a.onclick = close; });
-    modal('Quotation / Invoice', `<p>Make a document for <b>${esc(who)}</b>. The ERP opens in a new tab. When you save it there, the PDF is sent to this chat.</p>
-<div class="row"><button class="btn" data-k="quotation">New quotation</button><button class="btn" data-k="invoice">New invoice</button><button class="btn ghost" data-k="custom_bill">New custom bill</button></div>`, (body, close) => {
-      body.querySelectorAll('[data-k]').forEach((b) => { b.onclick = async () => {
+    modal('Quotation / Invoice', `<form id="erp-f"><p>For <b>${esc(who)}</b></p>
+<div class="mt-when">${[['quotation', 'Quotation'], ['invoice', 'Invoice'], ['custom_bill', 'Custom bill']].map(([v, l], n) => `<label class="inline"><input type="radio" name="kind" value="${v}"${n ? '' : ' checked'}> ${l}</label>`).join('')}</div>
+<label>What does the customer need?<textarea name="note" rows="3" maxlength="2000" placeholder="Example: POS system with 1 printer, for a shop in Galle"></textarea></label>
+<p class="muted small">The request goes to Chat requests in the ERP. When the document is sent there, the PDF arrives in this chat.</p>
+<div class="row"><button class="btn" id="erp-req">Send request to ERP</button><button type="button" class="btn ghost" id="erp-now">Make it myself now</button></div></form>`, (body, close) => {
+      const f = body.querySelector('#erp-f'); const kind = () => f.elements.kind.value;
+      f.onsubmit = async (e) => {
+        e.preventDefault(); const b = f.querySelector('#erp-req'); b.disabled = true;
+        try { await api(O(`/conversations/${id}/erp-request`), { method: 'POST', body: { kind: kind(), note: f.elements.note.value } }); close(); toast('Request sent to the ERP'); }
+        catch (x) { fail(x); b.disabled = false; }
+      };
+      f.querySelector('#erp-now').onclick = async () => {
         const w = window.open('', '_blank'); // opened now, so the browser doesn't block it as a pop-up
-        try { const r = await api(O(`/conversations/${id}/erp-link`), { method: 'POST', body: { kind: b.dataset.k } }); if (w) { w.opener = null; w.location = r.url; } else location.href = r.url; close(); }
+        try { const r = await api(O(`/conversations/${id}/erp-link`), { method: 'POST', body: { kind: kind() } }); if (w) { w.opener = null; w.location = r.url; } else location.href = r.url; close(); }
         catch (x) { w?.close(); fail(x); }
-      }; });
+      };
     });
   }
   async function openConversation(id, keepScroll) {

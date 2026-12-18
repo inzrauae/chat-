@@ -79,6 +79,20 @@ test('erp: connect by code, open for a chat, PDF comes back to the right chat on
   await call(key, '/documents', { ...doc, send_id: 'quotation-8-abc', number: 'QT-8' });
   assert.equal((await stageOf(conv))[0], 'won');
 
+  // "Send request to ERP": signed call, internal note only, and its ticket brings the PDF back to this chat.
+  const erp = await import('../src/services/erp.js'); const out = []; let answer = [200, { ok: true }];
+  erp.http.fetch = async (u, o) => { out.push({ u, ...o }); return { ok: answer[0] < 400, status: answer[0], json: async () => answer[1] }; };
+  const ask = (who = t) => who.api('post', `/conversations/${conv}/erp-request`).send({ kind: 'invoice', note: 'Two printers' });
+  assert.equal((await ask()).status, 201); const o = out[0]; const sentReq = JSON.parse(o.body);
+  assert.equal(o.u, 'https://erp.test/api/chat-link/requests'); assert.equal(sentReq.customer.name, 'Nimal Perera'); assert.equal(sentReq.note, 'Two printers');
+  assert.equal(o.headers['x-chat-signature'], crypto.createHmac('sha256', key.s).update(`chat\n${o.headers['x-chat-time']}\n/requests\n${crypto.createHash('sha256').update(o.body).digest('hex')}`).digest('hex'));
+  const noteRow = await c.db('messages').where({ conversation_id: conv }).whereLike('body', '%requested from the ERP%').first();
+  assert.ok(noteRow.is_internal_note, 'the customer does not see it');
+  assert.equal((await call(key, '/documents', { ...doc, ticket: sentReq.ticket, send_id: 'invoice-9-abc', kind: 'invoice', number: 'INV-9' })).status, 200);
+  answer = [404, {}]; const old = await ask(); assert.equal(old.status, 400); assert.match(old.body.error.message, /needs an update/);
+  assert.equal((await ask(other)).status, 404); assert.equal(out.length, 2);
+  assert.equal((await c.db('messages').where({ conversation_id: conv }).whereLike('body', '%requested from the ERP%')).length, 1, 'no note when it failed');
+
   // Removed from the team, or a new code: old tickets and keys stop working.
   await c.db('memberships').where({ org_id: t.org.id, user_id: t.user.id }).update({ user_id: other.user.id });
   assert.equal((await call(key, '/customer', { ticket })).status, 403);

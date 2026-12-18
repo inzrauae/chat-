@@ -389,6 +389,11 @@ r.post(`${base}/conversations/:id/erp-link`, async (req, res) => {
   const b = validate(z.object({ kind: z.enum(Object.keys(erp.KINDS)) }), req.body);
   res.json({ url: await erp.startLink(req.org.id, { ...req.member, user_id: req.user.id }, req.user, req.params.id, b.kind) });
 });
+r.post(`${base}/conversations/:id/erp-request`, async (req, res) => {
+  const b = validate(z.object({ kind: z.enum(Object.keys(erp.KINDS)), note: z.string().trim().max(2000).optional() }), req.body);
+  await erp.sendRequest(req.org.id, { ...req.member, user_id: req.user.id }, req.user, req.params.id, b);
+  res.status(201).json({ ok: true });
+});
 r.get(`${base}/erp`, async (req, res) => res.json(await erp.status(req.org.id, { admin: ['owner', 'admin'].includes(req.member.role) })));
 r.post(`${base}/erp/code`, requireRole('admin'), async (req, res) => res.status(201).json({ code: await erp.createCode(req.org.id, req.user) }));
 r.delete(`${base}/erp`, requireRole('admin'), async (req, res) => { await erp.disconnect(req.org.id, req.user); res.json({ ok: true }); });

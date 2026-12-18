@@ -18,6 +18,8 @@ import { markFromChat } from './salesauto.js';
  */
 const TYPE = 'erp';
 const TICKET_HOURS = 12;
+const REQUEST_HOURS = 60 * 24; // a request can wait in the ERP list for up to 60 days
+export const http = { fetch: (...a) => fetch(...a) }; // replaced in tests
 export const KINDS = { quotation: 'Quotation', invoice: 'Invoice', custom_bill: 'Bill' };
 
 const b64 = (s) => Buffer.from(s).toString('base64url');
@@ -51,8 +53,30 @@ export async function startLink(orgId, member, user, conversationId, kind) {
   const conv = await chat.getConversationFor(orgId, member, conversationId);
   const row = await rowFor(orgId); const c = cfgOf(row);
   if (!c.erp_url) throw badRequest('The ERP is not connected yet. An admin can connect it in Integrations.');
-  const body = b64(JSON.stringify({ c: conv.id, u: user.id, k: kind, e: Date.now() + TICKET_HOURS * 3600000 }));
-  return `${c.erp_url}/chat-link/start?t=${body}.${hmacHex(decryptSecret(c.secret_enc), `ticket:${body}`)}`;
+  return `${c.erp_url}/chat-link/start?t=${makeTicket(decryptSecret(c.secret_enc), conv, user, kind, TICKET_HOURS)}`;
+}
+function makeTicket(secret, conv, user, kind, hours) {
+  const body = b64(JSON.stringify({ c: conv.id, u: user.id, k: kind, e: Date.now() + hours * 3600000 }));
+  return `${body}.${hmacHex(secret, `ticket:${body}`)}`;
+}
+
+/** Put "this customer wants a quotation" in the ERP's Chat requests list, for whoever makes the documents there. */
+export async function sendRequest(orgId, member, user, conversationId, { kind, note }) {
+  const conv = await chat.getConversationFor(orgId, member, conversationId);
+  const row = await rowFor(orgId); const c = cfgOf(row);
+  if (!c.erp_url) throw badRequest('The ERP is not connected yet. An admin can connect it in Integrations.');
+  if ((await getEntitlements(orgId)).restricted) throw forbidden('Workspace is restricted. Update billing to continue.');
+  const secret = decryptSecret(c.secret_enc);
+  const raw = JSON.stringify({ request_id: uuid(), ticket: makeTicket(secret, conv, user, kind, REQUEST_HOURS), kind, note: note || null, agent: user.name, channel: conv.channel, customer: await customerOf(conv) });
+  const time = String(Math.floor(Date.now() / 1000));
+  let r; let j;
+  try {
+    r = await http.fetch(`${c.erp_url}/api/chat-link/requests`, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000), body: raw,
+      headers: { 'content-type': 'application/json', accept: 'application/json', 'x-chat-id': row.id, 'x-chat-time': time, 'x-chat-signature': hmacHex(secret, `chat\n${time}\n/requests\n${sha256(raw)}`) } });
+    j = await r.json().catch(() => ({}));
+  } catch { throw badRequest('The ERP did not answer. Try again in a minute.'); }
+  if (!r.ok || !j.ok) throw badRequest(j.error?.message || (r.status === 404 ? 'The ERP website needs an update before it can receive requests.' : `The ERP could not take the request (error ${r.status}).`));
+  await chat.agentMessage(orgId, member, user, conv.id, { body: `📄 ${KINDS[kind]} requested from the ERP${note ? `: ${note}` : ''}`, is_internal_note: true });
 }
 
 /** Who sent this ERP request: checks the signature over time, path and body. Returns { row, secret }. */
@@ -91,9 +115,12 @@ async function openTicket({ row, secret }, ticket) {
 
 export async function customer(conn, body) {
   const { conv, user, kind } = await openTicket(conn, body.ticket);
+  return { kind, agent: user.name, channel: conv.channel, customer: await customerOf(conv) };
+}
+async function customerOf(conv) {
   const v = conv.visitor_id ? await db('visitors').where({ id: conv.visitor_id, org_id: conv.org_id }).first() : null;
   const c = conv.contact_id ? await db('contacts').where({ id: conv.contact_id, org_id: conv.org_id }).first() : null;
-  return { kind, agent: user.name, channel: conv.channel, customer: { name: c?.name || v?.name || '', phone: c?.phone || v?.phone || '', email: c?.email || v?.email || '' } };
+  return { name: c?.name || v?.name || '', phone: c?.phone || v?.phone || '', email: c?.email || v?.email || '' };
 }
 
 const docSchema = z.object({
@@ -110,7 +137,7 @@ export async function receiveDocument(conn, input) {
   const { conv, user, member } = await openTicket(conn, d.ticket);
   const orgId = conv.org_id;
   if ((await getEntitlements(orgId)).restricted) throw forbidden('The chat workspace is restricted. Update billing to continue.');
-   const key = { org_id: orgId, send_id: d.send_id };
+  const key = { org_id: orgId, send_id: d.send_id };
   const before = await db('erp_documents').where(key).first();
   if (before?.message_id) return { ok: true, duplicate: true, message_id: before.message_id };
   if (before && Date.now() - new Date(before.created_at) < 120000) throw new AppError(409, 'in_progress', 'This document is already being sent.');
