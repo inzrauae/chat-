@@ -802,23 +802,30 @@ ${done.length ? `<details class="card tasks-card"><summary><b>Done</b> <span cla
   };
 
   /** Customer list for a Facebook / Instagram Custom Audience: leads who did not buy yet (to retarget), or won customers (to exclude them). */
-  function facebookAudience(d) {
-    const count = (st) => st.reduce((t, k) => t + (d.stages?.[k]?.total || 0), 0);
+  async function facebookAudience() {
+    const sites = await api(O('/websites')).then((r) => r.websites).catch(() => []);
+    const site0 = sites.some((w) => w.id === localStorage.getItem('al_fba_site')) ? localStorage.getItem('al_fba_site') : '';
     modal('Export for Facebook ads', `<p class="muted small">Download your leads as a customer list for Facebook and Instagram ads. Facebook matches them by phone number and email, so you can show ads to people who chatted but did not buy yet.</p>
-<div class="fba-pick">${STAGES.map(([k, l]) => `<label class="inline"><input type="checkbox" value="${k}" ${k !== 'won' ? 'checked' : ''}> ${esc(l)} <span class="muted small">${num(d.stages?.[k]?.total || 0)}</span></label>`).join('')}</div>
+<div class="fba-pick">${STAGES.map(([k, l]) => `<label class="inline"><input type="checkbox" value="${k}" ${k !== 'won' ? 'checked' : ''}> ${esc(l)}</label>`).join('')}</div>
+${sites.length > 1 ? `<label>Website<select id="fba-site">${[['', 'All websites'], ...sites.map((w) => [w.id, w.name])].map(([v, l]) => `<option value="${esc(v)}" ${v === site0 ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select><span class="muted small">People who came from this website, or chatted on it. Make one list per website and use it with that website's ads.</span></label>` : ''}
 <label>Leads added in<select id="fba-days"><option value="0">All time</option><option value="30">The last 30 days</option><option value="90">The last 90 days</option><option value="180">The last 6 months</option><option value="365">The last 12 months</option></select></label>
 <p class="small" id="fba-n"></p>
 <div class="row"><a class="btn" id="fba-go" href="#" download>${ic('arrow', 16)}Download list</a></div>
 <details class="small fba-help"><summary>How to use it in Facebook Ads Manager</summary><ol>
 <li>Open <b>Ads Manager → Audiences → Create audience → Custom audience</b>, choose <b>Customer list</b>.</li>
 <li>Upload this file. Facebook reads the columns by itself (email, phone, first name, last name, country). The list is matched privately; Facebook does not see it as plain text.</li>
-<li>Name it, e.g. <i>Leads not converted</i>, and choose it under <b>Audience</b> in your ad set.</li>
+<li>Name it with the website, e.g. <i>possystem.lk – leads not converted</i>, and choose it under <b>Audience</b> in your ad set.</li>
 <li>Also download <b>Won</b> on its own and add it under <b>Exclude</b>, so customers who already bought do not see the ad.</li>
-</ol><p class="muted">Facebook needs at least about 100 matched people before it shows ads to a list. Website visitors who never shared a phone or email are reached with your Meta Pixel instead (Website audience, excluding people who triggered <b>Lead</b>).</p></details>`, (body) => {
+</ol><p class="muted">Facebook needs at least about 100 matched people before it shows ads to a list. Website visitors who never shared a phone or email are reached with your Meta Pixel instead: <b>Custom audience → Website</b>, include visitors whose <b>URL contains</b> the website (e.g. possystem.lk), and exclude people who triggered <b>Lead</b> on it. The chat also adds a <b>website</b> value to every Lead and Contact event, so one Pixel on several websites still tells them apart.</p></details>`, (body) => {
       const go = body.querySelector('#fba-go'); const n = body.querySelector('#fba-n');
-      const upd = () => { const st = [...body.querySelectorAll('.fba-pick input:checked')].map((i) => i.value); const days = body.querySelector('#fba-days').value;
-        go.href = O(`/facebook-audience.csv?stages=${st.join(',')}&days=${days}`); go.classList.toggle('disabled', !st.length); go.style.pointerEvents = st.length ? '' : 'none';
-        n.innerHTML = st.length ? `${days === '0' ? `<b>${num(count(st))}</b> ${count(st) === 1 ? 'person' : 'people'} in these stages.` : 'People added in this period.'} Only people with a phone number or email are in the file.` : 'Choose at least one stage.'; };
+      let seq = 0;
+      const upd = () => { const st = [...body.querySelectorAll('.fba-pick input:checked')].map((i) => i.value); const days = body.querySelector('#fba-days').value; const site = body.querySelector('#fba-site')?.value || '';
+        localStorage.setItem('al_fba_site', site);
+        const qs = `stages=${st.join(',')}&days=${days}${site ? `&website_id=${encodeURIComponent(site)}` : ''}`;
+        go.href = O(`/facebook-audience.csv?${qs}`); go.classList.toggle('disabled', !st.length); go.style.pointerEvents = st.length ? '' : 'none';
+        if (!st.length) { n.textContent = 'Choose at least one stage.'; return; }
+        const my = ++seq; n.textContent = 'Counting…';
+        api(O(`/facebook-audience.csv?${qs}&count=1`)).then((r) => { if (my === seq) n.innerHTML = `<b>${num(r.size)}</b> ${r.size === 1 ? 'person' : 'people'} with a phone number or email will be in the file.`; }).catch(() => { if (my === seq) n.textContent = ''; }); };
       body.querySelectorAll('input,select').forEach((i) => { i.onchange = upd; }); upd();
       go.onclick = () => setTimeout(() => toast('List downloaded. Upload it in Facebook Ads Manager as a Customer list.'), 300);
     });
@@ -862,7 +869,7 @@ ${waNums.length ? `<div class="wa-alert-row"><label>Your WhatsApp number<input i
 ${can('admin') ? '' : '<p class="muted small">Only admins can change these.</p>'}</details>` : ''}
 <div class="board">${STAGES.map(([k, l]) => `<section class="col st-${k}" data-stage="${k}"><header><b>${l}</b><span>${num(d.stages[k].total)}${d.stages[k].value ? ` · ${rs(d.stages[k].value)}` : ''}</span></header>
 <div class="cards">${d.stages[k].contacts.map(card).join('') || '<p class="muted small none">Drag customers here</p>'}${d.stages[k].total > d.stages[k].contacts.length ? `<p class="muted small none">+ ${num(d.stages[k].total - d.stages[k].contacts.length)} more (search to find them)</p>` : ''}</div></section>`).join('')}</div>`);
-    const fb = document.getElementById('fbaud'); if (fb) fb.onclick = () => facebookAudience(d);
+    const fb = document.getElementById('fbaud'); if (fb) fb.onclick = () => facebookAudience().catch(fail);
     document.getElementById('pdays').onchange = (e) => { localStorage.setItem('al_pipe_days', e.target.value); views.pipeline(); };
     const auto = document.getElementById('auto');
     if (auto) {

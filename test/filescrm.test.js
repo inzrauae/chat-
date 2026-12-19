@@ -98,4 +98,16 @@ test('facebook audience export: leads who did not buy, in Meta customer-list for
   assert.deepEqual(r.text.trim().split('\n'), ['email,phone,fn,ln,country', 'nimal@example.com,94771234567,nimal,perera,LK', ',94715554444,kamal,,LK']);
   const won = await t.as('get', `/api/orgs/${t.org.id}/facebook-audience.csv?stages=won`);
   assert.equal(won.text.trim().split('\n')[1], ',94712223333,sunil,"""bro"", silva",LK', 'names with quotes and commas are escaped');
+  // One website: first came from it (contacts.website_id), or chatted / visited there.
+  const s1 = (await addWebsite(t, 'POS', 'https://possystem.lk')).body.website.id;
+  const s2 = 'fbaud-sms'; // a second website straight in the database (the plan allows one)
+  await db('websites').insert({ ...(await db('websites').where({ id: s1 }).first()), id: s2, name: 'SMS', url: 'https://e-sms.lk', widget_key: 'fbaud-sms-key' });
+  await db('contacts').where({ id: 'fa1' }).update({ website_id: s1 });
+  await db('visitors').insert({ id: 'fv2', org_id: t.org.id, website_id: s2, contact_id: 'fa2', token_hash: 'fbaud-v2', created_at: new Date().toISOString() });
+  const pos = await t.as('get', `/api/orgs/${t.org.id}/facebook-audience.csv?website_id=${s1}`);
+  assert.deepEqual(pos.text.trim().split('\n').slice(1), ['nimal@example.com,94771234567,nimal,perera,LK']);
+  assert.match(pos.headers['content-disposition'], /facebook-audience-pos-/);
+  const sms = await t.as('get', `/api/orgs/${t.org.id}/facebook-audience.csv?website_id=${s2}&count=1`);
+  assert.deepEqual(sms.body, { size: 1 });
+  assert.equal((await t.as('get', `/api/orgs/${t.org.id}/facebook-audience.csv?website_id=nope`)).status, 404);
 });

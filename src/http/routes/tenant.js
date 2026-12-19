@@ -560,6 +560,15 @@ r.get(`${base}/facebook-audience.csv`, requireRole('manager'), async (req, res) 
   const days = Number(req.query.days) > 0 ? Math.min(Number(req.query.days), 3650) : 0;
   const q = db('contacts').where({ org_id: req.org.id }).whereIn('stage', stages).where((x) => x.whereNotNull('phone').orWhereNotNull('email')).select('name', 'email', 'phone');
   if (days) q.where('created_at', '>=', new Date(Date.now() - days * 86400000).toISOString());
+  // One website: people who first came from it, or who chatted / visited there.
+  let site = null;
+  if (req.query.website_id) {
+    site = await db('websites').where({ id: String(req.query.website_id), org_id: req.org.id }).first('id', 'name', 'url');
+    if (!site) throw notFound('Website not found');
+    q.where((x) => x.where('website_id', site.id)
+      .orWhereIn('id', db('conversations').where({ org_id: req.org.id, website_id: site.id }).whereNotNull('contact_id').select('contact_id'))
+      .orWhereIn('id', db('visitors').where({ org_id: req.org.id, website_id: site.id }).whereNotNull('contact_id').select('contact_id')));
+  }
   const cc = config.whatsapp.countryCode;
   // Phone with country code, digits only (0771234567 → 94771234567), as Meta asks.
   const phone = (p) => { let d = String(p || '').replace(/\D/g, ''); if (d.startsWith('00')) d = d.slice(2); else if (d.startsWith('0')) d = cc + d.slice(1); return d.length >= 8 && d.length <= 15 ? d : ''; };
@@ -573,7 +582,9 @@ r.get(`${base}/facebook-audience.csv`, requireRole('manager'), async (req, res) 
     const country = ph.startsWith(cc) ? ({ 94: 'LK' }[cc] || '') : '';
     lines.push([em, ph, (fn || '').toLowerCase(), rest.join(' ').toLowerCase(), country].map(cell).join(','));
   }
-  const name = `facebook-audience-${stages.join('-')}-${new Date().toISOString().slice(0, 10)}.csv`;
+  if (req.query.count) return res.json({ size: lines.length - 1 });
+  const slug = site ? `${String(site.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'website'}-` : '';
+  const name = `facebook-audience-${slug}${stages.join('-')}-${new Date().toISOString().slice(0, 10)}.csv`;
   res.set('Content-Type', 'text/csv; charset=utf-8').set('Content-Disposition', `attachment; filename="${name}"`).set('X-Audience-Size', String(lines.length - 1)).send(`${lines.join('\n')}\n`);
 });
 

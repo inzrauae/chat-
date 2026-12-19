@@ -22,9 +22,11 @@
     if (once) { if (get(STORE + '_ev_' + once)) return; set(STORE + '_ev_' + once, '1'); }
     var meta = { chat_started: ['Contact', { content_name: 'Live chat' }], lead: ['Lead', { content_name: 'Live chat' }], whatsapp: ['Contact', { content_name: 'WhatsApp' }] }[kind];
     var google = { chat_started: 'chat_started', lead: 'generate_lead', whatsapp: 'whatsapp_click' }[kind];
+    var site = String(location.hostname || '').replace(/^www\./, ''); // lets one Pixel / Google tag tell the websites apart
+    if (meta) meta[1].website = site;
     try { if (typeof window.fbq === 'function' && meta) window.fbq('track', meta[0], meta[1]); } catch (e) {}
-    try { if (typeof window.gtag === 'function') window.gtag('event', google, { method: kind === 'whatsapp' ? 'WhatsApp' : 'Live chat' }); } catch (e) {}
-    try { if (window.dataLayer && window.dataLayer.push) window.dataLayer.push({ event: 'applantics_' + (kind === 'whatsapp' ? 'whatsapp_click' : kind) }); } catch (e) {}
+    try { if (typeof window.gtag === 'function') window.gtag('event', google, { method: kind === 'whatsapp' ? 'WhatsApp' : 'Live chat', website: site }); } catch (e) {}
+    try { if (window.dataLayer && window.dataLayer.push) window.dataLayer.push({ event: 'applantics_' + (kind === 'whatsapp' ? 'whatsapp_click' : kind), website: site }); } catch (e) {}
   }
   function get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
