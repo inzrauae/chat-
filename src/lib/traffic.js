@@ -21,8 +21,8 @@ const AI = [['ChatGPT', /(^|\.)(chatgpt\.com|chat\.openai\.com|com\.openai\.chat
 /** The AI assistant behind a referring domain or a utm_source ("chatgpt.com" → "ChatGPT"), or null. */
 export const aiName = (s) => { const v = String(s || '').trim().toLowerCase().replace(/^www\./, ''); return v ? AI.find(([, site, name]) => site.test(v) || name.test(v))?.[0] || null : null; };
 const SOCIAL = { facebook: /(^|\.)(facebook\.com|fb\.com|fb\.me|messenger\.com|com\.facebook\.(katana|orca|lite))$/, instagram: /(^|\.)(instagram\.com|com\.instagram\.android)$/,
-  whatsapp: /(^|\.)(whatsapp\.com|wa\.me|com\.whatsapp)$/, youtube: /(^|\.)(youtube\.com|youtu\.be)$/, tiktok: /(^|\.)tiktok\.com$/, linkedin: /(^|\.)(linkedin\.com|lnkd\.in)$/,
-  x: /(^|\.)(twitter\.com|x\.com|t\.co)$/, pinterest: /(^|\.)pinterest\.[a-z.]+$/, reddit: /(^|\.)reddit\.com$/, telegram: /(^|\.)(t\.me|telegram\.org|org\.telegram\.messenger)$/,
+  whatsapp: /(^|\.)(whatsapp\.com|wa\.me|com\.whatsapp|wl\.co)$/, youtube: /(^|\.)(youtube\.com|youtu\.be|com\.google\.android\.youtube)$/, tiktok: /(^|\.)(tiktok\.com|com\.zhiliaoapp\.musically|com\.ss\.android\.ugc\.trill)$/, linkedin: /(^|\.)(linkedin\.com|lnkd\.in|com\.linkedin\.android)$/,
+  x: /(^|\.)(twitter\.com|x\.com|t\.co|com\.twitter\.android)$/, pinterest: /(^|\.)(pinterest\.[a-z.]+|pin\.it|com\.pinterest)$/, reddit: /(^|\.)reddit\.com$/, telegram: /(^|\.)(t\.me|telegram\.org|org\.telegram\.messenger)$/,
   snapchat: /(^|\.)snapchat\.com$/, threads: /(^|\.)threads\.net$/, viber: /(^|\.)viber\.com$/ };
 const GOOGLE_ADS_HOSTS = /(^|\.)(googleadservices\.com|doubleclick\.net|googlesyndication\.com|syndicatedsearch\.goog)$/;
 const MAIL_HOSTS = /(^|\.)(mail\.google\.com|outlook\.live\.com|outlook\.office(365)?\.com|mail\.yahoo\.com|mail\.proton\.me|com\.google\.android\.gm)$/;
@@ -38,6 +38,11 @@ const cut = (s, n = 200) => (s ? String(s).slice(0, n) : null);
 /** Search engines, ad checkers, SEO tools and other robots that load pages (and the chat widget) without a person behind them. */
 const BOT = /(?<!cu)bot[\/\-;+_ )]|bot$|crawl|spider|slurp|headless|lighthouse|pagespeed|python-|python\/|curl\/|wget|java\/|go-http|okhttp|axios\/|node-fetch|facebookexternalhit|facebookcatalog|preview|mediapartners|adsbot|google-inspectiontool|google-read-aloud|bytespider|petalbot|yandex|ahrefs|semrush|mj12|dotbot|gptbot|claudebot|perplexitybot|applebot|bingpreview|phantomjs|selenium|puppeteer|playwright/i;
 export const isBot = (ua) => !!ua && BOT.test(ua);
+
+/** A page on a developer's own computer or office network (localhost, 192.168.x.x…): a test copy of the website, not a real visitor. */
+export const isLocalUrl = (u) => { let h; try { const x = new URL(u); if (x.protocol === 'file:') return true; h = x.hostname.toLowerCase().replace(/^\[|\]$/g, ''); } catch { return false; }
+  return h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.test') || h === '0.0.0.0' || h === '::1'
+    || /^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h); };
 
 /** In-app browsers: a link opened inside the Facebook, Instagram, TikTok… app hides the referrer, but the app names itself. */
 const IN_APP = [['facebook', /FBAN|FBAV|FB_IAB|FBIOS|\[FB/], ['instagram', /Instagram/], ['tiktok', /TikTok|musical_ly|BytedanceWebview|ByteLocale/i], ['whatsapp', /WhatsApp/i],

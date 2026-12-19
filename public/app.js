@@ -384,7 +384,7 @@ ${timeChart(days, { kind: 'bar', color: 'var(--brand)', muted: 'color-mix(in srg
       return `<div class="card sources-card"><h3>Traffic sources<a class="right small more" href="#/visitors">Last 7 days ${ic('arrow', 14)}</a></h3>
 <p class="muted chart-subtitle">${num(visits)} visit${visits === 1 ? '' : 's'} · ${num(chats)} chat${chats === 1 ? '' : 's'} from your websites</p>
 ${visits ? `<div class="src-bar" role="img" aria-label="Share of visits by source">${keys.filter((k) => src[k]?.visits).map((k) => `<span class="src-${k}" style="flex:${src[k].visits}" title="${esc(SRC[k])}: ${num(src[k].visits)} visits (${pct(src[k].visits)}%)"></span>`).join('')}</div>` : ''}
-${rows.length ? `<table class="src-table"><thead><tr><th>Source</th><th>Visits</th><th>Share</th><th>Chats</th></tr></thead><tbody>${rows.map((k) => `<tr title="${esc(SRC_HELP[k])}"><td><i class="src-dot src-${k}"></i>${esc(SRC[k])}</td><td>${num(src[k].visits)}</td><td>${pct(src[k].visits)}%</td><td>${num(src[k].chats)}</td></tr>`).join('')}</tbody></table>`
+${rows.length ? `<table class="src-table"><thead><tr><th>Source</th><th>Visits</th><th>Share</th><th>Chats</th></tr></thead><tbody>${rows.map((k) => `<tr title="${esc(SRC_HELP[k])}"><td><i class="src-dot src-${k}"></i>${esc(SRC[k])}${k === 'ai' && src.ai.names ? `<small class="ai-names">${esc(Object.entries(src.ai.names).map(([n, c]) => `${n} ${num(c)}`).join(' · '))}</small>` : ''}</td><td>${num(src[k].visits)}</td><td>${pct(src[k].visits)}%</td><td>${num(src[k].chats)}</td></tr>`).join('')}</tbody></table>`
   : '<div class="empty">No visits recorded yet. Sources appear here as people visit your websites that have the chat widget.</div>'}</div>`;
     };
     shell(`<div class="overview-design"><div class="hello"><div><span class="eyebrow">YOUR WORKSPACE, AT A GLANCE</span>${inLK ? `<div class="ayubowan" lang="si"><span class="si">ආයුබෝවන්</span>${first ? `<span class="nm">${first}</span>` : ''}</div>` : ''}<h1>A little clarity. A lot of connection.</h1><p>${inLK ? '' : `${hello}, ${first}. `}Here's how your team is doing today.</p></div>
@@ -667,8 +667,10 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
     const SOC = { facebook: 'Facebook', instagram: 'Instagram', whatsapp: 'WhatsApp', youtube: 'YouTube', tiktok: 'TikTok', linkedin: 'LinkedIn', x: 'X (Twitter)', pinterest: 'Pinterest', reddit: 'Reddit', telegram: 'Telegram', snapchat: 'Snapchat', threads: 'Threads', viber: 'Viber', line: 'LINE' };
     const sd = k === 'social' && SOC[v.source_detail] ? (exact ? SOC[v.source_detail] : `${SOC[v.source_detail]} (opened in the app)`) : v.source_detail;
     const det = sd && !/^google ads$/i.test(sd) && sd.toLowerCase() !== SRC[k].toLowerCase() && !(exact || '').toLowerCase().includes(sd.toLowerCase()) ? sd : null;
-    const lines = [[det, exact].filter(Boolean).join(' · ') || (k === 'direct' ? 'No referring site' : ''), v.utm_campaign ? `Campaign “${v.utm_campaign}”` : ''].filter(Boolean);
-    return `<span class="src" title="${esc([SRC_HELP[k], v.referrer && !own ? `Came from: ${v.referrer}` : null].filter(Boolean).join('\n'))}"><i class="src-dot src-${k}"></i><span><b>${esc(SRC[k])}</b>${lines.map((l) => `<small>${esc(l)}</small>`).join('')}</span></span>`; };
+    const aiName = k === 'ai' ? v.source_detail || 'AI assistant' : null; // ChatGPT, Gemini…: the headline, so it is clear which AI sent them
+    const lines = aiName ? [['AI assistant', exact].filter(Boolean).join(' · '), v.utm_campaign ? `Campaign “${v.utm_campaign}”` : ''].filter(Boolean)
+      : [[det, exact].filter(Boolean).join(' · ') || (k === 'direct' ? 'No referring site' : ''), v.utm_campaign ? `Campaign “${v.utm_campaign}”` : ''].filter(Boolean);
+    return `<span class="src" title="${esc([SRC_HELP[k], v.referrer && !own ? `Came from: ${v.referrer}` : null].filter(Boolean).join('\n'))}"><i class="src-dot src-${k}"></i><span><b>${esc(aiName || SRC[k])}</b>${lines.map((l) => `<small>${esc(l)}</small>`).join('')}</span></span>`; };
   const landTag = (v) => (v.landing_url ? `<a class="vpage" href="${esc(v.landing_url)}" target="_blank" rel="noopener noreferrer" title="${esc(v.landing_url)}">${esc(pagePath(v.landing_url))}</a>` : '<span class="muted small">—</span>');
   const device = (ua) => { if (!ua) return ''; const kind = /iPad|Tablet/i.test(ua) ? 'Tablet' : /Mobi|Android|iPhone/i.test(ua) ? 'Mobile' : 'Computer';
     const os = /Windows/.test(ua) ? 'Windows' : /iPhone|iPad|iOS/.test(ua) ? 'iPhone' : /Android/.test(ua) ? 'Android' : /Mac OS X|Macintosh/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : '';
@@ -678,7 +680,12 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
   const V_PERIODS = [['now', 'Online now'], ['today', 'Today'], ['week', 'This week'], ['month', 'This month']];
   const periodStart = (p) => { const d = new Date(); d.setHours(0, 0, 0, 0); if (p === 'week') d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); if (p === 'month') d.setDate(1); return d; };
   const vTabs = (per) => `<div class="chips vper" role="tablist" aria-label="Period">${V_PERIODS.map(([k, l]) => `<button role="tab" data-per="${k}" class="${per === k ? 'on' : ''}" aria-selected="${per === k}">${l}</button>`).join('')}</div>`;
-  const bindTabs = () => document.querySelectorAll('[data-per]').forEach((b) => b.onclick = () => { localStorage.setItem('al_v_per', b.dataset.per); S.vSrc = null; views.visitors(); });
+  const bindTabs = () => document.querySelectorAll('[data-per]').forEach((b) => b.onclick = () => { localStorage.setItem('al_v_per', b.dataset.per); S.vSrc = null; S.vAi = null; views.visitors(); });
+  // Which AI assistant sent the visitors: ChatGPT 62 · Gemini 4. Click one to list only its visitors.
+  const aiRow = (counts, pick) => { const names = Object.entries(counts || {}).sort((a, b) => b[1] - a[1]); if (!names.length) return '';
+    const all = names.reduce((t, [, n]) => t + n, 0);
+    return `<div class="ai-row" aria-label="Visitors by AI assistant"><span class="ai-lbl"><i class="src-dot src-ai"></i>Which AI</span>${names.map(([n, c]) => `<button class="src-chip ${pick === n ? 'on' : ''}" data-ai="${esc(n)}" title="Clicked a link in a ${esc(n)} answer">${esc(n)} <b>${num(c)}</b><span class="muted">${Math.round((c / all) * 100)}%</span></button>`).join('')}${pick ? '<button class="src-chip" data-ai="">Show all</button>' : ''}</div>`; };
+  const bindAi = (pick, again) => document.querySelectorAll('[data-ai]').forEach((b) => b.onclick = () => { S.vAi = b.dataset.ai && b.dataset.ai !== pick ? b.dataset.ai : null; if (S.vAi) S.vSrc = null; again(); });
 
   async function visitorHistory(per) {
     const site = localStorage.getItem('al_v_site') || '';
@@ -687,7 +694,8 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
     if (S.view !== 'visitors' || (localStorage.getItem('al_v_per') || 'now') !== per) return;
     const sites = Object.fromEntries(sitesList.map((w) => [w.id, w.name]));
     const pick = S.vSrc && d.sources[S.vSrc] ? S.vSrc : null;
-    const list = pick ? d.visits.filter((v) => srcKey(v.source) === pick) : d.visits;
+    const aiPick = S.vAi && d.ai?.[S.vAi] ? S.vAi : null;
+    const list = aiPick ? d.visits.filter((v) => v.source === 'ai' && (v.source_detail || 'Other AI') === aiPick) : pick ? d.visits.filter((v) => srcKey(v.source) === pick) : d.visits;
     const total = d.total || 0;
     const chips = Object.keys(SRC).filter((k) => d.sources[k]).map((k) => `<button class="src-chip ${pick === k ? 'on' : ''}" data-src="${k}" title="${esc(SRC_HELP[k])}"><i class="src-dot src-${k}"></i>${esc(SRC[k])} <b>${num(d.sources[k])}</b><span class="muted">${Math.round((d.sources[k] / total) * 100)}%</span></button>`).join('');
     const when = (v) => { const t = new Date(v.at); const time = t.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -698,13 +706,15 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
     shell(`<div class="row"><h1>Visitors</h1><span class="right muted">${num(total)} visit${total === 1 ? '' : 's'} · ${num(d.visitors)} visitor${d.visitors === 1 ? '' : 's'} ${esc(label)}</span></div>
 <div class="row vfilter" style="margin-bottom:12px">${vTabs(per)}${sitesList.length > 1 ? `<select id="vsite" style="width:auto">${[['', 'All websites'], ...sitesList.map((w) => [w.id, w.name])].map(([v, l]) => `<option value="${esc(v)}" ${v === site ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>` : ''}</div>
 ${chips ? `<div class="src-chips" aria-label="Visits by source">${chips}${pick ? '<button class="src-chip" data-src="">Show all</button>' : ''}</div>` : ''}
+${aiRow(d.ai, aiPick)}
 ${table([['When', when], ['Visitor', who], ['Came from', fromTag], ['Landed on', landTag], ['Location', placeTag], ['Device', (v) => device(v.user_agent)], ...(sitesList.length > 1 && !site ? [['Website', (v) => esc(sites[v.website_id] || '')]] : []), ['', chatCell]], list,
       { empty: `No visits ${label} yet.` })}
 ${d.total > d.visits.length ? `<p class="muted small">Showing the latest ${num(d.visits.length)} of ${num(d.total)} visits. The source counts above include all of them.</p>` : ''}
 <p class="muted small"><b>Came from</b> shows the exact website or app that sent the visitor. <b>Direct</b> means they typed your address, used a bookmark, or the app hid where they came from. Google's AI answers count as Organic search, because Google sends those visitors from google.com.</p>`);
     bindTabs();
     const vs = document.getElementById('vsite'); if (vs) vs.onchange = () => { localStorage.setItem('al_v_site', vs.value); views.visitors(); };
-    document.querySelectorAll('[data-src]').forEach((b) => b.onclick = () => { S.vSrc = b.dataset.src && b.dataset.src !== pick ? b.dataset.src : null; visitorHistory(per); });
+    document.querySelectorAll('[data-src]').forEach((b) => b.onclick = () => { S.vSrc = b.dataset.src && b.dataset.src !== pick ? b.dataset.src : null; S.vAi = null; visitorHistory(per); });
+    bindAi(aiPick, () => visitorHistory(per));
   }
 
   views.visitors = async () => {
@@ -716,7 +726,9 @@ ${d.total > d.visits.length ? `<p class="muted small">Showing the latest ${num(d
     d.visitors.forEach((v) => { if (!S.visitors.has(v.id)) S.visitors.set(v.id, { visitor_id: v.id }); });
     const onlyKnown = localStorage.getItem('al_v_known') === '1';
     const alertsOn = localStorage.getItem('al_known_alert') !== 'off';
-    const list = onlyKnown ? d.visitors.filter((v) => v.known) : d.visitors;
+    const aiNow = {}; d.visitors.filter((v) => v.source === 'ai').forEach((v) => { const n = v.source_detail || 'Other AI'; aiNow[n] = (aiNow[n] || 0) + 1; });
+    const aiPick = S.vAi && aiNow[S.vAi] ? S.vAi : null;
+    const list = (onlyKnown ? d.visitors.filter((v) => v.known) : d.visitors).filter((v) => !aiPick || (v.source === 'ai' && (v.source_detail || 'Other AI') === aiPick));
     const known = d.visitors.filter((v) => v.known).length;
     const srcSummary = (vs) => { if (!vs.length) return ''; const c = {}; vs.forEach((v) => { const k = srcKey(v.source); c[k] = (c[k] || 0) + 1; });
       return `<div class="src-chips" aria-label="Visitors online by source">${Object.keys(SRC).filter((k) => c[k]).map((k) => `<span class="src-chip" title="${esc(SRC_HELP[k])}"><i class="src-dot src-${k}"></i>${esc(SRC[k])} <b>${num(c[k])}</b></span>`).join('')}</div>`; };
@@ -726,12 +738,13 @@ ${d.total > d.visits.length ? `<p class="muted small">Showing the latest ${num(d
     shell(`<div class="row"><h1>Live visitors</h1><span class="right muted">${d.visitors.length} online${known ? ` · ${known} known` : ''}${d.limit !== null ? ` · plan tracks up to ${num(d.limit)} concurrently` : ''}</span></div>
 <div class="row vfilter" style="margin-bottom:12px">${vTabs('now')}<label class="inline small" style="margin:0"><input type="checkbox" id="vk" ${onlyKnown ? 'checked' : ''}> Known customers only</label><label class="inline small" style="margin:0"><input type="checkbox" id="va" ${alertsOn ? 'checked' : ''}> Sound when a known customer arrives</label></div>
 ${srcSummary(d.visitors)}
+${aiRow(aiNow, aiPick)}
 ${table([['Visitor', who], ['', badges], ['Came from', fromTag], ['Landed on', landTag], ['Location', placeTag], ['Device', (v) => device(v.user_agent)], ['Website', (v) => esc(sites[v.website_id] || '')], ['Current page', (v) => `<span class="vpage" title="${esc(v.current_url)}">${esc(v.current_title || (v.current_url || '').replace(/^https?:\/\/(www\.)?/, '').replace(/[?#].*$/, '') || '')}</span>`],
       ['Pages', 'page_views'], ['Online', (v) => ago(v.online_since ? new Date(v.online_since).toISOString() : null)], ['', acts]], list,
       { empty: onlyKnown && d.visitors.length ? 'None of the visitors online right now are known customers. Visitors become known when they share their name, email or WhatsApp number in the chat.' : 'No visitors are on your websites right now. This list updates in real time.' })}
 <p class="muted small">Location is approximate, from the visitor's internet address (<a href="https://db-ip.com" target="_blank" rel="noopener">IP Geolocation by DB-IP</a>).</p>
 <p class="muted small">Visitors become <b>known</b> when they share their name, email or WhatsApp number in the chat. Anonymous visitors can only be reached with <b>Invite to chat</b> while they are on your website.</p>`);
-    bindTabs();
+    bindTabs(); bindAi(aiPick, () => views.visitors());
     document.getElementById('vk').onchange = (e) => { localStorage.setItem('al_v_known', e.target.checked ? '1' : '0'); views.visitors(); };
     document.getElementById('va').onchange = (e) => { localStorage.setItem('al_known_alert', e.target.checked ? 'on' : 'off'); toast(e.target.checked ? 'You will hear a sound when a known customer arrives' : 'Known-customer sound off'); };
     document.querySelectorAll('[data-inv]').forEach((b) => b.onclick = () => formModal('Send a proactive invitation', [{ name: 'message', label: 'Message', type: 'textarea', value: 'Hi! 👋 Can we help you with anything?' }], (x) => api(O(`/visitors/${b.dataset.inv}/invite`), { method: 'POST', body: x }).then(() => toast('Invitation sent')), 'Send'));

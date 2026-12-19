@@ -115,3 +115,41 @@ test('visitors history: visits of a period with the exact referring page, landin
   assert.equal((await t.api('get', `/visitors/history?from=${encodeURIComponent(new Date(Date.now() + 3600000).toISOString())}&to=${encodeURIComponent(new Date(Date.now() + 7200000).toISOString())}`)).body.total, 0);
   assert.equal((await t.api('get', `/visitors/history?from=${encodeURIComponent(from)}&website_id=none`)).body.total, 0);
 });
+
+test('which AI sent the visitors; test copies on localhost are not visitors; WhatsApp links and social apps are social media', async () => {
+  const { isLocalUrl } = await import('../src/lib/traffic.js');
+  for (const u of ['http://localhost:8000/shop/', 'http://127.0.0.1/', 'http://192.168.1.20/', 'http://10.0.0.5:3000/', 'http://mysite.test/', 'file:///C:/site/index.html']) assert.equal(isLocalUrl(u), true, u);
+  for (const u of ['https://possystem.lk/', 'https://172.217.0.1/', '', null]) assert.equal(isLocalUrl(u), false, String(u));
+  const src = (referrer) => { const r = classifySource({ url: 'https://possystem.lk/', referrer }); return `${r.source}:${r.detail}`; };
+  assert.equal(src('https://l.wl.co/'), 'social:whatsapp');
+  assert.equal(src('android-app://com.pinterest/'), 'social:pinterest');
+
+  const t = await newTenant('WhichAI');
+  const site = (await addWebsite(t, 'whichai.lk')).body.website;
+  const session = (body) => c.request.post(`/widget/v1/${site.widget_key}/session`).send(body);
+  await session({ url: 'https://whichai.lk/?utm_source=chatgpt.com', referrer: 'https://chatgpt.com/' });
+  await session({ url: 'https://whichai.lk/?utm_source=chatgpt.com', referrer: '' });
+  await session({ url: 'https://whichai.lk/', referrer: 'https://gemini.google.com/' });
+  await session({ url: 'http://localhost:8000/', referrer: '' }); // the developer's test copy
+  const r = await t.api('get', `/visitors/history?from=${encodeURIComponent(new Date(Date.now() - 3600000).toISOString())}`);
+  assert.deepEqual(r.body.ai, { ChatGPT: 2, Gemini: 1 });
+  assert.equal(r.body.total, 3, 'the localhost visit is not counted');
+  const o = await t.api('get', '/overview');
+  assert.deepEqual(o.body.sources.ai, { visits: 3, chats: 0, names: { ChatGPT: 2, Gemini: 1 } });
+});
+
+test('traffic clean-up: localhost visitors leave the visits, WhatsApp link wrapper becomes social', async () => {
+  const t = await newTenant('Cleanup');
+  const site = (await addWebsite(t, 'cleanup.lk')).body.website;
+  const { db } = await import('../src/db/index.js');
+  const { up } = await import('../src/db/migrations/022_traffic_fixes.js');
+  const base = { org_id: t.org.id, website_id: site.id };
+  await db('visitors').insert([{ ...base, id: 'loc1', token_hash: 'loc1', source: 'direct', landing_url: 'http://localhost:8000/', current_url: 'http://localhost:8000/x', created_at: '2026-12-01T00:00:00.000Z' },
+    { ...base, id: 'wa1', token_hash: 'wa1', source: 'referral', source_detail: 'l.wl.co', landing_url: 'https://cleanup.lk/', created_at: '2026-12-01T00:00:00.000Z' }]);
+  await db('visits').insert([{ ...base, id: 'vloc1', visitor_id: 'loc1', source: 'direct', landing_url: 'http://localhost:8000/', created_at: '2026-12-01T00:00:00.000Z' },
+    { ...base, id: 'vwa1', visitor_id: 'wa1', source: 'referral', source_detail: 'l.wl.co', landing_url: 'https://cleanup.lk/', created_at: '2026-12-01T00:00:00.000Z' }]);
+  await up(db);
+  assert.equal((await db('visitors').where({ id: 'loc1' }).first()).source, 'bot');
+  assert.equal(await db('visits').where({ id: 'vloc1' }).first(), undefined);
+  assert.deepEqual(await db('visits').where({ id: 'vwa1' }).first('source', 'source_detail'), { source: 'social', source_detail: 'whatsapp' });
+});

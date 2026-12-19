@@ -424,7 +424,9 @@ r.get(`${base}/visitors`, async (req, res) => {
   const contacts = Object.fromEntries((contactIds.length ? await db('contacts').where({ org_id: req.org.id }).whereIn('id', contactIds) : []).map((c) => [c.id, c]));
   const convs = ids.length ? await db('conversations').where({ org_id: req.org.id }).where((q) => { q.whereIn('visitor_id', ids); if (contactIds.length) q.orWhereIn('contact_id', contactIds); })
     .select('id', 'visitor_id', 'contact_id', 'status', 'last_message_at').orderBy('last_message_at', 'desc') : [];
-  const since = (id) => live.find((l) => l.visitorId === id)?.since;
+  // Online since: the start of the current visit (so a server restart does not reset it), else when the browser connected.
+  const starts = Object.fromEntries((ids.length ? await db('visits').whereIn('visitor_id', ids).groupBy('visitor_id').select('visitor_id').max({ at: 'created_at' }) : []).map((x) => [x.visitor_id, Date.parse(x.at)]));
+  const since = (id) => { const s = live.find((l) => l.visitorId === id)?.since; const v = starts[id]; return v && s && v <= s && s - v < 12 * 3600000 ? v : s; };
   res.json({ limit: ent.limits.max_concurrent_visitors ?? null,
     visitors: rows.map((v) => {
       const c = contacts[v.contact_id] || null;
@@ -453,6 +455,7 @@ r.get(`${base}/visitors/history`, async (req, res) => {
     scope(db('visits as x')).count({ n: '*' }),
     scope(db('visits as x')).countDistinct({ n: 'x.visitor_id' }),
   ]);
+  const ai = await scope(db('visits as x')).where('x.source', 'ai').select('x.source_detail').count({ n: '*' }).groupBy('x.source_detail').orderBy('n', 'desc');
   const vids = [...new Set(rows.map((r) => r.visitor_id).filter(Boolean))];
   const contactIds = [...new Set(rows.map((r) => r.contact_id).filter(Boolean))];
   const contacts = Object.fromEntries((contactIds.length ? await db('contacts').where({ org_id: req.org.id }).whereIn('id', contactIds).select('id', 'name', 'email', 'phone') : []).map((c) => [c.id, c]));
@@ -463,6 +466,7 @@ r.get(`${base}/visitors/history`, async (req, res) => {
   for (const cv of convs) { const v = (byVisitor[cv.visitor_id] || []).find((x) => x.created_at <= cv.created_at); if (v && !chatOf[v.id]) chatOf[v.id] = cv; }
   res.json({ from, to, total: Number(total), visitors: Number(people), limit: LIMIT,
     sources: Object.fromEntries(bySource.map((s) => [s.source || 'direct', Number(s.n)])),
+    ai: Object.fromEntries(ai.map((x) => [x.source_detail || 'Other AI', Number(x.n)])), // which AI assistant: { ChatGPT: 62, Gemini: 4 }
     visits: rows.map((r) => {
       const c = contacts[r.contact_id] || null; const phone = r.phone || c?.phone || null; const conv = chatOf[r.id];
       return { id: r.id, visitor_id: r.visitor_id, website_id: r.website_id, at: r.created_at, source: r.source || 'direct', source_detail: r.source_detail, utm_campaign: r.utm_campaign,
@@ -919,6 +923,8 @@ r.get(`${base}/overview`, async (req, res) => {
   const sources = {};
   for (const r of visitRows) (sources[r.source || 'direct'] ||= { visits: 0, chats: 0 }).visits += Number(r.k);
   for (const r of chatRows) (sources[r.source || 'direct'] ||= { visits: 0, chats: 0 }).chats += Number(r.k);
+  if (sources.ai) sources.ai.names = Object.fromEntries((await db('visits').where({ org_id: orgId, source: 'ai' }).where('created_at', '>=', week).select('source_detail').count({ k: '*' }).groupBy('source_detail').orderBy('k', 'desc'))
+    .map((r) => [r.source_detail || 'Other AI', Number(r.k)])); // which AI assistant: ChatGPT, Gemini…
 
   res.json({
     stats: { open, pending, unassigned, new_today: newToday, resolved_today: resolvedToday, avg_first_response_secs: avgFirstResponse, visitors_online: online.length, agents_online: team.filter((t) => t.online).length },

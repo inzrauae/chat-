@@ -11,7 +11,7 @@ import { runAutomations } from './automation.js';
 import { notifyOrgAdmins, notifyUser } from './notifications.js';
 import { sendVisitorPush } from './webpush.js';
 import { config } from '../config.js';
-import { classifySource, isBot } from '../lib/traffic.js';
+import { classifySource, isBot, isLocalUrl } from '../lib/traffic.js';
 import { lookup as geoLookup } from './geo.js';
 
 export const DEFAULT_WIDGET = {
@@ -76,7 +76,7 @@ export async function identifyVisitor(website, { token, url, title, referrer, us
   let newToken = null;
   // Where this visit came from (organic search, Google Ads, Facebook ads, social, direct…), see lib/traffic.js.
   // Robots (Googlebot, Google's ad checker…) get a session so the page works, but are never counted as traffic.
-  const bot = isBot(userAgent);
+  const bot = isBot(userAgent) || isLocalUrl(url); // robots, and test copies of the website on a developer's computer
   const src = bot ? { source: 'bot', detail: null, campaign: null, internal: false } : classifySource({ url, referrer, userAgent });
   const landing = { source: src.source, source_detail: src.detail, utm_campaign: src.campaign, landing_url: url?.slice(0, 1000) || null };
   let entry = false; // a new visit starts: record it for the traffic-source reports
