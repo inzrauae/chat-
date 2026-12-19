@@ -1,0 +1,12 @@
+# Watchdog for the chat (see scripts/watchdog.js): restarts the app or Nginx when they stop answering, and posts alerts in the Telegram support group.
+# Install: sudo cp deploy/applantics-watchdog.service deploy/applantics-watchdog.timer /etc/systemd/system/
+#          sudo systemctl daemon-reload && sudo systemctl enable --now applantics-watchdog.timer
+# Logs:    sudo journalctl -u applantics-watchdog -n 50
+[Unit]
+Description=Applantics LiveChat watchdog (health check, auto-restart, alerts)
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/applantics-chat
+ExecStart=/usr/bin/node scripts/watchdog.js
+TimeoutStartSec=120

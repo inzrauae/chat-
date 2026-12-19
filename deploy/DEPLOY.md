@@ -220,23 +220,20 @@ Test on each site: open it in a private window, send a message, check it appears
 
 ---
 
-## 11. Daily backups
+## 11. Nightly backups and the watchdog
 
 ```
-$ crontab -u chat -e
+$ cd /opt/applantics-chat
+$ cp deploy/applantics-backup.service deploy/applantics-backup.timer deploy/applantics-watchdog.service deploy/applantics-watchdog.timer /etc/systemd/system/
+$ systemctl daemon-reload
+$ systemctl enable --now applantics-backup.timer applantics-watchdog.timer
+$ systemctl list-timers | grep applantics      # both must be listed
 ```
 
-Add this line, save:
-
-```
-30 2 * * * cd /opt/applantics-chat && /usr/bin/node scripts/backup.js /opt/applantics-chat/backups 14
-```
-
-This keeps 14 days of backups in `/opt/applantics-chat/backups`. Copy one to your PC now and then:
-
-```
-scp root@203.0.113.10:/opt/applantics-chat/backups/applantics-*.sqlite .
-```
+- **Backup:** every night at 04:00 Sri Lanka time, kept for 14 days in `/opt/applantics-chat/backups`. Copy one to your PC now and then:
+  `scp root@203.0.113.10:/opt/applantics-chat/backups/applantics-*.sqlite .`
+- **Watchdog:** every minute it checks the chat and the public address. After 3 failed checks in a row it restarts the chat (or Nginx) and posts in your Telegram support group; it posts again when it works. It also warns when the disk is 90% full or no backup was made for a day. Log: `journalctl -u applantics-watchdog -n 50`.
+- **Outside monitor** (also catches the whole server being down): a free account at uptimerobot.com → *Add New Monitor* → HTTP(s), URL `https://chat.applantics.com/healthz`, every 5 minutes, alert by email or the mobile app.
 
 ---
 

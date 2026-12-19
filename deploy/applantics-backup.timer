@@ -1,0 +1,11 @@
+[Unit]
+Description=Back up the Applantics LiveChat database every night
+
+[Timer]
+# 22:30 UTC = 04:00 in Sri Lanka, when the chat is quietest. Persistent: runs at boot if the server was off at that time.
+OnCalendar=*-*-* 22:30:00 UTC
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,10 @@
+# Nightly database backup (see scripts/backup.js), keeps 14 days in /opt/applantics-chat/backups.
+[Unit]
+Description=Applantics LiveChat nightly database backup
+
+[Service]
+Type=oneshot
+User=chat
+Group=chat
+WorkingDirectory=/opt/applantics-chat
+ExecStart=/usr/bin/node scripts/backup.js /opt/applantics-chat/backups 14
