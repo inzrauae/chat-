@@ -15,6 +15,17 @@
   var state = { open: false, cfg: null, token: null, conv: null, messages: [], unread: 0, socket: null, agentsOnline: false, typing: false, emailKnown: false, shownCampaigns: {}, started: Date.now() };
 
   function emit(ev, data) { (listeners[ev] || []).forEach(function (f) { try { f(data); } catch (e) {} }); }
+  /* Ad tracking: tells the website's own Meta Pixel and Google tag (if the site has them) that the visitor chatted, so ads can retarget the visitors
+   * who did not. chat_started → Meta "Contact"; lead (shared phone or email) → Meta "Lead" + Google "generate_lead"; whatsapp → Meta "Contact".
+   * Each fires once (per chat / per visitor). Also pushed to the Google Tag Manager dataLayer as applantics_chat_started / applantics_lead / applantics_whatsapp_click. */
+  function adEvent(kind, once) {
+    if (once) { if (get(STORE + '_ev_' + once)) return; set(STORE + '_ev_' + once, '1'); }
+    var meta = { chat_started: ['Contact', { content_name: 'Live chat' }], lead: ['Lead', { content_name: 'Live chat' }], whatsapp: ['Contact', { content_name: 'WhatsApp' }] }[kind];
+    var google = { chat_started: 'chat_started', lead: 'generate_lead', whatsapp: 'whatsapp_click' }[kind];
+    try { if (typeof window.fbq === 'function' && meta) window.fbq('track', meta[0], meta[1]); } catch (e) {}
+    try { if (typeof window.gtag === 'function') window.gtag('event', google, { method: kind === 'whatsapp' ? 'WhatsApp' : 'Live chat' }); } catch (e) {}
+    try { if (window.dataLayer && window.dataLayer.push) window.dataLayer.push({ event: 'applantics_' + (kind === 'whatsapp' ? 'whatsapp_click' : kind) }); } catch (e) {}
+  }
   function get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
   function api(path, method, body) {
@@ -198,6 +209,7 @@
       b.onclick = function () { insertText(b.textContent); els.emo.classList.remove('on'); };
     });
     els.panel.addEventListener('click', function (e) { if (!e.target.closest || !e.target.closest('.emo,.eb')) els.emo.classList.remove('on'); });
+    els.panel.addEventListener('click', function (e) { if (e.target.closest && e.target.closest('.wa-btn')) adEvent('whatsapp', 'wa_' + new Date().toISOString().slice(0, 10)); }); // once a day
     els.panel.addEventListener('keydown', function (e) { if (e.key === 'Escape') { if (els.emo.classList.contains('on')) els.emo.classList.remove('on'); else close(); } });
     els.attach = root.querySelector('.ab'); els.file = root.querySelector('.fi');
     els.attach.onclick = function () { els.file.click(); };
@@ -271,6 +283,7 @@
     api('/identify', 'POST', { name: name, email: email || undefined, phone: phone || undefined }).then(function (r) {
       state.visitor = r.visitor; state.emailKnown = true;
       status(); render(); setTimeout(function () { els.input.focus(); }, 50); emit('identified', r.visitor);
+      if (r.visitor && (r.visitor.phone || r.visitor.email)) adEvent('lead', 'lead');
     }, function (e) { fail(null, e.message); }).then(function () { btn.disabled = false; btn.textContent = 'Start chat'; });
   }
 
@@ -416,8 +429,9 @@
     var payload = { body: text, email: email, attachments: attachments };
     var done = function (res) {
       if (!res || !res.ok && res.error) { addMessage({ id: 'err' + Date.now(), sender_type: 'system', body: res && res.error || 'Message could not be sent.' }); return; }
-      if (email) { state.emailKnown = true; status(); }
+      if (email) { state.emailKnown = true; status(); adEvent('lead', 'lead'); }
       state.conv = { id: res.conversation_id || (res.conversation && res.conversation.id), status: 'open' };
+      if (state.conv.id) adEvent('chat_started', 'chat_' + state.conv.id);
       addMessage(res.message, true);
     };
     if (state.socket && state.socket.connected) state.socket.emit('message', payload, done);

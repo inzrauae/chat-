@@ -801,6 +801,28 @@ ${done.length ? `<details class="card tasks-card"><summary><b>Done</b> <span cla
     bindTasks(document.getElementById('content'), [...tasks, ...done], () => views.tasks());
   };
 
+  /** Customer list for a Facebook / Instagram Custom Audience: leads who did not buy yet (to retarget), or won customers (to exclude them). */
+  function facebookAudience(d) {
+    const count = (st) => st.reduce((t, k) => t + (d.stages?.[k]?.total || 0), 0);
+    modal('Export for Facebook ads', `<p class="muted small">Download your leads as a customer list for Facebook and Instagram ads. Facebook matches them by phone number and email, so you can show ads to people who chatted but did not buy yet.</p>
+<div class="fba-pick">${STAGES.map(([k, l]) => `<label class="inline"><input type="checkbox" value="${k}" ${k !== 'won' ? 'checked' : ''}> ${esc(l)} <span class="muted small">${num(d.stages?.[k]?.total || 0)}</span></label>`).join('')}</div>
+<label>Leads added in<select id="fba-days"><option value="0">All time</option><option value="30">The last 30 days</option><option value="90">The last 90 days</option><option value="180">The last 6 months</option><option value="365">The last 12 months</option></select></label>
+<p class="small" id="fba-n"></p>
+<div class="row"><a class="btn" id="fba-go" href="#" download>${ic('arrow', 16)}Download list</a></div>
+<details class="small fba-help"><summary>How to use it in Facebook Ads Manager</summary><ol>
+<li>Open <b>Ads Manager → Audiences → Create audience → Custom audience</b>, choose <b>Customer list</b>.</li>
+<li>Upload this file. Facebook reads the columns by itself (email, phone, first name, last name, country). The list is matched privately; Facebook does not see it as plain text.</li>
+<li>Name it, e.g. <i>Leads not converted</i>, and choose it under <b>Audience</b> in your ad set.</li>
+<li>Also download <b>Won</b> on its own and add it under <b>Exclude</b>, so customers who already bought do not see the ad.</li>
+</ol><p class="muted">Facebook needs at least about 100 matched people before it shows ads to a list. Website visitors who never shared a phone or email are reached with your Meta Pixel instead (Website audience, excluding people who triggered <b>Lead</b>).</p></details>`, (body) => {
+      const go = body.querySelector('#fba-go'); const n = body.querySelector('#fba-n');
+      const upd = () => { const st = [...body.querySelectorAll('.fba-pick input:checked')].map((i) => i.value); const days = body.querySelector('#fba-days').value;
+        go.href = O(`/facebook-audience.csv?stages=${st.join(',')}&days=${days}`); go.classList.toggle('disabled', !st.length); go.style.pointerEvents = st.length ? '' : 'none';
+        n.innerHTML = st.length ? `${days === '0' ? `<b>${num(count(st))}</b> ${count(st) === 1 ? 'person' : 'people'} in these stages.` : 'People added in this period.'} Only people with a phone number or email are in the file.` : 'Choose at least one stage.'; };
+      body.querySelectorAll('input,select').forEach((i) => { i.onchange = upd; }); upd();
+      go.onclick = () => setTimeout(() => toast('List downloaded. Upload it in Facebook Ads Manager as a Customer list.'), 300);
+    });
+  }
   views.pipeline = async () => {
     const days = Number(localStorage.getItem('al_pipe_days') || 30); const q = S.pipeQ || '';
     const [d, { rules }, waNums] = await Promise.all([api(O(`/pipeline?days=${days}${q ? `&q=${encodeURIComponent(q)}` : ''}`)), api(O('/sales-automation')).catch(() => ({ rules: null })),
@@ -814,7 +836,7 @@ ${c.name && c.phone ? `<span class="pp">${esc(c.phone)}</span>` : ''}
 <div class="pmeta">${c.source ? `<span class="src-mini" title="${esc(SRC_HELP[srcKey(c.source)])}"><i class="src-dot src-${srcKey(c.source)}"></i>${esc(SRC[srcKey(c.source)])}${c.utm_campaign ? ` · ${esc(c.utm_campaign)}` : ''}</span>` : ''}${c.deal_value ? `<b class="pv">${rs(c.deal_value)}</b>` : ''}</div>
 ${c.next_task ? `<div class="pt ${dueCls(c.next_task)}">${ic('clock', 12)}${esc(dueText(c.next_task.due_at))} · ${esc(c.next_task.title)}</div>` : ''}
 <select class="pmove" aria-label="Move to stage">${STAGES.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></div>`;
-    shell(`<div class="row"><h1>Sales pipeline</h1><span class="right"></span><input id="pq" type="search" placeholder="Search name or phone" value="${esc(q)}" style="width:220px"></div>
+    shell(`<div class="row"><h1>Sales pipeline</h1><span class="right"></span>${can('manager') ? `<button class="btn ghost" id="fbaud" title="Download a customer list to show Facebook / Instagram ads to leads who did not buy yet">${ic('users', 16)}Export for Facebook ads</button>` : ''}<input id="pq" type="search" placeholder="Search name or phone" value="${esc(q)}" style="width:220px"></div>
 <div class="card pipe-report"><h3>Which sources bring sales<select id="pdays" class="right" style="width:auto">${[[30, 'Last 30 days'], [90, 'Last 90 days'], [365, 'Last 12 months'], [0, 'All time']].map(([v, l]) => `<option value="${v}" ${v === d.days ? 'selected' : ''}>${l}</option>`).join('')}</select></h3>
 <p class="muted chart-subtitle">New leads in this period, by where they first came from: how many became sales, and the sales value</p>
 ${keys.length ? `<table class="src-table"><thead><tr><th>Source</th><th>Leads</th><th>Won</th><th>Lost</th><th>Win rate</th><th>Sales value</th></tr></thead><tbody>
@@ -840,6 +862,7 @@ ${waNums.length ? `<div class="wa-alert-row"><label>Your WhatsApp number<input i
 ${can('admin') ? '' : '<p class="muted small">Only admins can change these.</p>'}</details>` : ''}
 <div class="board">${STAGES.map(([k, l]) => `<section class="col st-${k}" data-stage="${k}"><header><b>${l}</b><span>${num(d.stages[k].total)}${d.stages[k].value ? ` · ${rs(d.stages[k].value)}` : ''}</span></header>
 <div class="cards">${d.stages[k].contacts.map(card).join('') || '<p class="muted small none">Drag customers here</p>'}${d.stages[k].total > d.stages[k].contacts.length ? `<p class="muted small none">+ ${num(d.stages[k].total - d.stages[k].contacts.length)} more (search to find them)</p>` : ''}</div></section>`).join('')}</div>`);
+    const fb = document.getElementById('fbaud'); if (fb) fb.onclick = () => facebookAudience(d);
     document.getElementById('pdays').onchange = (e) => { localStorage.setItem('al_pipe_days', e.target.value); views.pipeline(); };
     const auto = document.getElementById('auto');
     if (auto) {

@@ -552,6 +552,31 @@ r.post(`${base}/sales-automation/wa-test`, requireRole('admin'), async (req, res
   res.json({ ok: true });
 });
 r.post(`${base}/sales-automation/wa-template`, requireRole('admin'), requireFeature('whatsapp'), async (req, res) => res.status(201).json(await salesauto.createAlertTemplate(req.org.id, req.user)));
+// Customer list for a Facebook / Instagram Custom Audience (Ads Manager → Audiences → Custom audience → Customer list), in Meta's column format.
+// Default: leads who did not buy yet (new, interested, quotation sent, lost), to show them follow-up ads. Won customers can be exported separately to exclude them.
+r.get(`${base}/facebook-audience.csv`, requireRole('manager'), async (req, res) => {
+  const stages = String(req.query.stages || 'new,interested,quotation,lost').split(',').filter((s) => crm.STAGES.includes(s));
+  if (!stages.length) throw badRequest('Choose at least one stage');
+  const days = Number(req.query.days) > 0 ? Math.min(Number(req.query.days), 3650) : 0;
+  const q = db('contacts').where({ org_id: req.org.id }).whereIn('stage', stages).where((x) => x.whereNotNull('phone').orWhereNotNull('email')).select('name', 'email', 'phone');
+  if (days) q.where('created_at', '>=', new Date(Date.now() - days * 86400000).toISOString());
+  const cc = config.whatsapp.countryCode;
+  // Phone with country code, digits only (0771234567 → 94771234567), as Meta asks.
+  const phone = (p) => { let d = String(p || '').replace(/\D/g, ''); if (d.startsWith('00')) d = d.slice(2); else if (d.startsWith('0')) d = cc + d.slice(1); return d.length >= 8 && d.length <= 15 ? d : ''; };
+  const cell = (v) => { const s = String(v ?? ''); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const seen = new Set(); const lines = ['email,phone,fn,ln,country'];
+  for (const c of await q) {
+    const ph = phone(c.phone); const em = c.email ? String(c.email).trim().toLowerCase() : '';
+    if (!ph && !em) continue;
+    const key = `${em}|${ph}`; if (seen.has(key)) continue; seen.add(key);
+    const [fn, ...rest] = String(c.name || '').trim().split(/\s+/);
+    const country = ph.startsWith(cc) ? ({ 94: 'LK' }[cc] || '') : '';
+    lines.push([em, ph, (fn || '').toLowerCase(), rest.join(' ').toLowerCase(), country].map(cell).join(','));
+  }
+  const name = `facebook-audience-${stages.join('-')}-${new Date().toISOString().slice(0, 10)}.csv`;
+  res.set('Content-Type', 'text/csv; charset=utf-8').set('Content-Disposition', `attachment; filename="${name}"`).set('X-Audience-Size', String(lines.length - 1)).send(`${lines.join('\n')}\n`);
+});
+
 /** Board: contacts per stage (newest activity first, up to 150 each) with their next follow-up, and leads / sales per traffic source. */
 r.get(`${base}/pipeline`, async (req, res) => {
   const days = [30, 90, 365].includes(Number(req.query.days)) ? Number(req.query.days) : 0;

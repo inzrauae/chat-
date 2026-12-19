@@ -80,3 +80,22 @@ test('sales pipeline: leads keep their traffic source; won sales are reported pe
   assert.equal((await t.api('patch', `/tasks/${task.body.task.id}`).send({ done: true })).status, 200);
   assert.equal((await t.api('get', '/tasks')).body.due, 0);
 });
+
+test('facebook audience export: leads who did not buy, in Meta customer-list format; won customers on their own', async () => {
+  const t = await newTenant('FbAud');
+  const { db } = await import('../src/db/index.js');
+  const base = { org_id: t.org.id, tags: '[]', attributes: '{}', created_at: new Date().toISOString() };
+  await db('contacts').insert([
+    { ...base, id: 'fa1', name: 'Nimal Perera', phone: '0771234567', email: 'Nimal@Example.com', stage: 'interested' },
+    { ...base, id: 'fa2', name: 'Kamal', phone: '+94 71 555 4444', email: null, stage: 'lost' },
+    { ...base, id: 'fa3', name: 'Sunil "Bro", Silva', phone: '0712223333', email: null, stage: 'won' },
+    { ...base, id: 'fa4', name: 'No contact', phone: null, email: null, stage: 'new' },
+  ]);
+  const r = await t.as('get', `/api/orgs/${t.org.id}/facebook-audience.csv`);
+  assert.equal(r.status, 200);
+  assert.match(r.headers['content-type'], /text\/csv/);
+  assert.equal(r.headers['x-audience-size'], '2');
+  assert.deepEqual(r.text.trim().split('\n'), ['email,phone,fn,ln,country', 'nimal@example.com,94771234567,nimal,perera,LK', ',94715554444,kamal,,LK']);
+  const won = await t.as('get', `/api/orgs/${t.org.id}/facebook-audience.csv?stages=won`);
+  assert.equal(won.text.trim().split('\n')[1], ',94712223333,sunil,"""bro"", silva",LK', 'names with quotes and commas are escaped');
+});
