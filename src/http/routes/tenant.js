@@ -437,6 +437,41 @@ r.get(`${base}/visitors`, async (req, res) => {
         source: v.source || 'direct', source_detail: v.source_detail || null, utm_campaign: v.utm_campaign || null, landing_url: v.landing_url || null };
     }).sort((a, b) => (b.known - a.known) || ((b.online_since || 0) - (a.online_since || 0))) });
 });
+// Past visits in a period (today, this week, this month: the browser sends its own local start time), each with exactly where it came from.
+r.get(`${base}/visitors/history`, async (req, res) => {
+  const iso = (s, d) => { const t = Date.parse(String(s || '')); return Number.isFinite(t) ? new Date(t).toISOString() : d; };
+  const to = iso(req.query.to, now());
+  const from = iso(req.query.from, new Date(Date.parse(to) - 86400000).toISOString());
+  const site = req.query.website_id ? String(req.query.website_id) : null;
+  const scope = (q) => { q.where('x.org_id', req.org.id).where('x.created_at', '>=', from).where('x.created_at', '<', to).whereNot('x.source', 'bot'); if (site) q.where('x.website_id', site); return q; };
+  const LIMIT = 1000;
+  const [rows, bySource, [{ n: total }], [{ n: people }]] = await Promise.all([
+    scope(db('visits as x')).leftJoin('visitors as v', 'v.id', 'x.visitor_id').orderBy('x.created_at', 'desc').limit(LIMIT)
+      .select('x.id', 'x.visitor_id', 'x.website_id', 'x.source', 'x.source_detail', 'x.utm_campaign', 'x.landing_url', 'x.referrer', 'x.created_at',
+        'v.name', 'v.email', 'v.phone', 'v.contact_id', 'v.country', 'v.region', 'v.city', 'v.user_agent', 'v.visits', 'v.page_views', 'v.last_seen_at', 'v.banned'),
+    scope(db('visits as x')).select('x.source').count({ n: '*' }).groupBy('x.source'),
+    scope(db('visits as x')).count({ n: '*' }),
+    scope(db('visits as x')).countDistinct({ n: 'x.visitor_id' }),
+  ]);
+  const vids = [...new Set(rows.map((r) => r.visitor_id).filter(Boolean))];
+  const contactIds = [...new Set(rows.map((r) => r.contact_id).filter(Boolean))];
+  const contacts = Object.fromEntries((contactIds.length ? await db('contacts').where({ org_id: req.org.id }).whereIn('id', contactIds).select('id', 'name', 'email', 'phone') : []).map((c) => [c.id, c]));
+  const convs = vids.length ? await db('conversations').where({ org_id: req.org.id }).whereIn('visitor_id', vids).where('created_at', '>=', from).select('id', 'visitor_id', 'created_at', 'status').orderBy('created_at') : [];
+  // A chat belongs to the visit it started in: the visitor's latest visit at or before the chat.
+  const chatOf = {}; const byVisitor = {};
+  for (const r of rows) (byVisitor[r.visitor_id] ||= []).push(r);
+  for (const cv of convs) { const v = (byVisitor[cv.visitor_id] || []).find((x) => x.created_at <= cv.created_at); if (v && !chatOf[v.id]) chatOf[v.id] = cv; }
+  res.json({ from, to, total: Number(total), visitors: Number(people), limit: LIMIT,
+    sources: Object.fromEntries(bySource.map((s) => [s.source || 'direct', Number(s.n)])),
+    visits: rows.map((r) => {
+      const c = contacts[r.contact_id] || null; const phone = r.phone || c?.phone || null; const conv = chatOf[r.id];
+      return { id: r.id, visitor_id: r.visitor_id, website_id: r.website_id, at: r.created_at, source: r.source || 'direct', source_detail: r.source_detail, utm_campaign: r.utm_campaign,
+        landing_url: r.landing_url, referrer: r.referrer, name: r.name || c?.name || null, email: r.email || c?.email || null, phone, contact_id: r.contact_id || null,
+        known: !!(r.name || r.email || r.phone || c), whatsapp_url: phone ? chat.whatsappLink(phone) : null,
+        country: r.country && r.country !== '--' ? r.country : null, region: r.region || null, city: r.city || null, user_agent: r.user_agent, visits: r.visits,
+        online: r.visitor_id ? presence.isVisitorOnline(r.website_id, r.visitor_id) : false, conversation_id: conv?.id || null };
+    }) });
+});
 r.post(`${base}/visitors/:id/ban`, requireRole('manager'), async (req, res) => {
   if (!await db('visitors').where({ id: req.params.id, org_id: req.org.id }).update({ banned: req.body?.banned !== false })) throw notFound();
   res.json({ ok: true });

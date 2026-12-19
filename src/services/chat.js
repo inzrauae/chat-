@@ -99,7 +99,7 @@ export async function identifyVisitor(website, { token, url, title, referrer, us
     entry = reentry;
     if (reentry && src.internal) Object.assign(landing, { source: visitor.source || 'direct', source_detail: visitor.source_detail, utm_campaign: visitor.utm_campaign });
   }
-  if (entry && !bot) await db('visits').insert({ id: uuid(), org_id: website.org_id, website_id: website.id, visitor_id: visitor.id, ...landing, created_at: now() });
+  if (entry && !bot) await db('visits').insert({ id: uuid(), org_id: website.org_id, website_id: website.id, visitor_id: visitor.id, ...landing, referrer: (src.internal ? visitor.referrer : referrer?.slice(0, 1000)) || null, created_at: now() });
   if (name || email) await updateVisitorIdentity(visitor, { name, email });
   return { visitor: await db('visitors').where({ id: visitor.id }).first(), token: newToken || token };
 }

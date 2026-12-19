@@ -2,6 +2,7 @@
 (function () {
   const { esc, ic, api, toast, fail, modal, formModal, table, money, num, date, dt, ago, tag, stat, meter, timeChart, hbars } = UI;
   const S = { me: null, orgs: [], org: null, ent: null, member: null, socket: null, view: null, convId: null, unreadConvs: new Set(), unreadEmails: new Set(), visitors: new Map(), typing: {} };
+  const liveTab = () => (localStorage.getItem('al_v_per') || 'now') === 'now'; // Visitors page shows who is online now (live updates) or past visits
   const root = document.getElementById('root');
   const inInbox = () => S.view === 'inbox' || S.view === 'email'; // 📧 Email is the inbox filtered to email
   // Light / dark mode: the user's choice, else the operating system setting.
@@ -85,15 +86,15 @@
     s.on('typing', (t) => { if (t.conversation_id === S.convId) { const el = document.getElementById('typing'); if (el) el.textContent = t.typing ? `Visitor is typing: ${t.preview || '…'}` : ''; } });
     s.on('visitor:online', (v) => {
       const isNew = !S.visitors.has(v.visitor_id);
-      S.visitors.set(v.visitor_id, v); if (S.view === 'visitors') views.visitors(); navCounts();
+      S.visitors.set(v.visitor_id, v); if (S.view === 'visitors' && liveTab()) views.visitors(); navCounts();
       // A customer who told us who they are earlier has come back: let the team know (once per visit).
       if (v.known && v.first !== false && isNew && localStorage.getItem('al_known_alert') !== 'off') {
         const who = v.name || 'A known customer';
         chime('alert'); toast(`⭐ ${who} is on your website now`); notify(`${who} is on your website`, v.title || v.url || '');
       }
     });
-    s.on('visitor:offline', (v) => { S.visitors.delete(v.visitor_id); if (S.view === 'visitors') views.visitors(); navCounts(); });
-    s.on('visitor:page', (v) => { const x = S.visitors.get(v.visitor_id); if (x) Object.assign(x, v); if (S.view === 'visitors') views.visitors(); });
+    s.on('visitor:offline', (v) => { S.visitors.delete(v.visitor_id); if (S.view === 'visitors' && liveTab()) views.visitors(); navCounts(); });
+    s.on('visitor:page', (v) => { const x = S.visitors.get(v.visitor_id); if (x) Object.assign(x, v); if (S.view === 'visitors' && liveTab()) views.visitors(); });
     // Sales stage changed (by a teammate, or automatically): the pipeline board and the open chat's stage bar follow.
     s.on('pipeline:changed', (c) => {
       const cs = S.convStage;
@@ -654,10 +655,63 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
   const srcText = (v) => [SRC[srcKey(v.source)], v.source_detail && !/^(google ads|facebook)$/i.test(v.source_detail) ? v.source_detail : null, v.utm_campaign ? `campaign “${v.utm_campaign}”` : null].filter(Boolean).join(' · ');
   const srcTag = (v) => { const k = srcKey(v.source); const sub = [v.source_detail && v.source_detail.toLowerCase() !== SRC[k].toLowerCase() ? v.source_detail : null, v.utm_campaign].filter(Boolean).join(' · ');
     return `<span class="src" title="${esc(SRC_HELP[k])}"><i class="src-dot src-${k}"></i><span><b>${esc(SRC[k])}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</span></span>`; };
+  // Exactly where a visit came from: the referring page (google.lk, l.facebook.com, chatgpt.com, a blog post…) and the page they landed on.
+  const urlParts = (u) => { try { const x = new URL(u); return { host: x.hostname.replace(/^www\./, ''), path: x.pathname, q: x.search, app: x.protocol === 'android-app:' }; } catch { return null; } };
+  const APPS = { 'com.google.android.gm': 'Gmail app', 'com.google.android.googlequicksearchbox': 'Google app', 'com.openai.chatgpt': 'ChatGPT app', 'com.google.android.apps.bard': 'Gemini app',
+    'com.facebook.katana': 'Facebook app', 'com.facebook.orca': 'Messenger app', 'com.instagram.android': 'Instagram app', 'com.whatsapp': 'WhatsApp app', 'org.telegram.messenger': 'Telegram app', 'com.linkedin.android': 'LinkedIn app' };
+  const refShort = (u) => { const r = urlParts(u); if (!r || !r.host) return null; if (r.app) return APPS[r.host] || `${r.host} (app)`; const p = r.path && r.path !== '/' ? r.path.replace(/\/$/, '') : ''; return r.host + (p.length > 40 ? `${p.slice(0, 38)}…` : p); };
+  const pagePath = (u) => { const r = urlParts(u); if (!r) return u || ''; const keep = new URLSearchParams(r.q); [...keep.keys()].forEach((k) => { if (!/^utm_|^campaign$/.test(k)) keep.delete(k); }); const q = keep.toString(); return `${r.path || '/'}${q ? `?${q}` : ''}`; };
+  const fromTag = (v) => { const k = srcKey(v.source); const ref = refShort(v.referrer);
+    const own = ref && v.landing_url && urlParts(v.referrer)?.host === urlParts(v.landing_url)?.host; // came from another page of the same site: the source was kept from earlier
+    const exact = own ? null : ref;
+    const SOC = { facebook: 'Facebook', instagram: 'Instagram', whatsapp: 'WhatsApp', youtube: 'YouTube', tiktok: 'TikTok', linkedin: 'LinkedIn', x: 'X (Twitter)', pinterest: 'Pinterest', reddit: 'Reddit', telegram: 'Telegram', snapchat: 'Snapchat', threads: 'Threads', viber: 'Viber', line: 'LINE' };
+    const sd = k === 'social' && SOC[v.source_detail] ? (exact ? SOC[v.source_detail] : `${SOC[v.source_detail]} (opened in the app)`) : v.source_detail;
+    const det = sd && !/^google ads$/i.test(sd) && sd.toLowerCase() !== SRC[k].toLowerCase() && !(exact || '').toLowerCase().includes(sd.toLowerCase()) ? sd : null;
+    const lines = [[det, exact].filter(Boolean).join(' · ') || (k === 'direct' ? 'No referring site' : ''), v.utm_campaign ? `Campaign “${v.utm_campaign}”` : ''].filter(Boolean);
+    return `<span class="src" title="${esc([SRC_HELP[k], v.referrer && !own ? `Came from: ${v.referrer}` : null].filter(Boolean).join('\n'))}"><i class="src-dot src-${k}"></i><span><b>${esc(SRC[k])}</b>${lines.map((l) => `<small>${esc(l)}</small>`).join('')}</span></span>`; };
+  const landTag = (v) => (v.landing_url ? `<a class="vpage" href="${esc(v.landing_url)}" target="_blank" rel="noopener noreferrer" title="${esc(v.landing_url)}">${esc(pagePath(v.landing_url))}</a>` : '<span class="muted small">—</span>');
+  const device = (ua) => { if (!ua) return ''; const kind = /iPad|Tablet/i.test(ua) ? 'Tablet' : /Mobi|Android|iPhone/i.test(ua) ? 'Mobile' : 'Computer';
+    const os = /Windows/.test(ua) ? 'Windows' : /iPhone|iPad|iOS/.test(ua) ? 'iPhone' : /Android/.test(ua) ? 'Android' : /Mac OS X|Macintosh/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : '';
+    const br = /FBAN|FBAV|FB_IAB/.test(ua) ? 'Facebook app' : /Instagram/.test(ua) ? 'Instagram app' : /Edg\//.test(ua) ? 'Edge' : /OPR\/|Opera/.test(ua) ? 'Opera' : /SamsungBrowser/.test(ua) ? 'Samsung Internet' : /Firefox|FxiOS/.test(ua) ? 'Firefox' : /Chrome|CriOS/.test(ua) ? 'Chrome' : /Safari/.test(ua) ? 'Safari' : '';
+    return `<span class="small">${esc(kind)}<br><span class="muted">${esc([os, br].filter(Boolean).join(' · '))}</span></span>`; };
+  // Period tabs: live now, or the visits of today / this week / this month (from local midnight, Monday, the 1st).
+  const V_PERIODS = [['now', 'Online now'], ['today', 'Today'], ['week', 'This week'], ['month', 'This month']];
+  const periodStart = (p) => { const d = new Date(); d.setHours(0, 0, 0, 0); if (p === 'week') d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); if (p === 'month') d.setDate(1); return d; };
+  const vTabs = (per) => `<div class="chips vper" role="tablist" aria-label="Period">${V_PERIODS.map(([k, l]) => `<button role="tab" data-per="${k}" class="${per === k ? 'on' : ''}" aria-selected="${per === k}">${l}</button>`).join('')}</div>`;
+  const bindTabs = () => document.querySelectorAll('[data-per]').forEach((b) => b.onclick = () => { localStorage.setItem('al_v_per', b.dataset.per); S.vSrc = null; views.visitors(); });
+
+  async function visitorHistory(per) {
+    const site = localStorage.getItem('al_v_site') || '';
+    const from = periodStart(per);
+    const [d, sitesList] = await Promise.all([api(O(`/visitors/history?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(new Date(Date.now() + 60000).toISOString())}${site ? `&website_id=${site}` : ''}`)), api(O('/websites')).then((r) => r.websites)]);
+    if (S.view !== 'visitors' || (localStorage.getItem('al_v_per') || 'now') !== per) return;
+    const sites = Object.fromEntries(sitesList.map((w) => [w.id, w.name]));
+    const pick = S.vSrc && d.sources[S.vSrc] ? S.vSrc : null;
+    const list = pick ? d.visits.filter((v) => srcKey(v.source) === pick) : d.visits;
+    const total = d.total || 0;
+    const chips = Object.keys(SRC).filter((k) => d.sources[k]).map((k) => `<button class="src-chip ${pick === k ? 'on' : ''}" data-src="${k}" title="${esc(SRC_HELP[k])}"><i class="src-dot src-${k}"></i>${esc(SRC[k])} <b>${num(d.sources[k])}</b><span class="muted">${Math.round((d.sources[k] / total) * 100)}%</span></button>`).join('');
+    const when = (v) => { const t = new Date(v.at); const time = t.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      return per === 'today' ? time : `<span class="nowrap">${t.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}</span><br><span class="muted small">${time}</span>`; };
+    const who = (v) => `<div class="vname">${avatar(v.name || v.email || v.phone || 'Visitor', { online: v.online, cls: 'sm' })}<div class="who"><b>${esc(v.name || v.email || v.phone || `Visitor ${String(v.visitor_id || v.id).slice(0, 6)}`)}</b><span>${v.known ? esc([v.phone, v.email && v.email !== v.name ? v.email : null].filter(Boolean).join(' · ') || 'Known customer') : v.visits > 1 ? `Returning · ${num(v.visits)} visits` : 'New visitor'}${v.online ? ' · <b class="ok-txt">online now</b>' : ''}</span></div></div>`;
+    const chatCell = (v) => [v.conversation_id ? `<a class="btn ghost sm" href="#/inbox/${v.conversation_id}">${ic('chat', 14)}Chat</a>` : '', v.whatsapp_url ? `<a class="btn sm wa" href="${esc(v.whatsapp_url)}" target="_blank" rel="noopener" title="Message ${esc(v.phone)} on WhatsApp">${ic('whatsapp', 14)}</a>` : '', v.contact_id ? `<a class="btn ghost sm" href="#/contacts/${v.contact_id}" title="Open CRM contact">${ic('user', 14)}</a>` : ''].join(' ');
+    const label = V_PERIODS.find(([k]) => k === per)[1].toLowerCase();
+    shell(`<div class="row"><h1>Visitors</h1><span class="right muted">${num(total)} visit${total === 1 ? '' : 's'} · ${num(d.visitors)} visitor${d.visitors === 1 ? '' : 's'} ${esc(label)}</span></div>
+<div class="row vfilter" style="margin-bottom:12px">${vTabs(per)}${sitesList.length > 1 ? `<select id="vsite" style="width:auto">${[['', 'All websites'], ...sitesList.map((w) => [w.id, w.name])].map(([v, l]) => `<option value="${esc(v)}" ${v === site ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>` : ''}</div>
+${chips ? `<div class="src-chips" aria-label="Visits by source">${chips}${pick ? '<button class="src-chip" data-src="">Show all</button>' : ''}</div>` : ''}
+${table([['When', when], ['Visitor', who], ['Came from', fromTag], ['Landed on', landTag], ['Location', placeTag], ['Device', (v) => device(v.user_agent)], ...(sitesList.length > 1 && !site ? [['Website', (v) => esc(sites[v.website_id] || '')]] : []), ['', chatCell]], list,
+      { empty: `No visits ${label} yet.` })}
+${d.total > d.visits.length ? `<p class="muted small">Showing the latest ${num(d.visits.length)} of ${num(d.total)} visits. The source counts above include all of them.</p>` : ''}
+<p class="muted small"><b>Came from</b> shows the exact website or app that sent the visitor. <b>Direct</b> means they typed your address, used a bookmark, or the app hid where they came from. Google's AI answers count as Organic search, because Google sends those visitors from google.com.</p>`);
+    bindTabs();
+    const vs = document.getElementById('vsite'); if (vs) vs.onchange = () => { localStorage.setItem('al_v_site', vs.value); views.visitors(); };
+    document.querySelectorAll('[data-src]').forEach((b) => b.onclick = () => { S.vSrc = b.dataset.src && b.dataset.src !== pick ? b.dataset.src : null; visitorHistory(per); });
+  }
 
   views.visitors = async () => {
+    const per = localStorage.getItem('al_v_per') || 'now';
+    if (per !== 'now') return visitorHistory(per);
     const d = await api(O('/visitors'));
-    if (S.view !== 'visitors') return; // left the page while loading
+    if (S.view !== 'visitors' || (localStorage.getItem('al_v_per') || 'now') !== 'now') return; // left the page while loading
     const sites = Object.fromEntries((await api(O('/websites'))).websites.map((w) => [w.id, w.name]));
     d.visitors.forEach((v) => { if (!S.visitors.has(v.id)) S.visitors.set(v.id, { visitor_id: v.id }); });
     const onlyKnown = localStorage.getItem('al_v_known') === '1';
@@ -670,13 +724,14 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
     const badges = (v) => [v.known ? `<span class="tag known">${ic('star', 12)}Known</span>` : '', v.chats ? `<span class="tag" title="Last chat ${esc(dt(v.last_chat_at))}">${ic('history', 12)}${num(v.chats)} chat${v.chats === 1 ? '' : 's'}</span>` : ''].join(' ');
     const acts = (v) => `<div class="vacts">${v.open_conversation_id ? `<a class="btn ghost sm" href="#/inbox/${v.open_conversation_id}">${ic('chat', 14)}Open chat</a>` : `<button class="btn sm" data-inv="${v.id}">${ic('chat', 14)}Invite to chat</button>`}${v.whatsapp_url ? `<a class="btn sm wa" href="${esc(v.whatsapp_url)}" target="_blank" rel="noopener" title="Message ${esc(v.phone)} on WhatsApp">${ic('whatsapp', 14)}WhatsApp</a>` : ''}${v.email ? `<a class="btn ghost sm" href="mailto:${esc(v.email)}" title="Email ${esc(v.email)}">${ic('mail', 14)}</a>` : ''}${v.contact_id ? `<a class="btn ghost sm" href="#/contacts/${v.contact_id}" title="Open CRM contact">${ic('user', 14)}</a>` : ''}</div>`;
     shell(`<div class="row"><h1>Live visitors</h1><span class="right muted">${d.visitors.length} online${known ? ` · ${known} known` : ''}${d.limit !== null ? ` · plan tracks up to ${num(d.limit)} concurrently` : ''}</span></div>
-<div class="row vfilter" style="margin-bottom:12px"><label class="inline small" style="margin:0"><input type="checkbox" id="vk" ${onlyKnown ? 'checked' : ''}> Known customers only</label><label class="inline small" style="margin:0"><input type="checkbox" id="va" ${alertsOn ? 'checked' : ''}> Sound when a known customer arrives</label></div>
+<div class="row vfilter" style="margin-bottom:12px">${vTabs('now')}<label class="inline small" style="margin:0"><input type="checkbox" id="vk" ${onlyKnown ? 'checked' : ''}> Known customers only</label><label class="inline small" style="margin:0"><input type="checkbox" id="va" ${alertsOn ? 'checked' : ''}> Sound when a known customer arrives</label></div>
 ${srcSummary(d.visitors)}
-${table([['Visitor', who], ['', badges], ['Came from', srcTag], ['Location', placeTag], ['Website', (v) => esc(sites[v.website_id] || '')], ['Current page', (v) => `<span class="vpage" title="${esc(v.current_url)}">${esc(v.current_title || (v.current_url || '').replace(/^https?:\/\/(www\.)?/, '').replace(/[?#].*$/, '') || '')}</span>`],
+${table([['Visitor', who], ['', badges], ['Came from', fromTag], ['Landed on', landTag], ['Location', placeTag], ['Device', (v) => device(v.user_agent)], ['Website', (v) => esc(sites[v.website_id] || '')], ['Current page', (v) => `<span class="vpage" title="${esc(v.current_url)}">${esc(v.current_title || (v.current_url || '').replace(/^https?:\/\/(www\.)?/, '').replace(/[?#].*$/, '') || '')}</span>`],
       ['Pages', 'page_views'], ['Online', (v) => ago(v.online_since ? new Date(v.online_since).toISOString() : null)], ['', acts]], list,
       { empty: onlyKnown && d.visitors.length ? 'None of the visitors online right now are known customers. Visitors become known when they share their name, email or WhatsApp number in the chat.' : 'No visitors are on your websites right now. This list updates in real time.' })}
 <p class="muted small">Location is approximate, from the visitor's internet address (<a href="https://db-ip.com" target="_blank" rel="noopener">IP Geolocation by DB-IP</a>).</p>
 <p class="muted small">Visitors become <b>known</b> when they share their name, email or WhatsApp number in the chat. Anonymous visitors can only be reached with <b>Invite to chat</b> while they are on your website.</p>`);
+    bindTabs();
     document.getElementById('vk').onchange = (e) => { localStorage.setItem('al_v_known', e.target.checked ? '1' : '0'); views.visitors(); };
     document.getElementById('va').onchange = (e) => { localStorage.setItem('al_known_alert', e.target.checked ? 'on' : 'off'); toast(e.target.checked ? 'You will hear a sound when a known customer arrives' : 'Known-customer sound off'); };
     document.querySelectorAll('[data-inv]').forEach((b) => b.onclick = () => formModal('Send a proactive invitation', [{ name: 'message', label: 'Message', type: 'textarea', value: 'Hi! 👋 Can we help you with anything?' }], (x) => api(O(`/visitors/${b.dataset.inv}/invite`), { method: 'POST', body: x }).then(() => toast('Invitation sent')), 'Send'));

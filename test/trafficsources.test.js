@@ -92,3 +92,26 @@ test('AI assistants: visits recorded earlier as organic move to the AI source, w
   assert.equal((await db('conversations').where({ id: 'c-a' }).first()).source, 'ai');
   assert.equal((await db('conversations').where({ id: 'c-b' }).first()).source, 'organic');
 });
+
+test('visitors history: visits of a period with the exact referring page, landing page and the chat they started', async () => {
+  const t = await newTenant('History');
+  const site = (await addWebsite(t, 'history.lk')).body.website;
+  const session = (body) => c.request.post(`/widget/v1/${site.widget_key}/session`).send(body);
+  const g = await session({ url: 'https://history.lk/pricing?utm_campaign=dec', referrer: 'https://www.google.lk/' });
+  await session({ url: 'https://history.lk/', referrer: 'https://chatgpt.com/' });
+  await session({ url: 'https://history.lk/', referrer: '' });
+  assert.equal((await c.request.post(`/widget/v1/${site.widget_key}/messages`).set('x-visitor-token', g.body.visitor_token).send({ body: 'Hi' })).status, 201);
+
+  const from = new Date(Date.now() - 3600000).toISOString();
+  const r = await t.api('get', `/visitors/history?from=${encodeURIComponent(from)}`);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.total, 3); assert.equal(r.body.visitors, 3);
+  assert.deepEqual(r.body.sources, { organic: 1, ai: 1, direct: 1 });
+  const google = r.body.visits.find((v) => v.source === 'organic');
+  assert.equal(google.referrer, 'https://www.google.lk/'); assert.equal(google.landing_url, 'https://history.lk/pricing?utm_campaign=dec');
+  assert.ok(google.conversation_id, 'the chat is linked to the visit it started in');
+  assert.equal(r.body.visits.find((v) => v.source === 'ai').source_detail, 'ChatGPT');
+  // Another period, another website: nothing.
+  assert.equal((await t.api('get', `/visitors/history?from=${encodeURIComponent(new Date(Date.now() + 3600000).toISOString())}&to=${encodeURIComponent(new Date(Date.now() + 7200000).toISOString())}`)).body.total, 0);
+  assert.equal((await t.api('get', `/visitors/history?from=${encodeURIComponent(from)}&website_id=none`)).body.total, 0);
+});
