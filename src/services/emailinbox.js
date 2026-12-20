@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { footerTransport } from '../lib/email-footer.js';
 import { config } from '../config.js';
 import { db, toJson, fromJson, now } from '../db/index.js';
 import { uuid } from '../lib/crypto.js';
@@ -69,16 +70,16 @@ async function imapClient(c, extra = {}) {
   });
 }
 export async function smtpTransport(c) {
-  if (config.isTest) return { sendMail: async (m) => { const err = testHooks.fail?.(m); if (err) throw err; testOutbox.push(m); return { messageId: m.messageId }; }, verify: async () => true };
+  if (config.isTest) return footerTransport({ sendMail: async (m) => { const err = testHooks.fail?.(m); if (err) throw err; testOutbox.push(m); return { messageId: m.messageId }; }, verify: async () => true });
   const nodemailer = (await import('nodemailer')).default;
   const port = Number(c.smtp_port);
   const { address } = await resolveHost(c.smtp_host, port);
-  return nodemailer.createTransport({
+  return footerTransport(nodemailer.createTransport({
     host: address, port, secure: port === 465, requireTLS: port === 587,
     auth: { user: c.username, pass: decryptSecret(c.password_enc) || '' },
     tls: { servername: c.smtp_host, rejectUnauthorized: !c.allow_invalid_cert },
     name: c.email.split('@')[1], connectionTimeout: 15000, greetingTimeout: 10000, socketTimeout: 30000,
-  });
+  }));
 }
 
 /** Log in to IMAP and SMTP, then set the starting point for importing mail. */

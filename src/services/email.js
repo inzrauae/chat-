@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { addEmailFooter } from '../lib/email-footer.js';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import { config } from '../config.js';
@@ -126,10 +127,10 @@ export async function sendOrgMail(orgId, { to, subject, text, html, replyTo }) {
   const s = await activeConfig(orgId); if (!s) return false;
   const { c } = s;
   try {
-    await (await transportFor(c)).sendMail({
+    await (await transportFor(c)).sendMail(addEmailFooter({
       from: c.from_name ? { name: c.from_name, address: c.from_email } : c.from_email,
       to, subject, text, html, replyTo: replyTo || c.reply_to || undefined,
-    });
+    }));
     if (c.last_error) await db('integrations').where({ id: s.id }).update({ config: toJson({ ...c, last_error: null }) });
     return true;
   } catch (e) { await recordError(s.id, e); throw Object.assign(new Error(friendly(e)), { cause: e }); }

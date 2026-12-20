@@ -1,4 +1,5 @@
 import { config } from '../config.js';
+import { addEmailFooter } from './email-footer.js';
 
 /** Mail adapter. `console` driver keeps an in-memory outbox (used by tests and dev). */
 export const outbox = [];
@@ -14,6 +15,7 @@ async function smtp() {
 
 export async function sendMail({ to, subject, text, html }) {
   const msg = { from: config.mail.from, to, subject, text, html: html || `<pre style="font-family:inherit">${escapeHtml(text)}</pre>` };
+  addEmailFooter(msg);
   if (config.mail.driver === 'smtp' && config.mail.smtpUrl) {
     await (await smtp()).sendMail(msg);
   } else {
