@@ -1371,13 +1371,13 @@ ${err ? `<div class="card"><p class="err">${esc(err)}</p></div>` : table([['Name
    * Who gets it: Website / Lead stage / Came from buttons (with how many each gives), tags, and the list of people to untick.
    * `path` is the audience endpoint; `key` is 'phone' or 'email'. Returns { filters(), people(), onChange(fn) }.
    */
-  async function audiencePicker(box, path, key) {
-    const sites = (await siteOpts()).filter(([v]) => v);
-    box.innerHTML = `<fieldset class="aud"><legend>Who gets it</legend><p class="muted small">Pick filters, nothing picked = everyone with ${key === 'phone' ? 'a phone number' : 'an email address'}.</p>
+  async function audiencePicker(box, path, key, { contact_ids: only, label } = {}) {
+    const sites = only ? [] : (await siteOpts()).filter(([v]) => v);
+    box.innerHTML = `<fieldset class="aud"><legend>Who gets it</legend>${only ? `<p class="small">${ic('search', 14)} <b>${esc(label || 'Chosen businesses')}</b>: only these get it. Untick anyone below to leave them out.</p><input data-tags type="hidden" value="">` : `<p class="muted small">Pick filters, nothing picked = everyone with ${key === 'phone' ? 'a phone number' : 'an email address'}.</p>
 ${sites.length > 1 ? `<div class="aud-row"><span>Website</span><div class="aud-chips" data-k="website_ids">${sites.map(([v, l]) => `<button type="button" data-v="${esc(v)}">${esc(l)}</button>`).join('')}</div></div>` : ''}
 <div class="aud-row"><span>Lead stage</span><div class="aud-chips" data-k="stages">${STAGES.map(([v, l]) => `<button type="button" data-v="${v}">${esc(l)}</button>`).join('')}</div></div>
 <div class="aud-row"><span>Came from</span><div class="aud-chips" data-k="sources">${Object.entries(SRC).map(([v, l]) => `<button type="button" data-v="${v}"><i class="src-dot src-${v}"></i>${esc(l)}</button>`).join('')}</div></div>
-<label>Tags <span class="muted small" style="font-weight:400">(optional, comma separated)</span><input data-tags placeholder="pos customers, vip"></label>
+<label>Tags <span class="muted small" style="font-weight:400">(optional, comma separated)</span><input data-tags placeholder="pos customers, vip"></label>`}
 <p class="small" data-count>Counting contacts…</p>
 <details data-list hidden><summary>See the ${key === 'phone' ? 'numbers' : 'addresses'} and untick anyone you don't want to message</summary><div class="aud-tools"><button type="button" class="btn ghost sm" data-tick="all">Tick all</button><button type="button" class="btn ghost sm" data-tick="none">Untick all</button></div><div class="aud-list"></div></details></fieldset>`;
     const FIELD = { website_ids: 'website_id', stages: 'stage', sources: 'source' };
@@ -1399,8 +1399,9 @@ ${sites.length > 1 ? `<div class="aud-row"><span>Website</span><div class="aud-c
       list.querySelectorAll('input[data-id]').forEach((i) => i.onchange = () => { if (i.checked) excluded.delete(i.dataset.id); else excluded.add(i.dataset.id); draw(); listeners.forEach((f) => f()); });
     };
     let t; const load = () => { clearTimeout(t); t = setTimeout(async () => {
-      const f = { website_ids: picked('website_ids'), stages: picked('stages'), sources: picked('sources'), tags: tags() };
-      const [r, all] = await Promise.all([api(O(path), { method: 'POST', body: f }).catch(() => null), tags().join(',') === poolTags ? null : api(O(path), { method: 'POST', body: { tags: tags() } }).catch(() => null)]);
+      const ids = only ? { contact_ids: only } : {};
+      const f = { website_ids: picked('website_ids'), stages: picked('stages'), sources: picked('sources'), tags: tags(), ...ids };
+      const [r, all] = await Promise.all([api(O(path), { method: 'POST', body: f }).catch(() => null), tags().join(',') === poolTags ? null : api(O(path), { method: 'POST', body: { tags: tags(), ...ids } }).catch(() => null)]);
       if (!r || !box.isConnected) return;
       if (all) { pool = all.people || []; poolTags = tags().join(','); }
       people = r.people || []; draw(); listeners.forEach((fn) => fn());
@@ -1409,9 +1410,9 @@ ${sites.length > 1 ? `<div class="aud-row"><span>Website</span><div class="aud-c
     box.querySelector('[data-tags]').oninput = load;
     box.querySelectorAll('[data-tick]').forEach((b) => b.onclick = () => { if (b.dataset.tick === 'all') excluded.clear(); else people.forEach((p) => excluded.add(p.id)); draw(); listeners.forEach((f) => f()); });
     load();
-    return { filters: () => ({ website_ids: picked('website_ids'), stages: picked('stages'), sources: picked('sources'), tags: tags(), exclude: [...excluded] }), count: () => chosen().length, onChange: (fn) => listeners.push(fn) };
+    return { filters: () => ({ website_ids: picked('website_ids'), stages: picked('stages'), sources: picked('sources'), tags: tags(), exclude: [...excluded], ...(only ? { contact_ids: only } : {}) }), count: () => chosen().length, onChange: (fn) => listeners.push(fn) };
   }
-  const audWords = (a = {}, siteNames = {}) => [(a.website_ids || []).map((id) => siteNames[id] || 'website').join(', '), (a.stages || []).map(stageName).join(', '), (a.sources || []).map((s) => SRC[s] || s).join(', '),
+  const audWords = (a = {}, siteNames = {}) => [(a.contact_ids || []).length ? `${num(a.contact_ids.length)} chosen contacts (Lead finder)` : '', (a.website_ids || []).map((id) => siteNames[id] || 'website').join(', '), (a.stages || []).map(stageName).join(', '), (a.sources || []).map((s) => SRC[s] || s).join(', '),
     (a.tags || []).length ? `tags: ${a.tags.join(', ')}` : '', (a.exclude || []).length ? `${num(a.exclude.length)} left out` : ''].filter(Boolean).join(' · ') || 'Everyone';
 
   views.smscampaigns = async () => {
@@ -1503,7 +1504,7 @@ ${senders.length ? `<form id="smsf"><div class="grid g2"><label>Campaign name<in
 <span class="right"></span><button class="btn ghost sm" id="lf-csv">${ic('download', 14)}CSV</button></div>
 <div class="row" style="gap:8px;margin:10px 0"><label class="inline small"><input type="checkbox" id="lf-all"> Tick all</label><span class="muted small" id="lf-n"></span><span class="right"></span>
 <select id="lf-site" style="width:auto;max-width:220px" title="Website the new contacts belong to">${sites.map(([v, l]) => `<option value="${v}">${v ? esc(l) : 'No website'}</option>`).join('')}</select>
-<button class="btn sm" id="lf-add">${ic('users', 14)}Add to contacts</button><button class="btn ghost sm" id="lf-ign">Ignore</button></div>
+<button class="btn sm" id="lf-mail">${ic('mail', 14)}Email campaign</button><button class="btn ghost sm" id="lf-add">${ic('users', 14)}Add to contacts</button><button class="btn ghost sm" id="lf-ign">Ignore</button></div>
 <div id="lf-list"><p class="muted">Loading…</p></div></div>`);
     let rows = [];
     const picked = () => [...document.querySelectorAll('#lf-list input[data-id]:checked')].map((c) => c.dataset.id);
@@ -1549,6 +1550,24 @@ ${senders.length ? `<form id="smsf"><div class="grid g2"><label>Campaign name<in
       try { const r = await api(O('/lead-finder/leads/add'), { method: 'POST', body: { ids, website_id: document.getElementById('lf-site').value || null } });
         toast(`${num(r.added)} added to contacts${r.linked ? ` · ${num(r.linked)} were already there` : ''}`); views.leadfinder(); } catch (x) { fail(x); }
     };
+    document.getElementById('lf-mail').onclick = async (e) => {
+      let ids = picked();
+      if (!ids.length) {
+        ids = rows.filter((l) => l.status !== 'ignored' && (l.emails || []).length).map((l) => l.id);
+        if (!ids.length) return toast('No business shown here has an email address yet');
+        if (!confirm(`Nothing is ticked. Email all ${num(ids.length)} businesses shown that have an email address?`)) return;
+      }
+      e.target.disabled = true;
+      try {
+        const [r, ec] = await Promise.all([api(O('/lead-finder/leads/email'), { method: 'POST', body: { ids, website_id: document.getElementById('lf-site').value || null } }), api(O('/email-campaigns'))]);
+        if (!ec.mailboxes.length) { toast('Connect a mailbox first (Integrations → Email inboxes)'); e.target.disabled = false; return; }
+        if (!r.contact_ids.length) { toast('None of these businesses could be added'); e.target.disabled = false; return; }
+        const s = d.searches.find((x) => x.id === lfState.search_id);
+        S.emailPreset = { contact_ids: r.contact_ids, label: `${num(r.contact_ids.length)} businesses from Lead finder${s ? ` (${s.category_label} · ${s.area_label})` : ''}`, name: s ? `${s.category_label} · ${s.area_label}` : 'Lead finder businesses' };
+        if (r.without_email) toast(`${num(r.without_email)} ticked business${r.without_email === 1 ? ' has' : 'es have'} no email address and ${r.without_email === 1 ? 'was' : 'were'} left out`);
+        location.hash = '#/emailcampaigns';
+      } catch (x) { e.target.disabled = false; fail(x); }
+    };
     document.getElementById('lf-ign').onclick = async () => { const ids = picked(); if (!ids.length) return toast('Tick the businesses to ignore');
       try { await api(O('/lead-finder/leads/ignore'), { method: 'POST', body: { ids } }); load(); } catch (x) { fail(x); } };
     document.getElementById('lf-csv').onclick = () => {
@@ -1579,22 +1598,24 @@ ${table([['Campaign', (c) => `<a href="#/emailcampaigns/${c.id}"><b>${esc(c.name
         c.status !== 'sending' ? `<button class="btn ghost sm" data-del="${c.id}">Delete</button>` : ''].join(' ')]], d.items, { empty: 'No email campaigns yet.' })}
 <p class="muted small">Emails go out in the background at each campaign's pace, so your mail server does not block your address. Every email has an unsubscribe link; people who unsubscribe are never emailed again.</p>`);
     document.getElementById('ec-new').onclick = () => emailCampaignModal(d.mailboxes);
+    if (S.emailPreset) { const p = S.emailPreset; S.emailPreset = null; emailCampaignModal(d.mailboxes, p); }
     document.querySelectorAll('[data-act]').forEach((b) => b.onclick = () => api(O(`/email-campaigns/${b.dataset.id}/${b.dataset.act}`), { method: 'POST' }).then(() => views.emailcampaigns()).catch(fail));
     document.querySelectorAll('[data-del]').forEach((b) => b.onclick = () => { if (confirm('Delete this campaign and its report?')) api(O(`/email-campaigns/${b.dataset.del}`), { method: 'DELETE' }).then(() => views.emailcampaigns()).catch(fail); });
   };
-  function emailCampaignModal(mailboxes) {
-    modal('New email campaign', `<form id="ecf">
+  function emailCampaignModal(mailboxes, preset = null) {
+    modal(preset ? 'Email campaign to Lead finder businesses' : 'New email campaign', `<form id="ecf">
 <div class="grid g2"><label>Campaign name<input name="name" placeholder="Year-end offer"></label>
 <label>Send from<select name="mailbox_id">${mailboxes.map((m) => `<option value="${m.id}">${esc(m.display_name ? `${m.display_name} <${m.email}>` : m.email)}</option>`).join('')}</select></label></div>
 <label>Subject<input name="subject" required maxlength="300" placeholder="Hi {name}, our year-end offer is here 🎉"></label>
-<label>Message<textarea name="body" rows="9" required placeholder="Hi {name},&#10;&#10;…&#10;&#10;Thank you!"></textarea><span class="muted small" style="font-weight:400">{name} = the customer's first name. A blank line starts a new paragraph, *text* is bold, links work. An unsubscribe link is added at the bottom.</span></label>
+<label>Message<textarea name="body" rows="9" required placeholder="${preset ? 'Dear {business} team,' : 'Hi {name},'}&#10;&#10;…&#10;&#10;Thank you!"></textarea><span class="muted small" style="font-weight:400">{name} = the customer's first name, {business} = the full business name. A blank line starts a new paragraph, *text* is bold, links work. An unsubscribe link is added at the bottom.</span></label>
 <div class="row" style="gap:8px;align-items:flex-end"><label style="flex:1;margin:0">Send a test to<input name="test_to" type="email" placeholder="you@example.com"></label><button type="button" class="btn ghost" id="ec-test">Send test</button></div>
 <div id="ec-aud" style="margin-top:12px"></div>
 <label>Sending pace<select name="per_hour">${[[50, '50 per hour (safest)'], [100, '100 per hour (recommended)'], [200, '200 per hour'], [300, '300 per hour'], [500, '500 per hour (only if your mail server allows it)']].map(([v, l]) => `<option value="${v}" ${v === 100 ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="muted small" style="font-weight:400">Most hosting mail servers block more than a few hundred emails an hour.</span></label>
-<label class="inline"><input type="checkbox" name="consent" required> These customers agreed to receive emails from us</label>
+<label class="inline"><input type="checkbox" name="consent" required> ${preset ? 'I am emailing these businesses at the address they publish on their own website, about something relevant to their business' : 'These customers agreed to receive emails from us'}</label>
 <div class="row"><button class="btn" name="go" value="start">${ic('send', 16)}Start sending</button> <button class="btn ghost" name="go" value="draft">Save as draft</button></div></form>`, async (body, close) => {
       const f = body.querySelector('#ecf');
-      const aud = await audiencePicker(body.querySelector('#ec-aud'), '/email-campaigns/audience', 'email');
+      if (preset) { f.name.value = preset.name || ''; f.subject.placeholder = 'A better way to run {business}'; }
+      const aud = await audiencePicker(body.querySelector('#ec-aud'), '/email-campaigns/audience', 'email', preset || {});
       const msg = () => ({ mailbox_id: f.mailbox_id.value, subject: f.subject.value.trim(), body: f.body.value.trim() });
       body.querySelector('#ec-test').onclick = async (e) => {
         if (!f.subject.value.trim() || !f.body.value.trim()) return toast('Write the subject and message first');

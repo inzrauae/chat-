@@ -871,13 +871,14 @@ r.post(`${base}/sms/campaigns`, requireRole('manager'), async (req, res) => {
   res.status(201).json(await smsCampaigns.send(req.org.id, b, req.user));
 });
 // Email marketing campaigns from a connected mailbox.
+const emailAud = { ...audFilters, contact_ids: z.array(z.string().max(36)).max(5000).optional() };
 const emailCampaignSchema = z.object({ name: z.string().max(200).optional(), mailbox_id: z.string().min(1).max(36), subject: z.string().min(1).max(300), body: z.string().min(1).max(20000),
-  per_hour: z.number().int().min(10).max(1000).optional(), start: z.boolean().optional(), ...audFilters });
+  per_hour: z.number().int().min(10).max(1000).optional(), start: z.boolean().optional(), ...emailAud });
 r.get(`${base}/email-campaigns`, requireRole('manager'), async (req, res) => res.json({ items: await emailCampaigns.listCampaigns(req.org.id),
   mailboxes: (await mailboxes.listMailboxes(req.org.id)).filter((m) => m.is_active).map((m) => ({ id: m.id, email: m.email, display_name: m.display_name || null, website_name: m.website_name })) }));
 r.get(`${base}/email-campaigns/:id`, requireRole('manager'), async (req, res) => res.json(await emailCampaigns.getCampaign(req.org.id, req.params.id)));
 r.post(`${base}/email-campaigns/audience`, requireRole('manager'), async (req, res) => {
-  const people = await emailCampaigns.buildAudience(req.org.id, validate(z.object(audFilters), req.body));
+  const people = await emailCampaigns.buildAudience(req.org.id, validate(z.object(emailAud), req.body));
   res.json({ count: people.length, people: audiencePeople(people, await siteNamesOf(req.org.id), 'email') });
 });
 r.post(`${base}/email-campaigns/test`, requireRole('manager'), async (req, res) => res.json(await emailCampaigns.sendTest(req.org.id,
@@ -901,6 +902,16 @@ r.post(`${base}/lead-finder/leads/:action(add|ignore|restore)`, requireRole('man
   if (req.params.action !== 'add') return res.json(await leadFinder.setLeadStatus(req.org.id, b.ids, req.params.action === 'ignore' ? 'ignored' : 'new'));
   if (b.website_id) await owned(req.org.id, 'websites', b.website_id, 'website');
   res.json(await leadFinder.addToContacts(req.org.id, b.ids, { website_id: b.website_id || null }));
+});
+// Lead finder → email campaign: the ticked businesses that have an email become contacts; their contact ids are the campaign's audience.
+r.post(`${base}/lead-finder/leads/email`, requireRole('manager'), async (req, res) => {
+  const b = validate(z.object({ ids: z.array(z.string().max(36)).min(1).max(1000), website_id: z.string().max(36).optional().nullable() }), req.body);
+  if (b.website_id) await owned(req.org.id, 'websites', b.website_id, 'website');
+  const withEmail = (await db('found_leads').where({ org_id: req.org.id }).whereIn('id', b.ids).whereNotNull('emails').where('emails', '<>', '[]').select('id')).map((l) => l.id);
+  if (!withEmail.length) throw new AppError(400, 'no_email', 'None of the ticked businesses has an email address yet.');
+  const r = await leadFinder.addToContacts(req.org.id, withEmail, { website_id: b.website_id || null });
+  const contactIds = [...new Set((await db('found_leads').where({ org_id: req.org.id }).whereIn('id', withEmail).whereNotNull('contact_id').select('contact_id')).map((l) => l.contact_id))];
+  res.json({ ...r, contact_ids: contactIds, without_email: b.ids.length - withEmail.length });
 });
 r.get(`${base}/wa-templates`, requireRole('manager'), async (req, res) => res.json({ items: await wacampaigns.listTemplates(req.org.id, String(req.query.integration_id || '')) }));
 r.post(`${base}/wa-templates`, requireRole('manager'), requireFeature('whatsapp'), async (req, res) => res.status(201).json(await wacampaigns.createTemplate(req.org.id, validate(templateSchema, req.body), req.user)));

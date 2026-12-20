@@ -31,10 +31,16 @@ export async function unsubscribe(token) {
 }
 
 // ------------------------------------------------------------------ audience
+/** The usual filters, plus contact_ids: only these contacts (e.g. the businesses picked in Lead finder). */
+export function normalizeEmailAudience(input = {}) {
+  const ids = [...new Set((Array.isArray(input.contact_ids) ? input.contact_ids : []).map((x) => String(x).trim()).filter(Boolean))].slice(0, 5000);
+  return { ...normalizeAudience(input), ...(ids.length ? { contact_ids: ids } : {}) };
+}
 /** Contacts with an email address matching the filters, who have not unsubscribed. One entry per address. */
 export async function buildAudience(orgId, input = {}) {
-  const a = normalizeAudience(input);
+  const a = normalizeEmailAudience(input);
   const q = db('contacts').where({ org_id: orgId }).whereNotNull('email').where('email', '!=', '');
+  if (a.contact_ids) q.whereIn('id', a.contact_ids);
   if (a.website_ids.length) q.whereIn('website_id', a.website_ids);
   if (a.stages.length) q.whereIn(db.raw("coalesce(stage, 'new')"), a.stages);
   if (a.sources.length) q.whereIn(db.raw("coalesce(source, 'direct')"), a.sources);
@@ -54,7 +60,7 @@ export async function buildAudience(orgId, input = {}) {
 // ------------------------------------------------------------------ the email
 const esc = (s) => String(s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 const firstName = (n) => String(n || '').trim().split(/\s+/)[0] || '';
-export const fill = (text, r) => String(text || '').replace(/\{name\}/g, firstName(r.name) || 'there').replace(/ +([!,.?])/g, '$1');
+export const fill = (text, r) => String(text || '').replace(/\{business\}/g, String(r.name || '').trim() || 'there').replace(/\{name\}/g, firstName(r.name) || 'there').replace(/ +([!,.?])/g, '$1');
 /** Text and HTML versions: paragraphs, links and *bold* as in WhatsApp, with the unsubscribe footer. */
 export function buildMail(c, mailbox, brand, r) {
   const body = fill(c.body, r); const unsub = unsubscribeUrl(c.org_id, r.email);
@@ -113,7 +119,7 @@ export async function createCampaign(orgId, input, actor) {
   const m = cleanInput(input);
   if (!(await sender(orgId, input.mailbox_id))) throw badRequest('Choose the mailbox to send from.');
   const perHour = Math.min(Math.max(Number(input.per_hour) || 100, 10), 1000);
-  const aud = normalizeAudience(input);
+  const aud = normalizeEmailAudience(input);
   const c = { id: uuid(), org_id: orgId, mailbox_id: input.mailbox_id, name: m.name || m.subject.replace(/\{name\}[,!]?\s*/g, '').trim().slice(0, 200) || 'Email campaign', subject: m.subject, body: m.body, audience: toJson(aud), per_hour: perHour,
     status: 'draft', created_by: actor?.id || null, created_at: now(), updated_at: now() };
   await db('email_campaigns').insert(c);
