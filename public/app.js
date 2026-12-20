@@ -632,7 +632,8 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
     const files = (m.attachments || []).map((a) => /^image\/(jpeg|png|gif|webp)$/.test(a.type || '')
       ? `<a class="att-img" href="${esc(a.url)}" target="_blank" rel="noopener"><img src="${esc(a.url)}" alt="${esc(a.name)}" loading="lazy"></a>`
       : `<a class="att-file" href="${esc(a.url)}" target="_blank" rel="noopener" download>${ic('clip', 15)}<span><b>${esc(a.name)}</b><small>${a.size >= 1048576 ? `${(a.size / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round((a.size || 0) / 1024))} KB`}</small></span></a>`).join('');
-    return `<div class="m ${cls}">${esc(text)}${files ? `<div class="atts">${files}</div>` : ''}${waBtns ? `<div>${waBtns}</div>` : ''}${meetUrl ? `<div><a class="meet-join" href="${esc(meetUrl)}" target="_blank" rel="noopener noreferrer">${ic('video', 15)}Join meeting</a></div>` : ''}<small>${m.sender_type === 'bot' ? '🤖 ' : ''}${who ? `${esc(who)} · ` : ''}${m.is_internal_note ? 'Internal note · ' : ''}${new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</small></div>`;
+    const body = esc(text).replace(/(^|[\s(])\*(\S(?:[^*\n]*?\S)?)\*(?=$|[\s.,!?:;)])/gm, '$1<b>$2</b>'); // *bold* as in WhatsApp
+    return `<div class="m ${cls}">${body}${files ? `<div class="atts">${files}</div>` : ''}${waBtns ? `<div>${waBtns}</div>` : ''}${meetUrl ? `<div><a class="meet-join" href="${esc(meetUrl)}" target="_blank" rel="noopener noreferrer">${ic('video', 15)}Join meeting</a></div>` : ''}<small>${m.sender_type === 'bot' ? '🤖 ' : ''}${who ? `${esc(who)} · ` : ''}${m.is_internal_note ? 'Internal note · ' : ''}${new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</small></div>`;
   }
   function inboxOnMessage(conv, msg) {
     if (conv.id === S.convId) {

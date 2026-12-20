@@ -44,7 +44,8 @@
   function linkify(s) {
     var wa = [];
     s = String(s == null ? '' : s).replace(/https:\/\/wa\.me\/[^\s<]+/g, function (u) { wa.push(u); return ''; }); // WhatsApp links become a button
-    var html = esc(s.replace(/\s+$/, '')).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>').replace(/\n/g, '<br>');
+    var html = esc(s.replace(/\s+$/, '')).replace(/(^|[\s(])\*(\S(?:[^*\n]*?\S)?)\*(?=$|[\s.,!?:;)])/gm, '$1<b>$2</b>') // *bold* as in WhatsApp
+      .replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>').replace(/\n/g, '<br>');
     wa.forEach(function (u) { html += '<a class="wa-btn" href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">' + WA_ICON + '<span>Chat on WhatsApp</span></a>'; });
     return html;
   }
