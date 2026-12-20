@@ -7,7 +7,7 @@ import { badRequest, notFound } from '../lib/errors.js';
 import { audit } from '../lib/audit.js';
 import { bus } from '../lib/bus.js';
 import { encryptSecret, decryptSecret } from './email.js';
-import { publicMessage, postMessage, updateVisitorIdentity, sendAutoReply, inChatHistory, fillReply, DEFAULT_WIDGET, AUTO_REPLY_ID } from './chat.js';
+import { publicMessage, postMessage, postReplyParts, updateVisitorIdentity, sendAutoReply, inChatHistory, fillReply, DEFAULT_WIDGET, AUTO_REPLY_ID } from './chat.js';
 import { connectionAlert } from './notifications.js';
 import { fileForDownload, filesAsText } from './files.js';
 
@@ -280,7 +280,7 @@ async function whatsappAutoReply(conv, website, visitor, m, msg) {
     const asked = await db('messages').where({ conversation_id: conv.id, sender_type: 'bot', sender_id: AUTO_REPLY_ID }).orderBy('created_at', 'desc').first('body');
     if (asked?.body?.startsWith(LANG_PROMPT)) {
       const template = String({ si: cfg.auto_reply_message_si, ta: cfg.auto_reply_message_ta }[lang] || cfg.auto_reply_message || '').trim();
-      if (template) return bot(fillReply(template, { name: visitor?.name, website: website.name, lang }), 'auto_reply');
+      if (template) return postReplyParts(conv, fillReply(template, { name: visitor?.name, website: website.name, lang }), { sender_type: 'bot', sender_id: AUTO_REPLY_ID, sender_name: cfg.agent_name || 'Support team', via: 'auto_reply' });
     }
     return null;
   }

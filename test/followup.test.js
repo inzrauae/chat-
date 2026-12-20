@@ -136,3 +136,30 @@ test('call offer 1 hour after the automatic reply, in the chosen language; the a
   await fu.sendFollowUps({ at: noon() });
   assert.equal((await byId(a, 'followup')).length, 0);
 });
+
+test('POS flow: language → welcome + questions as two messages at once → 10 minutes without an answer → the website link / call time message', async () => {
+  const t = await newTenant('PosFlow');
+  await subscribe(t, 'business');
+  const site = (await addWebsite(t, 'possystem.lk')).body.website;
+  await t.api('post', '/whatsapp').send({ website_id: site.id, phone_number_id: '5550004443332', access_token: 'tok', app_secret: SECRET });
+  const save = await t.api('put', `/websites/${site.id}/widget`).send({ auto_reply_on: true, wa_language_buttons: true, auto_reply_message: 'Hi {name}!\n---\nTell us your business',
+    auto_reply_message_si: '👋 ආයුබෝවන් {name},\nPOSSystem.lk වෙත සාදරයෙන් පිළිගන්නවා! 🙏\n---\n📝 පොඩි විස්තර ටිකක් ඕනේ', calloffer_on: true, calloffer_minutes: 10,
+    calloffer_message_si: '🌐 විස්තර https://possystem.lk' });
+  assert.equal(save.status, 200, JSON.stringify(save.body));
+  const out = wa.testOutbox.length;
+  await post(delivery('5550004443332', { from: '94779990001', text: 'hi' }));
+  await waitFor(() => c.db('messages').where({ sender_type: 'bot' }).where('body', 'like', 'Please choose your language%').first());
+  await post(delivery('5550004443332', { from: '94779990001', text: 'සිංහල' }));
+  const parts = await waitFor(async () => { const r = await c.db('messages').where({ org_id: t.org.id, sender_id: 'auto_reply' }).whereNot('body', 'like', 'Please choose%').orderBy('created_at'); return r.length === 2 && r; });
+  assert.equal(parts[0].body, '👋 ආයුබෝවන් Nimal,\nPOSSystem.lk වෙත සාදරයෙන් පිළිගන්නවා! 🙏');
+  assert.equal(parts[1].body, '📝 පොඩි විස්තර ටිකක් ඕනේ');
+  await waitFor(() => { const s = wa.testOutbox.slice(out).map((r) => r.body?.text?.body).filter(Boolean); return s.indexOf(parts[0].body) >= 0 && s.indexOf(parts[1].body) > s.indexOf(parts[0].body); });
+
+  const cv = await c.db('conversations').where({ id: parts[0].conversation_id }).first();
+  const later = (min) => new Date(Date.now() + min * 60000);
+  await fu.sendFollowUps({ at: later(5) });
+  assert.equal((await c.db('messages').where({ conversation_id: cv.id, sender_id: 'calloffer' })).length, 0, 'not after 5 minutes');
+  await fu.sendFollowUps({ at: later(11) });
+  const [third] = await c.db('messages').where({ conversation_id: cv.id, sender_id: 'calloffer' });
+  assert.equal(third?.body, '🌐 විස්තර https://possystem.lk');
+});

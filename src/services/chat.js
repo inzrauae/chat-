@@ -35,7 +35,7 @@ export const DEFAULT_WIDGET = {
   followup_message_si: 'විස්තර බලන්න පුළුවන් වුණාද? මේ ගැන මොනවාහරි ප්‍රශ්න තියෙනවනම් අහන්න 😊',
   followup_message_ta: 'விவரங்களைப் பார்க்க முடிந்ததா? இதைப் பற்றி ஏதாவது கேள்விகள் இருந்தால் கேளுங்கள் 😊',
   // WhatsApp call offer after the automatic details reply; the customer's answer goes to the "Need call" page. Off until switched on.
-  calloffer_on: false, calloffer_hours: 1,
+  calloffer_on: false, calloffer_minutes: 60,
   calloffer_message: "If you'd like to know more about this, we can give you a call. Just type a time that suits you here 😊",
   calloffer_message_si: 'ඔයාට මේ ගැන මොනවාහරි තව දැනගන්න ඕනනම් call එකක් ගන්නම්, මට free time එකක් කියන්න 😊',
   calloffer_message_ta: 'இதைப் பற்றி மேலும் தெரிந்துகொள்ள விரும்பினால், நாங்கள் உங்களை call செய்கிறோம். உங்களுக்கு வசதியான நேரத்தை இங்கே type செய்யுங்கள் 😊',
@@ -80,6 +80,16 @@ export async function inChatHistory(conv, visitor, { text = null, customerMessag
     })
     .first('m.id'));
 }
+/**
+ * An automatic reply can be several WhatsApp messages: a line with only --- between them. Each part is its own chat message,
+ * sent in order (all with the automatic reply's sender, so the rules above see them as the automatic reply).
+ */
+export const replyParts = (text) => String(text || '').split(/\r?\n[ \t]*---[ \t]*(?:\r?\n|$)/).map((x) => x.trim()).filter(Boolean);
+export async function postReplyParts(conv, text, fields) {
+  let last = null;
+  for (const body of replyParts(text)) last = await postMessage(conv, { ...fields, body });
+  return last;
+}
 /** Fill {name} and {website}. Without a name: "there" in English, nothing in Sinhala / Tamil ("ආයුබෝවන්!"). */
 export function fillReply(template, { name, website, lang = 'en' }) {
   const n = String(name || '').trim();
@@ -91,7 +101,7 @@ export async function sendAutoReply(conv, website, visitor, body) {
   if (!cfg.auto_reply_on || !template || conv.mailbox_id || !asksForDetails(body, cfg.auto_reply_words)) return null;
   const text = fillReply(template, { name: visitor?.name, website: website.name });
   if (await inChatHistory(conv, visitor, { text })) return null;
-  return postMessage(conv, { sender_type: 'bot', sender_id: AUTO_REPLY_ID, sender_name: cfg.agent_name || 'Support team', body: text, via: 'auto_reply' });
+  return postReplyParts(conv, text, { sender_type: 'bot', sender_id: AUTO_REPLY_ID, sender_name: cfg.agent_name || 'Support team', via: 'auto_reply' });
 }
 
 // ------------------------------------------------------------------ website / widget

@@ -14,8 +14,9 @@ import { notifyOrgAdmins } from './notifications.js';
  */
 export const FOLLOWUP_ID = 'followup'; // sender_id of the follow-up message
 /**
- * Call offer: `calloffer_hours` (default 1) after the automatic details reply, when the customer has not written since:
- * "If you need more details we will call you, type a time that suits you". Same rules (free window, not at night, once).
+ * Call offer: `calloffer_minutes` (default 60) after the automatic details reply, when the customer has not written since:
+ * "If you need more details we will call you, type a time that suits you". Same rules (free window, once); a short wait
+ * (under an hour) is part of a chat that is going on, so it is sent at night too.
  * What the customer types back becomes a call request (a task made by CALL_REQUEST) on the "Need call" page.
  */
 export const CALLOFFER_ID = 'calloffer';
@@ -45,6 +46,8 @@ export function chatLanguage(messages) {
   return 'en';
 }
 
+/** Minutes to wait before the call offer: calloffer_minutes, else the older calloffer_hours setting; 5 minutes to 20 hours. */
+export const callOfferMinutes = (cfg) => Math.min(1200, Math.max(5, Number(cfg.calloffer_minutes) || (Number(cfg.calloffer_hours) || 1) * 60));
 const localHour = (date, tz) => { try { return Number(new Intl.DateTimeFormat('en-GB', { hour: 'numeric', hourCycle: 'h23', timeZone: tz }).format(date)); } catch { return date.getUTCHours(); } };
 
 export async function sendFollowUps({ at = new Date() } = {}) {
@@ -54,13 +57,14 @@ export async function sendFollowUps({ at = new Date() } = {}) {
   let sent = 0;
   for (const w of sites) {
     const hours = Math.min(20, Math.max(1, Number(w.cfg.followup_hours) || 4));
-    const callHours = Math.min(20, Math.max(1, Number(w.cfg.calloffer_hours) || 1));
-    const soonest = Math.min(w.cfg.followup_on ? hours : 99, w.cfg.calloffer_on ? callHours : 99);
+    const callMin = callOfferMinutes(w.cfg);
+    const soonestMs = Math.min(w.cfg.followup_on ? hours * 60 : 1e6, w.cfg.calloffer_on ? callMin : 1e6) * 60000;
     const org = await db('organizations').where({ id: w.org_id }).first('timezone');
     const hour = localHour(at, org?.timezone && org.timezone !== 'UTC' ? org.timezone : 'Asia/Colombo');
-    if (hour < 8 || hour >= 21) continue;
+    const night = hour < 8 || hour >= 21;
+    if (night && !(w.cfg.calloffer_on && callMin < 60)) continue;
     const convs = await db('conversations').where({ website_id: w.id, channel: 'whatsapp' }).whereNot('status', 'closed').whereNotNull('whatsapp_id')
-      .where('last_message_at', '>=', new Date(nowMs - WINDOW_MS).toISOString()).where('last_message_at', '<=', new Date(nowMs - soonest * 3600000).toISOString());
+      .where('last_message_at', '>=', new Date(nowMs - WINDOW_MS).toISOString()).where('last_message_at', '<=', new Date(nowMs - soonestMs).toISOString());
     for (const conv of convs) {
       const msgs = await db('messages').where({ conversation_id: conv.id, is_internal_note: false }).whereNot('sender_type', 'system').orderBy('created_at');
       const lastCustomer = msgs.filter((m) => m.sender_type === 'visitor').pop();
@@ -69,16 +73,17 @@ export async function sendFollowUps({ at = new Date() } = {}) {
       if (!after.length) continue;
       const lang = chatLanguage(msgs);
       const pick = (k) => String({ si: w.cfg[`${k}_si`], ta: w.cfg[`${k}_ta`] }[lang] || w.cfg[k] || '').trim();
-      // The call offer: the automatic details reply is the last message and has had no answer for callHours.
+      // The call offer: the automatic details reply is the last message and has had no answer for callMin.
       if (w.cfg.calloffer_on && isAutoReply(after[after.length - 1]) && !after.some((m) => m.sender_id === CALLOFFER_ID)) {
-        if (new Date(after[after.length - 1].created_at).getTime() > nowMs - callHours * 3600000) continue; // not yet (the follow-up waits for it)
+        if (new Date(after[after.length - 1].created_at).getTime() > nowMs - callMin * 60000) continue; // not yet (the follow-up waits for it)
+        if (night && callMin >= 60) continue;
         if (await wonOrLost(conv)) continue;
         const text = pick('calloffer_message');
         if (!text) continue;
         await postMessage(conv, { sender_type: 'bot', sender_id: CALLOFFER_ID, sender_name: w.cfg.agent_name || 'Support team', body: text, via: 'followup' });
         sent++; continue;
       }
-      if (!w.cfg.followup_on) continue;
+      if (!w.cfg.followup_on || night) continue;
       if (after.some((m) => m.sender_id === FOLLOWUP_ID)) continue; // already followed up on this message
       if (!after.some(isDetails)) continue; // no details sent since the customer wrote
       if (new Date(after[after.length - 1].created_at).getTime() > nowMs - hours * 3600000) continue; // the team wrote recently
@@ -146,5 +151,5 @@ export function startFollowUps() {
   initCallRequests();
   if (started || process.env.NODE_ENV === 'test') return; started = true;
   const tick = () => sendFollowUps().catch((e) => console.error('[followup]', e.message));
-  setTimeout(tick, 90000).unref?.(); setInterval(tick, 10 * 60000).unref?.();
+  setTimeout(tick, 90000).unref?.(); setInterval(tick, 60000).unref?.(); // every minute: the call offer can be minutes after the reply
 }
