@@ -24,10 +24,12 @@
     var google = { chat_started: 'chat_started', lead: 'generate_lead', whatsapp: 'whatsapp_click' }[kind];
     var site = String(location.hostname || '').replace(/^www\./, ''); // lets one Pixel / Google tag tell the websites apart
     if (meta) meta[1].website = site;
-    try { if (typeof window.fbq === 'function' && meta) window.fbq('track', meta[0], meta[1]); } catch (e) {}
+    var vid = state.visitor && state.visitor.id; // the same event id is sent by the server (Conversions API), so Meta counts the lead once
+    try { if (typeof window.fbq === 'function' && meta) window.fbq('track', meta[0], meta[1], kind === 'lead' && vid ? { eventID: 'lead_' + vid } : undefined); } catch (e) {}
     try { if (typeof window.gtag === 'function') window.gtag('event', google, { method: kind === 'whatsapp' ? 'WhatsApp' : 'Live chat', website: site }); } catch (e) {}
     try { if (window.dataLayer && window.dataLayer.push) window.dataLayer.push({ event: 'applantics_' + (kind === 'whatsapp' ? 'whatsapp_click' : kind), website: site }); } catch (e) {}
   }
+  function cookie(n) { try { var m = document.cookie.match(new RegExp('(?:^|; )' + n + '=([^;]*)')); return m ? decodeURIComponent(m[1]) : null; } catch (e) { return null; } }
   function get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
   function api(path, method, body) {
@@ -541,7 +543,7 @@
     // Settings and the visitor session are fetched at the same time (one round trip instead of two),
     // so the chat button appears as soon as possible.
     state.token = get(STORE);
-    var session = api('/session', 'POST', { token: state.token || undefined, url: location.href, title: document.title, referrer: document.referrer });
+    var session = api('/session', 'POST', { token: state.token || undefined, url: location.href, title: document.title, referrer: document.referrer, fbp: cookie('_fbp') || undefined, fbc: cookie('_fbc') || undefined });
     session.catch(function () {}); // handled below; avoids an "unhandled rejection" if the widget turns out to be disabled
     api('/config').then(function (cfg) {
       state.cfg = cfg;

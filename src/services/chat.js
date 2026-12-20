@@ -71,7 +71,7 @@ export async function markInstalled(website, pageUrl) {
 // ------------------------------------------------------------------ visitors
 
 /** Find or create a visitor from the opaque token stored in the visitor's browser. */
-export async function identifyVisitor(website, { token, url, title, referrer, userAgent, ip, name, email }) {
+export async function identifyVisitor(website, { token, url, title, referrer, userAgent, ip, name, email, fbp, fbc }) {
   let visitor = token ? await db('visitors').where({ token_hash: sha256(token), website_id: website.id }).first() : null;
   let newToken = null;
   // Where this visit came from (organic search, Google Ads, Facebook ads, social, direct…), see lib/traffic.js.
@@ -79,13 +79,15 @@ export async function identifyVisitor(website, { token, url, title, referrer, us
   const bot = isBot(userAgent) || isLocalUrl(url); // robots, and test copies of the website on a developer's computer
   const src = bot ? { source: 'bot', detail: null, campaign: null, term: null, internal: false } : classifySource({ url, referrer, userAgent });
   const landing = { source: src.source, source_detail: src.detail, utm_campaign: src.campaign, utm_term: src.term || null, landing_url: url?.slice(0, 1000) || null };
+  // Facebook's browser IDs (cookies set by the website's Meta Pixel): kept so a lead can be matched by the Conversions API.
+  const fbIds = { ...(/^fb\.\d\.\d+\.[\w.-]+$/.test(fbp || '') ? { fbp } : {}), ...(/^fb\.\d\.\d+\.[\w.-]+$/.test(fbc || '') ? { fbc } : {}) };
   let entry = false; // a new visit starts: record it for the traffic-source reports
   // Location from the IP address (local database, see services/geo.js): looked up for new visitors and when the address changes.
   const geoFor = async () => { const g = bot ? null : await geoLookup(ip).catch(() => null); return g ? { country: g.country, region: g.region, city: g.city } : {}; };
   if (!visitor) {
     newToken = `vt_${randomString(32)}`;
     visitor = { id: uuid(), org_id: website.org_id, website_id: website.id, token_hash: sha256(newToken), ip: ip || null, user_agent: userAgent?.slice(0, 500) || null,
-      current_url: url?.slice(0, 1000) || null, current_title: title?.slice(0, 300) || null, referrer: referrer?.slice(0, 1000) || null, page_views: 1, visits: 1, last_seen_at: now(), created_at: now(), ...landing, ...(await geoFor()) };
+      current_url: url?.slice(0, 1000) || null, current_title: title?.slice(0, 300) || null, referrer: referrer?.slice(0, 1000) || null, page_views: 1, visits: 1, last_seen_at: now(), created_at: now(), ...landing, ...fbIds, ...(await geoFor()) };
     await db('visitors').insert(visitor);
     entry = true;
   } else {
@@ -93,7 +95,7 @@ export async function identifyVisitor(website, { token, url, title, referrer, us
     // A new visit, or the same visitor arriving again from an ad or tagged link: update the source. A page-to-page click inside the site keeps it.
     const reentry = returning || (!src.internal && src.source !== 'direct' && (src.source !== visitor.source || src.campaign !== visitor.utm_campaign || (src.term || null) !== (visitor.utm_term || null)));
     await db('visitors').where({ id: visitor.id }).update({ current_url: url?.slice(0, 1000) || visitor.current_url, current_title: title?.slice(0, 300) || visitor.current_title,
-      page_views: visitor.page_views + 1, visits: visitor.visits + (returning ? 1 : 0), last_seen_at: now(), ip: ip || visitor.ip,
+      page_views: visitor.page_views + 1, visits: visitor.visits + (returning ? 1 : 0), last_seen_at: now(), ip: ip || visitor.ip, ...fbIds,
       ...(ip && (ip !== visitor.ip || !visitor.country) ? await geoFor() : {}),
       ...(reentry ? (src.internal ? {} : { ...landing, referrer: referrer?.slice(0, 1000) || null }) : {}) });
     entry = reentry;
@@ -132,7 +134,9 @@ export async function updateVisitorIdentity(visitor, { name, email, phone, exter
   }
   await db('visitors').where({ id: visitor.id }).update({ name: name || visitor.name, email: email || visitor.email, phone: phone || visitor.phone || null, contact_id: contactId });
   if (contactId) await db('conversations').where({ visitor_id: visitor.id }).whereNull('contact_id').update({ contact_id: contactId });
-  return db('visitors').where({ id: visitor.id }).first();
+  const fresh = await db('visitors').where({ id: visitor.id }).first();
+  if (contactId && !visitor.contact_id && fresh.source !== 'bot') bus.emit('visitor.lead', { visitor: fresh, contactId }); // a website visitor became a lead: Meta Conversions API
+  return fresh;
 }
 
 // ------------------------------------------------------------------ conversations

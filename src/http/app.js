@@ -27,6 +27,7 @@ import { initTelegram } from '../services/telegram.js';
 import { initEmail } from '../services/email.js';
 import { initEmailInbox } from '../services/emailinbox.js';
 import { initSalesAutomation } from '../services/salesauto.js';
+import { initLeadEvents } from '../services/adconversions.js';
 import { initWhatsApp } from '../services/whatsapp.js';
 import { initMetaMessaging } from '../services/metamsg.js';
 import { initWaCampaigns } from '../services/wacampaigns.js';
@@ -41,6 +42,7 @@ export function createApp() {
   initMetaMessaging();
   initWaCampaigns();
   initSalesAutomation();
+  initLeadEvents(); // a website lead → Meta Conversions API
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');

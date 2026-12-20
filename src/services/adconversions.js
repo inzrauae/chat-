@@ -245,7 +245,39 @@ export async function sendPending() {
   return sent;
 }
 
+/**
+ * A website visitor shared their phone or email (they became a lead): a Lead event to the website's Pixel, with the same
+ * event id the chat widget gives the browser Pixel ("lead_<visitor id>"), so Meta counts it once even when both arrive.
+ * This one also gets through when an ad blocker or the iPhone's tracking protection stops the browser Pixel.
+ */
+export async function sendLead({ visitor: v, contactId }) {
+  const pixels = (await db('integrations').where({ org_id: v.org_id, type: PIXEL })).map((r) => ({ ...publicPixel(r, {}), cfg: fromJson(r.config, {}) }));
+  const px = pixelFor(pixels, v.website_id);
+  if (!px) return false;
+  const c = await db('contacts').where({ id: contactId, org_id: v.org_id }).first();
+  if (!c) return false;
+  const fbclid = param(v.landing_url, 'fbclid');
+  const user = userData(c, null);
+  if (v.fbc) user.fbc = v.fbc; else if (fbclid) user.fbc = `fb.1.${Date.parse(v.created_at) || Date.now()}.${fbclid}`;
+  if (v.fbp) user.fbp = v.fbp;
+  if (v.ip) user.client_ip_address = v.ip;
+  if (v.user_agent) user.client_user_agent = v.user_agent;
+  const ev = { event_name: 'Lead', event_time: Math.floor(Date.now() / 1000), action_source: 'website', event_id: `lead_${v.id}`, event_source_url: v.current_url || v.landing_url || undefined,
+    user_data: user, custom_data: { content_name: 'Live chat' } };
+  try {
+    await graph(decryptSecret(px.cfg.token_enc), 'POST', `/${px.cfg.pixel_id}/events`, { data: [ev] });
+    return true;
+  } catch (e) {
+    await db('integrations').where({ id: px.id }).update({ config: toJson({ ...px.cfg, last_error: `Lead: ${String(e.message).slice(0, 280)}` }) });
+    return false;
+  }
+}
+
 let timer = null; let soon = null;
+let leadWired = false;
+/** Lead events (Conversions API): wired once with the app, also in tests. */
+export function initLeadEvents() { if (leadWired) return; leadWired = true; bus.on('visitor.lead', (e) => { sendLead(e).catch((err) => console.error('[ads] lead', err.message)); }); }
+
 /** Send soon (a sale was just marked Won, or a Pixel was added). */
 export function kick() { if (config.isTest) return; clearTimeout(soon); soon = setTimeout(() => sendPending().catch((e) => console.error('[ads] send failed', e.message)), 3000); }
 export function startAdConversions() {

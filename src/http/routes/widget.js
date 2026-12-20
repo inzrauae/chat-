@@ -51,7 +51,7 @@ r.post('/:key/ping', async (req, res) => {
 
 r.post('/:key/session', async (req, res) => {
   const b = validate(z.object({ token: z.string().max(100).optional(), url: z.string().max(2000).optional(), title: z.string().max(500).optional(), referrer: z.string().max(2000).optional(),
-    name: z.string().max(200).optional(), email: z.string().email().optional() }), req.body);
+    name: z.string().max(200).optional(), email: z.string().email().optional(), fbp: z.string().max(200).optional(), fbc: z.string().max(300).optional() }), req.body);
   await chat.markInstalled(req.website, b.url);
   const { visitor, token } = await chat.identifyVisitor(req.website, { ...b, token: b.token || req.get('x-visitor-token'), userAgent: req.get('user-agent'), ip: clientIp(req) });
   res.json({ visitor_token: token, visitor: { id: visitor.id, name: visitor.name, email: visitor.email, phone: visitor.phone || null }, ...(await chat.visitorHistory(visitor)) });

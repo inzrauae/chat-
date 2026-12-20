@@ -88,3 +88,38 @@ test('won sales go back to the ads: Google Ads conversions file (gclid) and Meta
 
   assert.equal((await t.api('delete', `/ad-conversions/pixels/${px.body.id}`)).status, 200);
 });
+
+test('a website visitor who shares their phone or email → Lead event to the Pixel (Conversions API), with the same event id as the browser Pixel', async () => {
+  const t = await newTenant('Leads');
+  const adconv = await import('../src/services/adconversions.js');
+  const site = (await addWebsite(t, 'possystem.lk', 'https://possystem.lk')).body.website;
+  const W = `/widget/v1/${site.widget_key}`;
+  const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1';
+  const s = await c.request.post(`${W}/session`).set('user-agent', UA).send({ url: 'https://possystem.lk/pricing?fbclid=FBCLID-LEAD', referrer: '', fbp: 'fb.1.1700000000000.123456789', fbc: 'not a cookie' });
+  const vid = s.body.visitor.id;
+  // No Pixel yet: nothing is sent.
+  adconv.testOutbox.length = 0;
+  await c.request.post(`${W}/identify`).set('x-visitor-token', s.body.visitor_token).send({ name: 'Amal Silva', phone: '+94 77 999 8888' });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(adconv.testOutbox.filter((r) => r.method === 'POST').length, 0);
+
+  assert.equal((await t.api('post', '/ad-conversions/pixels').send({ pixel_id: '878368788428143', access_token: 'good-token' })).status, 201);
+  const s2 = await c.request.post(`${W}/session`).set('user-agent', UA).send({ url: 'https://possystem.lk/?fbclid=FBCLID-2', referrer: '', fbp: 'fb.1.1700000000000.222' });
+  adconv.testOutbox.length = 0;
+  await c.request.post(`${W}/identify`).set('x-visitor-token', s2.body.visitor_token).send({ email: 'Lead@Example.com' });
+  await new Promise((r) => setTimeout(r, 100));
+  const sent = adconv.testOutbox.filter((r) => r.method === 'POST');
+  assert.equal(sent.length, 1);
+  const ev = sent[0].body.data[0];
+  assert.equal(ev.event_name, 'Lead'); assert.equal(ev.action_source, 'website'); assert.equal(ev.event_id, `lead_${s2.body.visitor.id}`);
+  assert.equal(ev.event_source_url, 'https://possystem.lk/?fbclid=FBCLID-2');
+  assert.deepEqual(ev.user_data.em, [sha('lead@example.com')]);
+  assert.equal(ev.user_data.fbp, 'fb.1.1700000000000.222');
+  assert.match(ev.user_data.fbc, /^fb\.1\.\d+\.FBCLID-2$/);
+  assert.equal(ev.user_data.client_user_agent, UA);
+  // Telling us more later (a phone after the email) is not a second lead.
+  await c.request.post(`${W}/identify`).set('x-visitor-token', s2.body.visitor_token).send({ phone: '+94 77 111 2222' });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(adconv.testOutbox.filter((r) => r.method === 'POST').length, 1);
+  assert.ok(vid);
+});
