@@ -101,7 +101,9 @@ export async function identifyVisitor(website, { token, url, title, referrer, us
   }
   if (entry && !bot) await db('visits').insert({ id: uuid(), org_id: website.org_id, website_id: website.id, visitor_id: visitor.id, ...landing, referrer: (src.internal ? visitor.referrer : referrer?.slice(0, 1000)) || null, created_at: now() });
   if (name || email) await updateVisitorIdentity(visitor, { name, email });
-  return { visitor: await db('visitors').where({ id: visitor.id }).first(), token: newToken || token };
+  const fresh = await db('visitors').where({ id: visitor.id }).first();
+  if (!bot) bus.emit('visitor.page', { visitor: fresh, entry, url }); // hot lead alerts (services/salesauto.js)
+  return { visitor: fresh, token: newToken || token };
 }
 
 /** Phone / WhatsApp number in a consistent form: optional leading +, digits only ("+94 77-123 4567" → "+94771234567"). */

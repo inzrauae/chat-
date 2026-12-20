@@ -8,6 +8,7 @@ import { notifyOrgAdmins, notifyUser } from './notifications.js';
 import { publicMessage } from './chat.js';
 import { numberForOrg, graph, friendly } from './whatsapp.js';
 import { createTemplate } from './wacampaigns.js';
+import { alertGroups } from './telegram.js';
 
 /**
  * Sales pipeline automation.
@@ -17,8 +18,9 @@ import { createTemplate } from './wacampaigns.js';
  *   quote_files     an agent sends a file named like a quotation ("Quotation-123.pdf") → Quotation sent
  *   slip_alert      a customer with a quotation sends a photo / PDF or says "paid" → the owner is told to check for the advance payment
  *   lost_days       Interested / Quotation sent with no customer reply for N days → Lost (and back to Interested if they reply later)
+ *   hot_alerts      a lead comes back to the website, or a visitor opens the pricing page again and again → alert (app + Telegram groups)
  */
-export const RULE_DEFAULTS = { interest_words: true, quote_files: true, slip_alert: true, lost_days: 7,
+export const RULE_DEFAULTS = { interest_words: true, quote_files: true, slip_alert: true, lost_days: 7, hot_alerts: true,
   // 📱 lead alerts on the owner's own WhatsApp, sent from one of the workspace's connected numbers
   wa_phone: '', wa_integration_id: '', wa_template: '', wa_template_language: 'en', wa_last_error: null, wa_last_sent_at: null };
 const STAGE_LABEL = { new: 'New lead', interested: 'Interested', quotation: 'Quotation sent', won: 'Won', lost: 'Lost' };
@@ -189,6 +191,54 @@ async function onMessage({ conversation: conv, message: m }) {
   }
 }
 
+// ------------------------------------------------------------------ hot lead alerts
+/** Pages that show buying interest. */
+const BUY_PAGE = /pric|plan|package|buy|checkout|cart|quot|order|payment|demo|contact|මිල/i;
+const SRC_NAME = { organic: 'Google search', ai: 'an AI assistant', meta_ads: 'a Facebook / Instagram ad', google_ads: 'a Google ad', social: 'social media', other_ads: 'an ad', email: 'an email', referral: 'another website', direct: 'a direct visit' };
+const pathOf = (u) => { try { const x = new URL(u); return decodeURIComponent(x.pathname) || '/'; } catch { return ''; } };
+const htmlEsc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const ordinal = (n) => `${n}${[11, 12, 13].includes(n % 100) ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th')}`;
+/** Alerts are sent at most once per lead (or visitor) per half day: the key includes the date and AM / PM. */
+const halfDay = () => { const d = new Date(Date.now() + 330 * 60000); return `${d.toISOString().slice(0, 10)}${d.getUTCHours() < 12 ? 'a' : 'p'}`; };
+
+/**
+ * Each page a real visitor opens. Alerts:
+ *  - a lead (known contact, not yet Won) starts a new visit to the website → "Nimal is back on possystem.lk/pricing";
+ *  - an unknown visitor on their 3rd+ visit opens a pricing / plans / contact page, or starts a 5th+ visit → "hot visitor".
+ */
+export async function onVisitorPage({ visitor: v, entry, url }) {
+  if (!v?.org_id) return false;
+  const rules = await getRules(v.org_id);
+  if (!rules.hot_alerts) return false;
+  const site = await db('websites').where({ id: v.website_id }).first('name', 'url');
+  const siteName = site?.name || 'your website';
+  const page = pathOf(url || v.current_url); const buying = BUY_PAGE.test(page);
+  const from = v.source && SRC_NAME[v.source] ? `${SRC_NAME[v.source]}${v.utm_term ? ` ("${v.utm_term}")` : v.source === 'ai' && v.source_detail ? ` (${v.source_detail})` : ''}` : null;
+  const where = [v.city, v.country && v.country !== '--' ? v.country : null].filter(Boolean).join(', ');
+  let payload; let key; let contact = null;
+  if (v.contact_id) {
+    if (!entry || (v.visits || 1) < 2) return false; // a new visit by someone who was here before
+    contact = await db('contacts').where({ id: v.contact_id, org_id: v.org_id }).first();
+    if (!contact || contact.stage === 'won') return false;
+    if (rules.wa_phone && digits(contact.phone) === digits(rules.wa_phone)) return false; // the owner's own phone
+    const who = contact.name || contact.phone || contact.email || 'A lead';
+    const deal = contact.deal_value ? ` · Rs ${Number(contact.deal_value).toLocaleString('en-US')}` : '';
+    payload = { title: `🔥 ${who} is back on ${siteName}`, body: `${STAGE_LABEL[contact.stage || 'new']}${deal}. Now on ${page || 'the website'}${from ? `, came from ${from}` : ''}. Say hello while they are there.`,
+      action_url: `/app#/contacts/${contact.id}`, action_label: 'Open customer' };
+    key = `hot:${contact.id}:${halfDay()}`;
+  } else {
+    const n = v.visits || 1;
+    if (!((n >= 3 && buying) || (entry && n >= 5))) return false;
+    payload = { title: `👀 Hot visitor on ${siteName}`, body: `${ordinal(n)} visit, now on ${page || 'the website'}${where ? ` (${where})` : ''}${from ? `, came from ${from}` : ''}. Start a chat from the Visitors page.`,
+      action_url: '/app#/visitors', action_label: 'Open Visitors' };
+    key = `hotv:${v.id}:${halfDay()}`;
+  }
+  const sent = contact ? await tell(contact, null, payload, key) : await notifyOrgAdmins(v.org_id, 'lead_update', payload, key, { email: false });
+  if (!sent) return false; // already alerted in this half day
+  await alertGroups(v.org_id, v.website_id, `<b>${htmlEsc(payload.title)}</b>\n${htmlEsc(payload.body)}`, { text: payload.action_label, url: appLink(payload.action_url) });
+  return true;
+}
+
 /** Interested / Quotation sent leads with no customer reply for N days → Lost. One summary notification per workspace per run. */
 export async function loseSilentLeads() {
   const leads = await db('contacts').whereIn('stage', ['interested', 'quotation']).select('id', 'org_id', 'name', 'phone', 'email', 'stage', 'stage_changed_at', 'created_at', 'owner_user_id', 'stage_reason', 'deal_value');
@@ -248,6 +298,7 @@ let wired = false;
 export function initSalesAutomation({ jobs = true } = {}) {
   if (wired) return; wired = true;
   bus.on('message.created', (e) => { onMessage(e).catch((err) => console.error('[sales]', err.message)); });
+  bus.on('visitor.page', (e) => { onVisitorPage(e).catch((err) => console.error('[sales] hot', err.message)); });
   if (jobs && process.env.NODE_ENV !== 'test') {
     const tick = () => loseSilentLeads().catch((e) => console.error('[sales]', e.message));
     setTimeout(tick, 60000).unref?.(); setInterval(tick, 30 * 60000).unref?.();

@@ -35,6 +35,19 @@ export async function tg(token, method, body = {}, retried = false) {
   return j.result;
 }
 
+/** Alerts sent while running tests. */
+export const alertOutbox = [];
+/** A short alert (HTML) to every linked Telegram group of the workspace that covers this website, with an optional button. */
+export async function alertGroups(orgId, websiteId, html, button) {
+  const list = (await telegramIntegrations({ org_id: orgId, is_active: true })).filter((i) => i.cfg.chat_id && i.cfg.bot_token && (!i.website_id || i.website_id === websiteId));
+  for (const i of list) {
+    const body = { chat_id: i.cfg.chat_id, text: html, parse_mode: 'HTML', disable_web_page_preview: true, ...(button && /^https:/.test(button.url) ? { reply_markup: { inline_keyboard: [[{ text: button.text, url: button.url }]] } } : {}) };
+    if (config.isTest) { alertOutbox.push(body); continue; }
+    await tg(i.cfg.bot_token, 'sendMessage', body).catch((e) => console.error('[telegram] alert', e.message));
+  }
+  return list.length;
+}
+
 /** A Telegram group became a supergroup (new chat id): update the linked desk and stored message links. */
 async function migrateChat(oldId, newId) {
   for (const i of await telegramIntegrations()) {

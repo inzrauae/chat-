@@ -855,12 +855,13 @@ ${keys.sort((a, b) => rep[b].won_value - rep[a].won_value || rep[b].won - rep[a]
 ${d.keywords?.length ? `<div class="card pipe-report"><h3>Which ad keywords bring sales</h3><p class="muted chart-subtitle">New leads in this period by the keyword of the ad they clicked (Google Ads <code>{keyword}</code>)</p>
 <table class="src-table"><thead><tr><th>Keyword</th><th>Leads</th><th>Won</th><th>Lost</th><th>Win rate</th><th>Sales value</th></tr></thead><tbody>
 ${d.keywords.map((r) => `<tr><td><i class="src-dot src-${srcKey(r.source)}"></i>${esc(r.keyword)}</td><td>${num(r.leads)}</td><td>${num(r.won)}</td><td>${num(r.lost)}</td><td>${r.won + r.lost ? `${Math.round((r.won / (r.won + r.lost)) * 100)}%` : '—'}</td><td>${r.won_value ? rs(r.won_value) : '—'}</td></tr>`).join('')}</tbody></table></div>` : ''}
-${rules ? `<details class="card auto-card" id="auto" ${localStorage.getItem('al_auto_open') === '0' ? '' : 'open'}><summary><h3>${ic('bolt', 16)}Automatic moves<span class="muted small">${[rules.interest_words, rules.quote_files, rules.slip_alert, rules.lost_days > 0].filter(Boolean).length} of 4 on</span></h3></summary>
+${rules ? `<details class="card auto-card" id="auto" ${localStorage.getItem('al_auto_open') === '0' ? '' : 'open'}><summary><h3>${ic('bolt', 16)}Automatic moves<span class="muted small">${[rules.interest_words, rules.quote_files, rules.slip_alert, rules.hot_alerts, rules.lost_days > 0].filter(Boolean).length} of 5 on</span></h3></summary>
 <p class="muted chart-subtitle">In every chat (WhatsApp, website, email) you can also mark the customer yourself with the <b>Sales</b> buttons under the chat name.</p>
 <div class="auto-rules">
 <label class="auto-rule st-interested"><input type="checkbox" data-r="interest_words" ${rules.interest_words ? 'checked' : ''}><span><b>New lead → Interested</b>when the customer asks about price or details (“price?”, “how much”, “මිල කීයද”, “gana kiyada”)</span></label>
 <label class="auto-rule st-quotation"><input type="checkbox" data-r="quote_files" ${rules.quote_files ? 'checked' : ''}><span><b>→ Quotation sent</b>when you send a file with “quotation” in its name (e.g. Quotation-POS.pdf)</span></label>
 <label class="auto-rule st-won"><input type="checkbox" data-r="slip_alert" ${rules.slip_alert ? 'checked' : ''}><span><b>Payment alert</b>after a quotation, if the customer sends a photo/PDF or says “paid”, you get a 🔔 to check the advance and mark <b>Won</b></span></label>
+<label class="auto-rule st-interested"><input type="checkbox" data-r="hot_alerts" ${rules.hot_alerts ? 'checked' : ''}><span><b>🔥 Hot lead alert</b>when a lead comes back to your website, or a visitor opens the pricing / contact page on their 3rd visit: you get a 🔔 and a Telegram message so you can say hello while they are there</span></label>
 <label class="auto-rule st-lost"><input type="checkbox" data-r="lost" ${rules.lost_days > 0 ? 'checked' : ''}><span><b>→ Lost</b>when an Interested or Quotation-sent customer doesn’t reply for <select id="lostDays">${[3, 5, 7, 10, 14, 30].map((n) => `<option value="${n}" ${n === (rules.lost_days || 7) ? 'selected' : ''}>${n} days</option>`).join('')}</select>. If they reply later, they move back to Interested.</span></label>
 </div>
 <div class="wa-alert"><div><b>${ic('whatsapp', 15)} Lead alerts on my WhatsApp</b><span class="muted small">New interested lead, “may have paid”, customer came back, leads moved to Lost: sent to your own phone from your business number.</span></div>
@@ -884,7 +885,7 @@ ${can('admin') ? '' : '<p class="muted small">Only admins can change these.</p>'
         const b = {}; auto.querySelectorAll('input[data-r]').forEach((x) => { if (x.dataset.r !== 'lost') b[x.dataset.r] = x.checked; });
         b.lost_days = auto.querySelector('[data-r=lost]').checked ? Number(document.getElementById('lostDays').value) : 0;
         api(O('/sales-automation'), { method: 'PUT', body: b }).then(({ rules: r }) => {
-          auto.querySelector('summary .muted').textContent = `${[r.interest_words, r.quote_files, r.slip_alert, r.lost_days > 0].filter(Boolean).length} of 4 on`; toast('Saved');
+          auto.querySelector('summary .muted').textContent = `${[r.interest_words, r.quote_files, r.slip_alert, r.hot_alerts, r.lost_days > 0].filter(Boolean).length} of 5 on`; toast('Saved');
         }).catch(fail);
       };
       inputs.forEach((x) => { x.onchange = saveRules; });

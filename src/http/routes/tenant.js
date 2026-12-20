@@ -530,7 +530,7 @@ r.patch(`${base}/contacts/:id`, async (req, res) => {
 // ------------------------------------------------------------------ sales pipeline + follow-up reminders
 r.get(`${base}/sales-automation`, async (req, res) => res.json({ rules: await salesauto.getRules(req.org.id) }));
 r.put(`${base}/sales-automation`, requireRole('admin'), async (req, res) => {
-  const b = validate(z.object({ interest_words: z.boolean().optional(), quote_files: z.boolean().optional(), slip_alert: z.boolean().optional(), lost_days: z.number().int().min(0).max(365).optional(),
+  const b = validate(z.object({ interest_words: z.boolean().optional(), quote_files: z.boolean().optional(), slip_alert: z.boolean().optional(), hot_alerts: z.boolean().optional(), lost_days: z.number().int().min(0).max(365).optional(),
     wa_phone: z.string().max(25).optional(), wa_integration_id: z.string().max(36).optional() }), req.body);
   if (b.wa_phone) { const d = b.wa_phone.replace(/\D/g, ''); if (d.length < 9 || d.length > 15) throw badRequest('Write your WhatsApp number with the country code, e.g. +94 77 123 4567'); b.wa_phone = `+${d.startsWith('0') ? `94${d.slice(1)}` : d}`; }
   if (b.wa_integration_id && !(await whatsapp.numberForOrg(req.org.id, b.wa_integration_id))) throw badRequest('Choose one of your connected WhatsApp numbers.');
