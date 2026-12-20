@@ -23,7 +23,7 @@ test('price / details words: whole English words, Singlish and Sinhala', () => {
   assert.equal(chat.asksForDetails('what is the price', 'quote'), false, 'its own list replaces the default one');
 });
 
-test('automatic details reply on WhatsApp and the website chat: only when switched on, only on that website, once a day per customer', async () => {
+test('automatic details reply on WhatsApp and the website chat: only when switched on, only on that website, once ever per customer, never after the team has written', async () => {
   const t = await newTenant('AutoReply');
   await subscribe(t, 'business');
   const esms = (await addWebsite(t, 'e-sms.lk')).body.website;
@@ -51,7 +51,25 @@ test('automatic details reply on WhatsApp and the website chat: only when switch
   await post(delivery('5550001112223', { text: 'how much?' }));
   await post(delivery('5550001112223', { text: 'ok thanks' }));
   await new Promise((r) => setTimeout(r, 100));
-  assert.equal((await c.db('messages').where({ conversation_id: conv.id, sender_type: 'bot' })).length, 1, 'once a day per customer');
+  assert.equal((await c.db('messages').where({ conversation_id: conv.id, sender_type: 'bot' })).length, 1, 'not repeated');
+  assert.equal(reply.sender_id, 'auto_reply');
+
+  // Days later, in a new chat, with the reply text changed in the meantime: still not sent again to this customer.
+  await c.db('messages').where({ id: reply.id }).update({ created_at: new Date(Date.now() - 3 * 86400000).toISOString() });
+  await c.db('conversations').where({ id: conv.id }).update({ status: 'closed' });
+  await t.api('put', `/websites/${esms.id}/widget`).send({ auto_reply_message: `${msg} (new prices)` });
+  await post(delivery('5550001112223', { text: 'Hello! Can I get more info on this? price' }));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal((await c.db('messages').where({ sender_type: 'bot' }).where('body', 'like', '%new prices%')).length, 0, 'once ever per customer');
+
+  // A customer the team already talks to (an agent reply in the chat history): no automatic reply.
+  const kamal = '94775556666';
+  await post(delivery('5550001112223', { from: kamal, name: 'Kamal', text: 'Hi' }));
+  const kc = await waitFor(async () => (await c.db('visitors').where({ phone: `+${kamal}` }).first()) && c.db('conversations').where({ visitor_id: (await c.db('visitors').where({ phone: `+${kamal}` }).first()).id }).first());
+  await c.db('messages').insert({ id: crypto.randomUUID(), org_id: t.org.id, conversation_id: kc.id, sender_type: 'agent', sender_name: 'WhatsApp app', body: 'Hi Kamal, how can we help?', attachments: '[]', is_internal_note: false, created_at: new Date().toISOString() });
+  await post(delivery('5550001112223', { from: kamal, name: 'Kamal', text: 'What is the price?' }));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal((await c.db('messages').where({ conversation_id: kc.id, sender_type: 'bot' })).length, 0, 'the team already replied: no automatic reply');
 
   // Website chat on e-sms.lk: the reply appears as a bot message.
   const s = await c.request.post(`/widget/v1/${esms.widget_key}/session`).send({ url: 'https://e-sms.lk/' });

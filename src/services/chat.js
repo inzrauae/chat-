@@ -41,19 +41,24 @@ export function asksForDetails(text, words) {
   });
 }
 /**
- * The website's automatic details reply, when the customer's message asks for prices / details. At most once a day per customer.
+ * The website's automatic details reply, when the customer's message asks for prices / details.
+ * Careful with customers already in the chat history: it is sent only once ever per customer, and never when the team has already
+ * written to them (in the dashboard or from the WhatsApp phone app). A customer = this chat's visitor, or the same CRM contact.
  * In a WhatsApp chat the reply is also sent to the customer's WhatsApp (see initWhatsApp: via 'auto_reply').
  */
+export const AUTO_REPLY_ID = 'auto_reply'; // sender_id of the automatic reply, so it is recognised even after its text is changed
 export async function sendAutoReply(conv, website, visitor, body) {
   const cfg = { ...DEFAULT_WIDGET, ...fromJson(website.widget_config, {}) };
   const template = String(cfg.auto_reply_message || '').trim();
   if (!cfg.auto_reply_on || !template || conv.mailbox_id || !asksForDetails(body, cfg.auto_reply_words)) return null;
   const text = welcomeText(template, { name: String(visitor?.name || '').trim(), website: website.name });
-  const since = new Date(Date.now() - 86400000).toISOString();
-  const sent = await db('messages as m').join('conversations as c', 'c.id', 'm.conversation_id').where({ 'c.org_id': conv.org_id, 'm.sender_type': 'bot', 'm.body': text })
-    .where((q) => q.where('c.id', conv.id).orWhere('c.visitor_id', conv.visitor_id || '-')).where('m.created_at', '>=', since).first('m.id');
-  if (sent) return null;
-  return postMessage(conv, { sender_type: 'bot', sender_name: cfg.agent_name || 'Support team', body: text, via: 'auto_reply' });
+  const contactId = conv.contact_id || visitor?.contact_id || null;
+  const history = await db('messages as m').join('conversations as c', 'c.id', 'm.conversation_id').where('c.org_id', conv.org_id).where('m.is_internal_note', false)
+    .where((q) => { q.where('c.id', conv.id); if (conv.visitor_id) q.orWhere('c.visitor_id', conv.visitor_id); if (contactId) q.orWhere('c.contact_id', contactId); })
+    .where((q) => q.where('m.sender_type', 'agent').orWhere({ 'm.sender_type': 'bot', 'm.sender_id': AUTO_REPLY_ID }).orWhere({ 'm.sender_type': 'bot', 'm.body': text }))
+    .first('m.id');
+  if (history) return null;
+  return postMessage(conv, { sender_type: 'bot', sender_id: AUTO_REPLY_ID, sender_name: cfg.agent_name || 'Support team', body: text, via: 'auto_reply' });
 }
 
 // ------------------------------------------------------------------ website / widget
