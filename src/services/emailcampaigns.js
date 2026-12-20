@@ -146,12 +146,19 @@ export async function deleteCampaign(orgId, id) {
 
 // ------------------------------------------------------------------ background sending
 const AUTH = /auth|login|credential|535|534|password/i;
+// The hosting mail server's own limit (cPanel: "Domain x has exceeded the max emails per hour (100/100 (100%)) allowed").
+// Not the recipient's fault: the email stays queued and the campaign waits, then carries on by itself.
+const LIMIT = /exceeded the max|max(imum)? (emails|messages|defers)|per hour|rate ?limit|too many (messages|emails|recipients|connections)|sending limit|quota exceeded|try again later/i;
+const LIMIT_WAIT = 20 * 60000; // retry after 20 minutes
+const holdUntil = new Map(); // campaign id -> time it may send again
+export const _clearHolds = () => holdUntil.clear(); // tests
 let ticking = false;
 /** Send the next emails of every running campaign, within its pace (emails in the last hour < per hour). */
 export async function runEmailCampaignTick() {
   if (ticking) return; ticking = true;
   try {
     for (const c of await db('email_campaigns').where({ status: 'sending' })) {
+      if ((holdUntil.get(c.id) || 0) > Date.now()) continue;
       const s = await sender(c.org_id, c.mailbox_id);
       if (!s) { await db('email_campaigns').where({ id: c.id }).update({ status: 'paused', last_error: 'The mailbox of this campaign was removed.', updated_at: now() }); continue; }
       const hourAgo = new Date(Date.now() - 3600000).toISOString();
@@ -168,9 +175,17 @@ export async function runEmailCampaignTick() {
         try {
           await transport.sendMail(buildMail(c, s.c, s.brand, r));
           await db('email_campaign_recipients').where({ id: r.id }).update({ status: 'sent', sent_at: now() });
+          holdUntil.delete(c.id);
+          if (String(c.last_error || '').startsWith('Waiting:')) { c.last_error = null; await db('email_campaigns').where({ id: c.id }).update({ last_error: null }); }
           await db('email_campaigns').where({ id: c.id }).increment('sent_count', 1);
         } catch (e) {
           const why = friendly(e);
+          const raw = `${e.responseCode || ''} ${e.response || ''} ${e.message || ''}`;
+          if (LIMIT.test(raw) || [421, 450, 451, 452].includes(Number(e.responseCode))) {
+            holdUntil.set(c.id, Date.now() + LIMIT_WAIT);
+            await db('email_campaigns').where({ id: c.id }).update({ last_error: `Waiting: the mail server's sending limit was reached (${String(e.response || e.message || '').slice(0, 200)}). Sending continues by itself in 20 minutes.`.slice(0, 500), updated_at: now() });
+            break;
+          }
           if (AUTH.test(`${e.code || ''} ${e.responseCode || ''} ${e.message || ''}`) || e.code === 'ECONNECTION' || e.code === 'ETIMEDOUT') {
             await db('email_campaigns').where({ id: c.id }).update({ status: 'paused', last_error: `Paused: ${why}`.slice(0, 500), updated_at: now() }); break;
           }

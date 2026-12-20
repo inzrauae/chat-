@@ -23,6 +23,7 @@ const POLL_MS = Math.max(15, Number(process.env.MAIL_POLL_SECONDS || 60)) * 1000
 
 /** Emails "sent" while running tests (no real SMTP). */
 export const testOutbox = [];
+export const testHooks = { fail: null }; // tests: (mail) => an error to throw, or nothing
 
 // ------------------------------------------------------------------ settings
 const publicMailbox = (r) => {
@@ -68,7 +69,7 @@ async function imapClient(c, extra = {}) {
   });
 }
 export async function smtpTransport(c) {
-  if (config.isTest) return { sendMail: async (m) => { testOutbox.push(m); return { messageId: m.messageId }; }, verify: async () => true };
+  if (config.isTest) return { sendMail: async (m) => { const err = testHooks.fail?.(m); if (err) throw err; testOutbox.push(m); return { messageId: m.messageId }; }, verify: async () => true };
   const nodemailer = (await import('nodemailer')).default;
   const port = Number(c.smtp_port);
   const { address } = await resolveHost(c.smtp_host, port);

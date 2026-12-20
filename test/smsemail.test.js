@@ -110,8 +110,24 @@ test('email campaigns: from a connected mailbox, to the chosen stage, {name} fil
   for (let i = 0; i < 12; i++) assert.equal((await t.api('post', '/contacts').send({ name: `P${i}`, email: `p${i}@x.example`, stage: 'won' })).status, 201);
   const big = await t.api('post', '/email-campaigns').send({ mailbox_id: box.body.id, subject: 'News', body: 'News', per_hour: 10, stages: ['won'], start: true });
   mb.testOutbox.length = 0;
-  await ec.runEmailCampaignTick(); await ec.runEmailCampaignTick();
+  await ec.runEmailCampaignTick(); await ec.runEmailCampaignTick(); await ec.runEmailCampaignTick();
   assert.equal(mb.testOutbox.length, 10, 'no more than the hourly pace');
   const p = await t.api('post', `/email-campaigns/${big.body.id}/pause`);
   assert.equal(p.body.status, 'paused');
+
+  // The hosting mail server's hourly limit (cPanel 550): nobody is marked failed; the campaign waits and carries on later.
+  const lim = await t.api('post', '/email-campaigns').send({ mailbox_id: box.body.id, subject: 'Offer', body: 'Offer', per_hour: 100, stages: ['won'], start: true });
+  mb.testOutbox.length = 0;
+  let tries = 0;
+  mb.testHooks.fail = () => (++tries > 3 ? Object.assign(new Error('Message failed: 550 Domain pos.example has exceeded the max emails per hour (3/3 (100%)) allowed.  Message discarded.'), { responseCode: 550 }) : null);
+  await ec.runEmailCampaignTick();
+  let got = (await t.api('get', `/email-campaigns/${lim.body.id}`)).body;
+  assert.equal(mb.testOutbox.length, 3); assert.equal(got.status, 'sending'); assert.equal(got.failed_count, 0);
+  assert.match(got.last_error, /sending limit/);
+  await ec.runEmailCampaignTick();
+  assert.equal(mb.testOutbox.length, 3, 'waits while held');
+  mb.testHooks.fail = null; ec._clearHolds();
+  await ec.runEmailCampaignTick(); await ec.runEmailCampaignTick(); await ec.runEmailCampaignTick();
+  got = (await t.api('get', `/email-campaigns/${lim.body.id}`)).body;
+  assert.ok(got.total_count > 3); assert.equal(mb.testOutbox.length, got.total_count); assert.equal(got.sent_count, got.total_count); assert.equal(got.status, 'done'); assert.equal(got.failed_count, 0); assert.equal(got.last_error, null);
 });
