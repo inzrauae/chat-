@@ -504,6 +504,11 @@ r.get(`${base}/contacts`, async (req, res) => {
   const q = db('contacts').where({ org_id: req.org.id }).orderBy('created_at', 'desc').limit(Math.min(Number(req.query.limit) || 100, 500));
   if (req.query.q) q.andWhere((x) => x.where('email', 'like', `%${req.query.q}%`).orWhere('name', 'like', `%${req.query.q}%`).orWhere('phone', 'like', `%${req.query.q}%`));
   if (req.query.tag) q.andWhere('tags', 'like', `%${JSON.stringify(String(req.query.tag)).slice(1, -1)}%`);
+  // One website: its contacts, and customers who chatted on it (a contact can talk to more than one website).
+  if (req.query.website_id) {
+    const site = String(req.query.website_id);
+    q.andWhere((x) => x.where('contacts.website_id', site).orWhereExists(db('conversations as c').whereRaw('c.contact_id = contacts.id').where({ 'c.org_id': req.org.id, 'c.website_id': site })));
+  }
   res.json({ contacts: (await q).map(serializeContact) });
 });
 r.get(`${base}/contacts/:id`, async (req, res) => {

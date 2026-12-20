@@ -447,6 +447,9 @@ fieldset.aud>p{margin:0 0 8px}
 .aud-chips button:hover{border-color:var(--brand)}
 .aud-chips button.on{background:var(--brand);border-color:var(--brand);color:var(--brand-ink);font-weight:600}
 .aud-chips .src-dot{width:8px;height:8px;margin:0}
+.aud-chips .cnt{font-weight:700;font-size:11px;padding:0 6px;border-radius:999px;background:var(--line-2);color:var(--ink-2);margin-left:2px}
+.aud-chips button.on .cnt{background:rgba(255,255,255,.25);color:inherit}
+.aud-chips button.zero{opacity:.45}
 #nc-list summary{cursor:pointer;font-size:12.5px;font-weight:600;color:var(--brand)}
 .aud-tools{display:flex;gap:6px;margin:8px 0 6px}
 .aud-list{max-height:260px;overflow:auto;border:1px solid var(--line);border-radius:9px}
