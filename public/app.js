@@ -660,7 +660,7 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
   const APPS = { 'com.google.android.gm': 'Gmail app', 'com.google.android.googlequicksearchbox': 'Google app', 'com.openai.chatgpt': 'ChatGPT app', 'com.google.android.apps.bard': 'Gemini app',
     'com.facebook.katana': 'Facebook app', 'com.facebook.orca': 'Messenger app', 'com.instagram.android': 'Instagram app', 'com.whatsapp': 'WhatsApp app', 'org.telegram.messenger': 'Telegram app', 'com.linkedin.android': 'LinkedIn app' };
   const refShort = (u) => { const r = urlParts(u); if (!r || !r.host) return null; if (r.app) return APPS[r.host] || `${r.host} (app)`; const p = r.path && r.path !== '/' ? r.path.replace(/\/$/, '') : ''; return r.host + (p.length > 40 ? `${p.slice(0, 38)}…` : p); };
-  const pagePath = (u) => { const r = urlParts(u); if (!r) return u || ''; const keep = new URLSearchParams(r.q); [...keep.keys()].forEach((k) => { if (!/^utm_|^campaign$/.test(k)) keep.delete(k); }); const q = keep.toString(); return `${r.path || '/'}${q ? `?${q}` : ''}`; };
+  const pagePath = (u) => { const r = urlParts(u); if (!r) return u || ''; const keep = new URLSearchParams(r.q); [...keep.keys()].forEach((k) => { if (!/^utm_|^campaign$/.test(k) || /^utm_(term|matchtype)$/.test(k)) keep.delete(k); }); const q = keep.toString(); return `${r.path || '/'}${q ? `?${q}` : ''}`; };
   const fromTag = (v) => { const k = srcKey(v.source); const ref = refShort(v.referrer);
     const own = ref && v.landing_url && urlParts(v.referrer)?.host === urlParts(v.landing_url)?.host; // came from another page of the same site: the source was kept from earlier
     const exact = own ? null : ref;
@@ -668,8 +668,9 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
     const sd = k === 'social' && SOC[v.source_detail] ? (exact ? SOC[v.source_detail] : `${SOC[v.source_detail]} (opened in the app)`) : v.source_detail;
     const det = sd && !/^google ads$/i.test(sd) && sd.toLowerCase() !== SRC[k].toLowerCase() && !(exact || '').toLowerCase().includes(sd.toLowerCase()) ? sd : null;
     const aiName = k === 'ai' ? v.source_detail || 'AI assistant' : null; // ChatGPT, Gemini…: the headline, so it is clear which AI sent them
+    const kw = v.utm_term ? `${k === 'google_ads' || k === 'other_ads' ? 'Keyword' : 'Term'} “${v.utm_term}”` : '';
     const lines = aiName ? [['AI assistant', exact].filter(Boolean).join(' · '), v.utm_campaign ? `Campaign “${v.utm_campaign}”` : ''].filter(Boolean)
-      : [[det, exact].filter(Boolean).join(' · ') || (k === 'direct' ? 'No referring site' : ''), v.utm_campaign ? `Campaign “${v.utm_campaign}”` : ''].filter(Boolean);
+      : [[det, exact].filter(Boolean).join(' · ') || (k === 'direct' ? 'No referring site' : ''), v.utm_campaign ? `Campaign “${v.utm_campaign}”` : '', kw].filter(Boolean);
     return `<span class="src" title="${esc([SRC_HELP[k], v.referrer && !own ? `Came from: ${v.referrer}` : null].filter(Boolean).join('\n'))}"><i class="src-dot src-${k}"></i><span><b>${esc(aiName || SRC[k])}</b>${lines.map((l) => `<small>${esc(l)}</small>`).join('')}</span></span>`; };
   const landTag = (v) => (v.landing_url ? `<a class="vpage" href="${esc(v.landing_url)}" target="_blank" rel="noopener noreferrer" title="${esc(v.landing_url)}">${esc(pagePath(v.landing_url))}</a>` : '<span class="muted small">—</span>');
   const device = (ua) => { if (!ua) return ''; const kind = /iPad|Tablet/i.test(ua) ? 'Tablet' : /Mobi|Android|iPhone/i.test(ua) ? 'Mobile' : 'Computer';
@@ -840,7 +841,7 @@ ${sites.length > 1 ? `<label>Website<select id="fba-site">${[['', 'All websites'
     const tot = keys.reduce((a, k) => ({ leads: a.leads + rep[k].leads, won: a.won + rep[k].won, value: a.value + rep[k].won_value }), { leads: 0, won: 0, value: 0 });
     const card = (c) => `<div class="pcard" draggable="true" data-c="${c.id}"><a href="#/contacts/${c.id}" class="pn">${esc(c.name || c.phone || c.email || 'Customer')}</a>
 ${c.name && c.phone ? `<span class="pp">${esc(c.phone)}</span>` : ''}
-<div class="pmeta">${c.source ? `<span class="src-mini" title="${esc(SRC_HELP[srcKey(c.source)])}"><i class="src-dot src-${srcKey(c.source)}"></i>${esc(SRC[srcKey(c.source)])}${c.utm_campaign ? ` · ${esc(c.utm_campaign)}` : ''}</span>` : ''}${c.deal_value ? `<b class="pv">${rs(c.deal_value)}</b>` : ''}</div>
+<div class="pmeta">${c.source ? `<span class="src-mini" title="${esc(SRC_HELP[srcKey(c.source)])}"><i class="src-dot src-${srcKey(c.source)}"></i>${esc(SRC[srcKey(c.source)])}${c.utm_campaign ? ` · ${esc(c.utm_campaign)}` : ''}${c.utm_term ? ` · “${esc(c.utm_term)}”` : ''}</span>` : ''}${c.deal_value ? `<b class="pv">${rs(c.deal_value)}</b>` : ''}</div>
 ${c.next_task ? `<div class="pt ${dueCls(c.next_task)}">${ic('clock', 12)}${esc(dueText(c.next_task.due_at))} · ${esc(c.next_task.title)}</div>` : ''}
 <select class="pmove" aria-label="Move to stage">${STAGES.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></div>`;
     shell(`<div class="row"><h1>Sales pipeline</h1><span class="right"></span>${can('manager') ? `<button class="btn ghost" id="fbaud" title="Download a customer list to show Facebook / Instagram ads to leads who did not buy yet">${ic('users', 16)}Export for Facebook ads</button>` : ''}<input id="pq" type="search" placeholder="Search name or phone" value="${esc(q)}" style="width:220px"></div>
@@ -851,6 +852,9 @@ ${keys.sort((a, b) => rep[b].won_value - rep[a].won_value || rep[b].won - rep[a]
 <tr class="tot"><td>Total</td><td>${num(tot.leads)}</td><td>${num(tot.won)}</td><td></td><td></td><td>${tot.value ? rs(tot.value) : '—'}</td></tr></tbody></table>`
   : '<div class="empty">No leads in this period yet. A lead is created when a customer shares their name, phone or email in a chat.</div>'}
 <p class="muted small" style="margin:10px 0 0">Win rate = won ÷ (won + lost). Move a customer to <b>Won</b> and enter the sale value to see which ads really pay off.</p></div>
+${d.keywords?.length ? `<div class="card pipe-report"><h3>Which ad keywords bring sales</h3><p class="muted chart-subtitle">New leads in this period by the keyword of the ad they clicked (Google Ads <code>{keyword}</code>)</p>
+<table class="src-table"><thead><tr><th>Keyword</th><th>Leads</th><th>Won</th><th>Lost</th><th>Win rate</th><th>Sales value</th></tr></thead><tbody>
+${d.keywords.map((r) => `<tr><td><i class="src-dot src-${srcKey(r.source)}"></i>${esc(r.keyword)}</td><td>${num(r.leads)}</td><td>${num(r.won)}</td><td>${num(r.lost)}</td><td>${r.won + r.lost ? `${Math.round((r.won / (r.won + r.lost)) * 100)}%` : '—'}</td><td>${r.won_value ? rs(r.won_value) : '—'}</td></tr>`).join('')}</tbody></table></div>` : ''}
 ${rules ? `<details class="card auto-card" id="auto" ${localStorage.getItem('al_auto_open') === '0' ? '' : 'open'}><summary><h3>${ic('bolt', 16)}Automatic moves<span class="muted small">${[rules.interest_words, rules.quote_files, rules.slip_alert, rules.lost_days > 0].filter(Boolean).length} of 4 on</span></h3></summary>
 <p class="muted chart-subtitle">In every chat (WhatsApp, website, email) you can also mark the customer yourself with the <b>Sales</b> buttons under the chat name.</p>
 <div class="auto-rules">
@@ -1370,7 +1374,9 @@ ${siteSel ? `<label class="small">Link for<select id="gads-site" style="width:au
 <li>Open <b>Goals → Conversions → Uploads → Schedules → + (New schedule)</b>. Source: <b>HTTPS</b>. Paste the link above (leave user name and password empty), and choose <b>every day</b>.</li>
 <li>Press <b>Preview</b> to check, then save. Google downloads the file every day and skips sales it already has.</li>
 ${siteSel ? '<li>If each website has its own Google Ads account, choose the website above and use its own link in that account.</li>' : ''}</ol>
-<p class="muted">Only visitors who came from a Google ad click (gclid) can be matched. Keep <b>auto-tagging</b> on in Google Ads (Admin → Account settings).</p></details>`
+<p class="muted">Only visitors who came from a Google ad click (gclid) can be matched. Keep <b>auto-tagging</b> on in Google Ads (Admin → Account settings).</p></details>
+<details class="small" style="margin-top:6px"><summary>See which keyword each ad visitor searched</summary><p>In Google Ads open <b>Admin → Account settings → Tracking → Final URL suffix</b>, paste this and save:</p>
+<pre class="code" style="margin:4px 0;user-select:all">utm_term={keyword}&amp;utm_matchtype={matchtype}</pre><p class="muted">From then on the Visitors page shows the keyword under <b>Came from</b>, leads keep it, and <b>Sales pipeline</b> shows which keywords bring sales. It is the keyword in your ad group that matched the search, not the exact words typed.</p></details>`
   : '<p class="small muted">Turn on to get a private link with your Won sales that Google Ads downloads every day.</p>'}</div>
 <div class="card" style="margin:10px 0"><div class="row"><b>Meta (Facebook / Instagram) Pixel</b><span class="right"></span><button class="btn sm" id="px-add">Add a Pixel</button></div>
 ${d.pixels.length ? d.pixels.map((p) => `<div class="row" style="margin:8px 0"><span>${esc(p.pixel_name || 'Pixel')} <span class="muted small">${esc(p.pixel_id)}</span></span> ${p.last_error ? '<span class="tag bad">error</span>' : tag('connected', 'ok')}<span class="muted small">· 🌐 ${esc(p.website_name || 'All websites')} · ${num(p.sent)} sale${p.sent === 1 ? '' : 's'} sent</span>

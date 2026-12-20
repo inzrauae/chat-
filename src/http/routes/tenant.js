@@ -437,7 +437,7 @@ r.get(`${base}/visitors`, async (req, res) => {
         known: !!(v.name || v.email || v.phone || c), whatsapp_url: phone ? chat.whatsappLink(phone) : null,
         chats: mine.length, last_conversation_id: mine[0]?.id || null, last_chat_at: mine[0]?.last_message_at || null, open_conversation_id: mine.find((x) => x.status !== 'closed')?.id || null,
         country: v.country && v.country !== '--' ? v.country : null, region: v.region || null, city: v.city || null, current_url: v.current_url, current_title: v.current_title, referrer: v.referrer, page_views: v.page_views, visits: v.visits, online_since: since(v.id), user_agent: v.user_agent,
-        source: v.source || 'direct', source_detail: v.source_detail || null, utm_campaign: v.utm_campaign || null, landing_url: v.landing_url || null };
+        source: v.source || 'direct', source_detail: v.source_detail || null, utm_campaign: v.utm_campaign || null, utm_term: v.utm_term || null, landing_url: v.landing_url || null };
     }).sort((a, b) => (b.known - a.known) || ((b.online_since || 0) - (a.online_since || 0))) });
 });
 // Past visits in a period (today, this week, this month: the browser sends its own local start time), each with exactly where it came from.
@@ -450,7 +450,7 @@ r.get(`${base}/visitors/history`, async (req, res) => {
   const LIMIT = 1000;
   const [rows, bySource, [{ n: total }], [{ n: people }]] = await Promise.all([
     scope(db('visits as x')).leftJoin('visitors as v', 'v.id', 'x.visitor_id').orderBy('x.created_at', 'desc').limit(LIMIT)
-      .select('x.id', 'x.visitor_id', 'x.website_id', 'x.source', 'x.source_detail', 'x.utm_campaign', 'x.landing_url', 'x.referrer', 'x.created_at',
+      .select('x.id', 'x.visitor_id', 'x.website_id', 'x.source', 'x.source_detail', 'x.utm_campaign', 'x.utm_term', 'x.landing_url', 'x.referrer', 'x.created_at',
         'v.name', 'v.email', 'v.phone', 'v.contact_id', 'v.country', 'v.region', 'v.city', 'v.user_agent', 'v.visits', 'v.page_views', 'v.last_seen_at', 'v.banned'),
     scope(db('visits as x')).select('x.source').count({ n: '*' }).groupBy('x.source'),
     scope(db('visits as x')).count({ n: '*' }),
@@ -470,7 +470,7 @@ r.get(`${base}/visitors/history`, async (req, res) => {
     ai: Object.fromEntries(ai.map((x) => [x.source_detail || 'Other AI', Number(x.n)])), // which AI assistant: { ChatGPT: 62, Gemini: 4 }
     visits: rows.map((r) => {
       const c = contacts[r.contact_id] || null; const phone = r.phone || c?.phone || null; const conv = chatOf[r.id];
-      return { id: r.id, visitor_id: r.visitor_id, website_id: r.website_id, at: r.created_at, source: r.source || 'direct', source_detail: r.source_detail, utm_campaign: r.utm_campaign,
+      return { id: r.id, visitor_id: r.visitor_id, website_id: r.website_id, at: r.created_at, source: r.source || 'direct', source_detail: r.source_detail, utm_campaign: r.utm_campaign, utm_term: r.utm_term || null,
         landing_url: r.landing_url, referrer: r.referrer, name: r.name || c?.name || null, email: r.email || c?.email || null, phone, contact_id: r.contact_id || null,
         known: !!(r.name || r.email || r.phone || c), whatsapp_url: phone ? chat.whatsappLink(phone) : null,
         country: r.country && r.country !== '--' ? r.country : null, region: r.region || null, city: r.city || null, user_agent: r.user_agent, visits: r.visits,
@@ -600,13 +600,13 @@ r.get(`${base}/pipeline`, async (req, res) => {
     const q = db('contacts').where({ org_id: req.org.id, stage: st }).orderByRaw('coalesce(stage_changed_at, created_at) desc').limit(150);
     if (search) q.andWhere((x) => x.where('name', 'like', `%${search}%`).orWhere('phone', 'like', `%${search}%`).orWhere('email', 'like', `%${search}%`));
     const [rows, total, value] = await Promise.all([q, db('contacts').where({ org_id: req.org.id, stage: st }).count({ n: '*' }).first(), db('contacts').where({ org_id: req.org.id, stage: st }).sum({ v: 'deal_value' }).first()]);
-    stages[st] = { total: Number(total.n), value: Number(value.v) || 0, contacts: rows.map((c) => ({ id: c.id, name: c.name, phone: c.phone, email: c.email, source: c.source, source_detail: c.source_detail, utm_campaign: c.utm_campaign, deal_value: c.deal_value === null ? null : Number(c.deal_value), stage_changed_at: c.stage_changed_at, created_at: c.created_at })) };
+    stages[st] = { total: Number(total.n), value: Number(value.v) || 0, contacts: rows.map((c) => ({ id: c.id, name: c.name, phone: c.phone, email: c.email, source: c.source, source_detail: c.source_detail, utm_campaign: c.utm_campaign, utm_term: c.utm_term || null, deal_value: c.deal_value === null ? null : Number(c.deal_value), stage_changed_at: c.stage_changed_at, created_at: c.created_at })) };
   }
   const ids = Object.values(stages).flatMap((s) => s.contacts.map((c) => c.id));
   const next = ids.length ? await db('tasks').where({ org_id: req.org.id }).whereIn('contact_id', ids).whereNull('done_at').orderBy('due_at', 'asc').select('contact_id', 'title', 'due_at') : [];
   const nextBy = {}; for (const t of next) nextBy[t.contact_id] ||= t;
   for (const s of Object.values(stages)) for (const c of s.contacts) c.next_task = nextBy[c.id] || null;
-  res.json({ stages, report: await crm.sourceReport(req.org.id, days), days });
+  res.json({ stages, report: await crm.sourceReport(req.org.id, days), keywords: await crm.keywordReport(req.org.id, days), days });
 });
 const taskSchema = z.object({ title: z.string().min(1).max(300), due_at: z.string().refine((d) => !Number.isNaN(Date.parse(d)), 'Choose a date and time'), contact_id: z.string().nullable().optional(),
   conversation_id: z.string().nullable().optional(), assigned_user_id: z.string().nullable().optional() });

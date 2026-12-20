@@ -53,7 +53,7 @@ async function contactFor(conv) {
   }
   const contact = { id: uuid(), org_id: conv.org_id, website_id: conv.website_id, name: v?.name || null, email: v?.email || null, phone: v?.phone || null,
     attributes: toJson({}), tags: toJson([]), created_at: now(), stage: 'new',
-    ...(v?.source && v.source !== 'bot' ? { source: v.source, source_detail: v.source_detail || null, utm_campaign: v.utm_campaign || null } : {}) };
+    ...(v?.source && v.source !== 'bot' ? { source: v.source, source_detail: v.source_detail || null, utm_campaign: v.utm_campaign || null, utm_term: v.utm_term || null } : {}) };
   await db('contacts').insert(contact);
   await db('conversations').where({ id: conv.id }).update({ contact_id: contact.id });
   if (v) await db('visitors').where({ id: v.id }).update({ contact_id: contact.id });

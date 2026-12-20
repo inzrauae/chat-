@@ -77,8 +77,8 @@ export async function identifyVisitor(website, { token, url, title, referrer, us
   // Where this visit came from (organic search, Google Ads, Facebook ads, social, direct…), see lib/traffic.js.
   // Robots (Googlebot, Google's ad checker…) get a session so the page works, but are never counted as traffic.
   const bot = isBot(userAgent) || isLocalUrl(url); // robots, and test copies of the website on a developer's computer
-  const src = bot ? { source: 'bot', detail: null, campaign: null, internal: false } : classifySource({ url, referrer, userAgent });
-  const landing = { source: src.source, source_detail: src.detail, utm_campaign: src.campaign, landing_url: url?.slice(0, 1000) || null };
+  const src = bot ? { source: 'bot', detail: null, campaign: null, term: null, internal: false } : classifySource({ url, referrer, userAgent });
+  const landing = { source: src.source, source_detail: src.detail, utm_campaign: src.campaign, utm_term: src.term || null, landing_url: url?.slice(0, 1000) || null };
   let entry = false; // a new visit starts: record it for the traffic-source reports
   // Location from the IP address (local database, see services/geo.js): looked up for new visitors and when the address changes.
   const geoFor = async () => { const g = bot ? null : await geoLookup(ip).catch(() => null); return g ? { country: g.country, region: g.region, city: g.city } : {}; };
@@ -91,13 +91,13 @@ export async function identifyVisitor(website, { token, url, title, referrer, us
   } else {
     const returning = visitor.last_seen_at && (Date.now() - new Date(visitor.last_seen_at).getTime()) > 30 * 60000;
     // A new visit, or the same visitor arriving again from an ad or tagged link: update the source. A page-to-page click inside the site keeps it.
-    const reentry = returning || (!src.internal && src.source !== 'direct' && (src.source !== visitor.source || src.campaign !== visitor.utm_campaign));
+    const reentry = returning || (!src.internal && src.source !== 'direct' && (src.source !== visitor.source || src.campaign !== visitor.utm_campaign || (src.term || null) !== (visitor.utm_term || null)));
     await db('visitors').where({ id: visitor.id }).update({ current_url: url?.slice(0, 1000) || visitor.current_url, current_title: title?.slice(0, 300) || visitor.current_title,
       page_views: visitor.page_views + 1, visits: visitor.visits + (returning ? 1 : 0), last_seen_at: now(), ip: ip || visitor.ip,
       ...(ip && (ip !== visitor.ip || !visitor.country) ? await geoFor() : {}),
       ...(reentry ? (src.internal ? {} : { ...landing, referrer: referrer?.slice(0, 1000) || null }) : {}) });
     entry = reentry;
-    if (reentry && src.internal) Object.assign(landing, { source: visitor.source || 'direct', source_detail: visitor.source_detail, utm_campaign: visitor.utm_campaign });
+    if (reentry && src.internal) Object.assign(landing, { source: visitor.source || 'direct', source_detail: visitor.source_detail, utm_campaign: visitor.utm_campaign, utm_term: visitor.utm_term });
   }
   if (entry && !bot) await db('visits').insert({ id: uuid(), org_id: website.org_id, website_id: website.id, visitor_id: visitor.id, ...landing, referrer: (src.internal ? visitor.referrer : referrer?.slice(0, 1000)) || null, created_at: now() });
   if (name || email) await updateVisitorIdentity(visitor, { name, email });
@@ -116,14 +116,14 @@ export async function updateVisitorIdentity(visitor, { name, email, phone, exter
     let contact = email ? await db('contacts').where({ org_id: visitor.org_id, email }).first() : await db('contacts').where({ org_id: visitor.org_id, phone }).whereNull('email').first();
     if (!contact) {
       contact = { id: uuid(), org_id: visitor.org_id, website_id: visitor.website_id, email, name: name || null, phone: phone || null, external_id: external_id || null, attributes: toJson(attributes || {}), tags: toJson([]), created_at: now(),
-        stage: 'new', ...(visitor.source && visitor.source !== 'bot' ? { source: visitor.source, source_detail: visitor.source_detail || null, utm_campaign: visitor.utm_campaign || null } : {}) }; // the lead remembers which traffic source brought them
+        stage: 'new', ...(visitor.source && visitor.source !== 'bot' ? { source: visitor.source, source_detail: visitor.source_detail || null, utm_campaign: visitor.utm_campaign || null, utm_term: visitor.utm_term || null } : {}) }; // the lead remembers which traffic source brought them
       await db('contacts').insert(contact);
       bus.emit('contact.created', { orgId: visitor.org_id, contact });
     } else {
       const patch = {};
       if (name && !contact.name) patch.name = name;
       if (phone && !contact.phone) patch.phone = phone;
-      if (!contact.source && visitor.source && visitor.source !== 'bot') Object.assign(patch, { source: visitor.source, source_detail: visitor.source_detail || null, utm_campaign: visitor.utm_campaign || null });
+      if (!contact.source && visitor.source && visitor.source !== 'bot') Object.assign(patch, { source: visitor.source, source_detail: visitor.source_detail || null, utm_campaign: visitor.utm_campaign || null, utm_term: visitor.utm_term || null });
       if (Object.keys(patch).length) await db('contacts').where({ id: contact.id }).update(patch);
     }
     contactId = contact.id;

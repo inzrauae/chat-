@@ -51,15 +51,16 @@ export const inAppSocial = (ua) => (ua ? IN_APP.find(([, re]) => re.test(ua))?.[
 
 /**
  * @param {{ url?: string, referrer?: string, userAgent?: string }} visit  landing page URL (with its query string), document.referrer and the browser's user agent
- * @returns {{ source: string, detail: string|null, campaign: string|null, internal: boolean }}
+ * @returns {{ source: string, detail: string|null, campaign: string|null, term: string|null, internal: boolean }}
  *   `internal` = the referrer is the same website and nothing else marks the visit: not a new entry, keep the previous source.
  */
 export function classifySource({ url, referrer, userAgent } = {}) {
   const q = params(url);
   const utmSource = (q.get('utm_source') || '').trim(); const utmMedium = (q.get('utm_medium') || '').trim();
   const campaign = cut(q.get('utm_campaign') || q.get('campaign') || null);
+  const term = cut(q.get('utm_term') || q.get('keyword') || null); // the ad keyword (Google Ads {keyword})
   const ref = host(referrer); const self = host(url);
-  const out = (source, detail) => ({ source, detail: cut(detail), campaign, internal: false });
+  const out = (source, detail) => ({ source, detail: cut(detail), campaign, term, internal: false });
 
   // 1. Ad click IDs added automatically by the ad platforms.
   if (q.get('gclid') || q.get('gbraid') || q.get('wbraid') || q.get('gad_source') || q.get('gad_campaignid')) return out('google_ads', utmSource || 'Google Ads');
@@ -89,7 +90,7 @@ export function classifySource({ url, referrer, userAgent } = {}) {
 
   // 4. The referring website. With no referrer, an in-app browser still tells which social app the link was opened in.
   if (!ref) { const app = inAppSocial(userAgent); return app ? out('social', app) : out('direct', null); }
-  if (ref === self) return { source: 'direct', detail: null, campaign, internal: true };
+  if (ref === self) return { source: 'direct', detail: null, campaign, term, internal: true };
   if (aiName(ref)) return out('ai', aiName(ref)); // before the search engines: gemini.google.com is not Google search
   if (GOOGLE_ADS_HOSTS.test(ref)) return out('google_ads', ref);
   if (MAIL_HOSTS.test(ref)) return out('email', ref === 'com.google.android.gm' ? 'Gmail app' : ref);

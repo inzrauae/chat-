@@ -37,6 +37,20 @@ export async function sourceReport(orgId, days) {
   return out;
 }
 
+/** Leads and sales per ad keyword (utm_term) in the period, best first. */
+export async function keywordReport(orgId, days) {
+  const q = db('contacts').where({ org_id: orgId }).whereNotNull('utm_term').where('utm_term', '!=', '');
+  if (days > 0) q.where('created_at', '>=', new Date(Date.now() - days * 86400000).toISOString());
+  const out = {};
+  for (const r of await q.select('utm_term', 'source', 'stage', 'deal_value')) {
+    const k = r.utm_term.trim().toLowerCase();
+    const o = (out[k] ||= { keyword: r.utm_term.trim(), source: r.source, leads: 0, won: 0, won_value: 0, lost: 0 });
+    o.leads++;
+    if (r.stage === 'won') { o.won++; o.won_value += Number(r.deal_value) || 0; } else if (r.stage === 'lost') o.lost++;
+  }
+  return Object.values(out).sort((a, b) => b.won_value - a.won_value || b.won - a.won || b.leads - a.leads).slice(0, 30);
+}
+
 // ------------------------------------------------------------------ follow-up reminders (tasks)
 
 const serializeTask = (t) => ({ ...t, done: !!t.done_at });

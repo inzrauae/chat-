@@ -153,3 +153,25 @@ test('traffic clean-up: localhost visitors leave the visits, WhatsApp link wrapp
   assert.equal(await db('visits').where({ id: 'vloc1' }).first(), undefined);
   assert.deepEqual(await db('visits').where({ id: 'vwa1' }).first('source', 'source_detail'), { source: 'social', source_detail: 'whatsapp' });
 });
+
+test('ad keyword (utm_term): kept on the visit, the visitor and the lead; Sales pipeline shows which keywords bring sales', async () => {
+  assert.equal(classifySource({ url: 'https://possystem.lk/?gclid=x&utm_term=pos+system+sri+lanka&utm_matchtype=p', referrer: '' }).term, 'pos system sri lanka');
+  assert.equal(classifySource({ url: 'https://possystem.lk/', referrer: 'https://www.google.com/' }).term, null);
+  const t = await newTenant('Keywords');
+  const { db } = await import('../src/db/index.js');
+  const site = (await addWebsite(t, 'possystem.lk', 'https://possystem.lk')).body.website;
+  const session = (body, tok) => { const r = c.request.post(`/widget/v1/${site.widget_key}/session`); return (tok ? r.set('x-visitor-token', tok) : r).send(body); };
+  const a = await session({ url: 'https://possystem.lk/pricing?gclid=G1&utm_term=billing%20software', referrer: '', email: 'kw1@example.com', name: 'Kasun' });
+  await session({ url: 'https://possystem.lk/features', referrer: 'https://possystem.lk/pricing' }, a.body.visitor_token); // a click inside the site keeps it
+  await session({ url: 'https://possystem.lk/?gclid=G2&utm_term=Billing%20Software', referrer: '', email: 'kw2@example.com', name: 'Ruwan' });
+  await session({ url: 'https://possystem.lk/?gclid=G3&utm_term=pos%20machine', referrer: '', email: 'kw3@example.com', name: 'Sahan' });
+  const lead = await db('contacts').where({ org_id: t.org.id, email: 'kw1@example.com' }).first();
+  assert.equal(lead.utm_term, 'billing software');
+  assert.equal((await db('visitors').where({ contact_id: lead.id }).first()).utm_term, 'billing software');
+  await db('contacts').where({ org_id: t.org.id, email: 'kw2@example.com' }).update({ stage: 'won', won_at: new Date().toISOString(), deal_value: 90000 });
+  const p = (await t.api('get', '/pipeline?days=30')).body;
+  assert.deepEqual(p.keywords.map((k) => [k.keyword.toLowerCase(), k.leads, k.won, k.won_value]), [['billing software', 2, 1, 90000], ['pos machine', 1, 0, 0]]);
+  assert.ok(Object.values(p.stages).flatMap((s) => s.contacts).some((c2) => c2.utm_term === 'pos machine'));
+  const h = (await t.api('get', `/visitors/history?from=${encodeURIComponent(new Date(Date.now() - 3600000).toISOString())}`)).body;
+  assert.deepEqual(h.visits.map((x) => x.utm_term).filter(Boolean).sort(), ['Billing Software', 'billing software', 'pos machine']);
+});
