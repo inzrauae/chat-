@@ -38,6 +38,8 @@ export const DEFAULT_WIDGET = {
   // More follow-ups: step 2 N minutes after the first follow-up, step 3 N minutes after step 2 (on when it has a message; --- = separate messages).
   followup2_minutes: 120, followup2_message: '', followup2_message_si: '', followup2_message_ta: '',
   followup3_minutes: 60, followup3_message: '', followup3_message_si: '', followup3_message_ta: '',
+  followup4_minutes: 60, followup4_message: '', followup4_message_si: '', followup4_message_ta: '',
+  followup_calls: false, // the customer's answer to a follow-up goes to Need call
   calloffer_on: false, calloffer_minutes: 60,
   // WhatsApp form on the last part of the automatic reply (business name, type, demo time); after it: the two messages below (see waforms.js).
   wa_form_on: false, form_after_message: '', form_after_message_si: '', form_after_message_ta: '', form_call_message: '', form_call_message_si: '', form_call_message_ta: '',

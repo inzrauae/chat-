@@ -183,6 +183,7 @@ test('WhatsApp form: details form button on message 2; after it is submitted, th
   const made = sent().filter((r) => r.path === '/1234500099/flows');
   assert.equal(made.length, 1);
   assert.match(made[0].body.flow_json, /business_name/);
+  assert.doesNotMatch(made[0].body.flow_json, /demo_time/, 'no demo time field');
   assert.equal(made[0].body.publish, true);
   assert.equal(flowMsg.body.interactive.body.text, '📝 පොඩි විස්තර ටිකක් ඕනේ');
   assert.equal(flowMsg.body.interactive.action.parameters.flow_cta, 'විස්තර දෙන්න');
@@ -193,21 +194,20 @@ test('WhatsApp form: details form button on message 2; after it is submitted, th
 
   const submit = (data) => { const p = delivery('5550002221110', { from, text: 'x' }); const m = p.entry[0].changes[0].value.messages[0];
     delete m.text; m.type = 'interactive'; m.interactive = { type: 'nfm_reply', nfm_reply: { name: 'flow', body: 'Sent', response_json: JSON.stringify(data) } }; return post(p); };
-  await submit({ flow_token: token, business_name: 'Nimal Stores', business_type: 'supermarket', demo_time: 'හෙට 10ට' });
+  await submit({ flow_token: token, business_name: 'Nimal Stores', business_type: 'supermarket' });
   const answer = await waitFor(() => c.db('messages').where({ conversation_id: convId, sender_type: 'visitor' }).where('body', 'like', '📝 Business name%').first());
-  assert.equal(answer.body, '📝 Business name: Nimal Stores\nBusiness type: Supermarket\nFree time for a demo: හෙට 10ට');
+  assert.equal(answer.body, '📝 Business name: Nimal Stores\nBusiness type: Supermarket');
   const callForm = await waitFor(() => sent().find((r) => r.body?.interactive?.type === 'flow' && r.body.interactive.action.parameters.flow_token.startsWith('call:')));
   assert.equal(callForm.body.interactive.body.text, '📞 call time එකක් පහළින් දෙන්න 👇');
   const t2 = sent().map((r) => r.body?.text?.body || (r.body?.interactive?.action?.parameters?.flow_token?.startsWith('call:') ? 'CALLFORM' : null)).filter(Boolean);
   assert.ok(t2.indexOf('🌐 https://possystem.lk') >= 0 && t2.indexOf('🌐 https://possystem.lk') < t2.indexOf('CALLFORM'), `link before the call form: ${t2}`);
-  let req = await waitFor(() => c.db('tasks').where({ conversation_id: convId, created_by: 'call_request' }).first());
-  assert.equal(req.title, 'Demo: හෙට 10ට · Nimal Stores (Supermarket)');
+  assert.equal(await c.db('tasks').where({ conversation_id: convId, created_by: 'call_request' }).first(), undefined, 'no time given yet');
   const contact = await c.db('contacts').where({ id: (await c.db('conversations').where({ id: convId }).first()).contact_id }).first();
   assert.equal(JSON.parse(contact.attributes).business_name, 'Nimal Stores');
 
   await submit({ flow_token: callForm.body.interactive.action.parameters.flow_token, call_time: 'අද හවස 4ට' });
-  req = await waitFor(async () => { const r = await c.db('tasks').where({ id: req.id }).first(); return r.title.includes('4ට') && r; });
-  assert.equal(req.title, 'Demo: හෙට 10ට · Nimal Stores (Supermarket) · අද හවස 4ට');
+  const req = await waitFor(() => c.db('tasks').where({ conversation_id: convId, created_by: 'call_request' }).first());
+  assert.equal(req.title, 'අද හවස 4ට');
   assert.equal(sent().filter((r) => r.path === '/1234500099/flows').length, 2, 'each form is made once');
 
   // A second customer: the forms already exist at Meta.
@@ -224,13 +224,14 @@ test('follow-up chain with the form on: 4 h after the form messages, then 2 h la
   const site = (await addWebsite(t, 'possystem.lk')).body.website;
   await t.api('post', '/whatsapp').send({ website_id: site.id, phone_number_id: '5550001110009', access_token: 'tok', app_secret: SECRET });
   const save = await t.api('put', `/websites/${site.id}/widget`).send({ wa_form_on: true, followup_on: true, followup_hours: 4, followup_message_si: 'F1',
-    followup2_minutes: 120, followup2_message_si: 'F2a\n---\nF2b', followup3_minutes: 60, followup3_message_si: 'F3' });
+    followup2_minutes: 120, followup2_message_si: 'F2a\n---\nF2b', followup3_minutes: 60, followup3_message_si: 'F3', followup4_minutes: 60, followup4_message_si: 'F4', followup_calls: true });
   assert.equal(save.status, 200, JSON.stringify(save.body));
   const conv = async (from) => waitFor(async () => { const v = await c.db('visitors').where({ phone: `+${from}` }).first(); return v && c.db('conversations').where({ visitor_id: v.id }).first(); });
   const say = (cv, who, id, body, h) => c.db('messages').insert({ id: crypto.randomUUID(), org_id: t.org.id, conversation_id: cv.id, sender_type: who, sender_id: id, body, attachments: '[]', is_internal_note: false, created_at: ago(h) });
   const quiet = (cv, h) => c.db('conversations').where({ id: cv.id }).update({ last_message_at: ago(h) });
-  const ours = async (cv) => (await c.db('messages').where({ conversation_id: cv.id, sender_type: 'bot' }).whereIn('sender_id', ['followup', 'followup2', 'followup3']).orderBy('created_at')).map((m) => m.body);
-  const age = async (cv, h) => { await c.db('messages').where({ conversation_id: cv.id }).whereIn('sender_id', ['followup', 'followup2', 'followup3']).where('created_at', '>', ago(0.01)).update({ created_at: ago(h) }); await quiet(cv, h); };
+  const FU = ['followup', 'followup2', 'followup3', 'followup4'];
+  const ours = async (cv) => (await c.db('messages').where({ conversation_id: cv.id, sender_type: 'bot' }).whereIn('sender_id', FU).orderBy('created_at')).map((m) => m.body);
+  const age = async (cv, h) => { await c.db('messages').where({ conversation_id: cv.id }).whereIn('sender_id', FU).where('created_at', '>', ago(0.01)).update({ created_at: ago(h) }); await quiet(cv, h); };
 
   await post(delivery('5550001110009', { from: '94776660001', text: 'සිංහල' })); const a = await conv('94776660001');
   await c.db('messages').where({ conversation_id: a.id }).update({ created_at: ago(8) });
@@ -254,7 +255,17 @@ test('follow-up chain with the form on: 4 h after the form messages, then 2 h la
   await age(a, 1.5);
   await fu.sendFollowUps({ at: noon() });
   assert.deepEqual(await ours(a), ['F1', 'F2a', 'F2b', 'F3']);
-  await age(a, 1);
+  await age(a, 1.1);
   await fu.sendFollowUps({ at: noon() });
-  assert.equal((await ours(a)).length, 4, 'the end');
+  assert.deepEqual(await ours(a), ['F1', 'F2a', 'F2b', 'F3', 'F4']);
+  await age(a, 1.1);
+  await fu.sendFollowUps({ at: noon() });
+  assert.equal((await ours(a)).length, 5, 'the end');
+
+  // An answer to a follow-up goes to Need call.
+  fu.initCallRequests();
+  await c.db('messages').where({ conversation_id: a.id, sender_id: 'followup4' }).update({ created_at: new Date(Date.now() - 60000).toISOString() }); // within the last day, whatever the time of the test
+  await post(delivery('5550001110009', { from: '94776660001', text: 'හෙට 3ට meeting එකක් ගමු' }));
+  const req = await waitFor(() => c.db('tasks').where({ conversation_id: a.id, created_by: 'call_request' }).first());
+  assert.equal(req.title, 'හෙට 3ට meeting එකක් ගමු');
 });

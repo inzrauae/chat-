@@ -5,7 +5,7 @@ import { upsertCallRequest } from './followup.js';
 
 /**
  * WhatsApp forms (Meta "WhatsApp Flows") in the automatic reply, when a website switches on wa_form_on:
- * - the last part of the automatic reply gets a button that opens the details form: business name, business type, a free time for a demo;
+ * - the last part of the automatic reply gets a button that opens the details form: business name and business type;
  * - when the customer submits it: their answers are shown in the chat (and saved on the CRM contact), a demo time goes to Need call,
  *   then form_after_message (e.g. the website link) and form_call_message with a button that opens the call-time form;
  * - the call-time form's answer goes to Need call.
@@ -13,7 +13,7 @@ import { upsertCallRequest } from './followup.js';
  * if that fails the message is sent as plain text, so the customer always gets it.
  */
 export const FORM_ID = 'wa_form'; // sender_id of our form messages (the link / call-time messages after the form)
-const FORM_VERSION = 1; // raise when the forms below change: new forms are made at Meta
+const FORM_VERSION = 2; // 2: without the demo time field // raise when the forms below change: new forms are made at Meta
 
 const T = {
   si: { cta: 'විස්තර දෙන්න', call_cta: 'Time එක දෙන්න', submit: 'යවන්න', business: 'Business එකේ නම', type: 'ව්‍යාපාර වර්ගය', demo: 'Demo එකට free time',
@@ -34,7 +34,7 @@ export function flowJson(kind, lang, title) {
   const t = T[langOf(lang)];
   const input = (name, label, required, help) => ({ type: 'TextInput', name, label, required, 'input-type': 'text', ...(help ? { 'helper-text': help } : {}) });
   const fields = kind === 'lead'
-    ? [input('business_name', t.business, true), { type: 'Dropdown', name: 'business_type', label: t.type, required: true, 'data-source': TYPE_IDS.map((id, i) => ({ id, title: t.types[i] })) }, input('demo_time', t.demo, false, t.demo_help)]
+    ? [input('business_name', t.business, true), { type: 'Dropdown', name: 'business_type', label: t.type, required: true, 'data-source': TYPE_IDS.map((id, i) => ({ id, title: t.types[i] })) }]
     : [input('call_time', t.call, true, t.call_help)];
   const payload = Object.fromEntries(fields.map((f) => [f.name, `\${form.${f.name}}`]));
   return { version: '6.0', screens: [{ id: kind === 'lead' ? 'LEAD' : 'CALL', title: String(title || 'Details').slice(0, 30), terminal: true, success: true,
@@ -103,7 +103,7 @@ export function formText(m) {
   if (!f) return null;
   const a = f.answers;
   if (f.kind === 'call') return `📞 Time for a call: ${a.call_time || '-'}`;
-  return [`📝 Business name: ${a.business_name || '-'}`, `Business type: ${typeName(a.business_type) || '-'}`, `Free time for a demo: ${a.demo_time || '-'}`].join('\n');
+  return [`📝 Business name: ${a.business_name || '-'}`, `Business type: ${typeName(a.business_type) || '-'}`, a.demo_time ? `Free time for a demo: ${a.demo_time}` : null].filter(Boolean).join('\n');
 }
 
 /** After a form is submitted: save the answers, Need call, and (details form) the next messages. */

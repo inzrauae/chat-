@@ -52,8 +52,8 @@ export const callOfferMinutes = (cfg) => Math.min(1200, Math.max(5, Number(cfg.c
  * More follow-ups after the first one: step 2 `followup2_minutes` after the first follow-up, step 3 `followup3_minutes` after step 2,
  * each only when the step before is still the last message (the customer and the team have not written since). A step is on when it has a message.
  */
-const STEP = { followup: 1, followup2: 2, followup3: 3 };
-const extraStep = (cfg, n) => (n <= 3 && ['', '_si', '_ta'].some((l) => String(cfg[`followup${n}_message${l}`] || '').trim())
+const STEP = { followup: 1, followup2: 2, followup3: 3, followup4: 4 };
+const extraStep = (cfg, n) => (n <= 4 && ['', '_si', '_ta'].some((l) => String(cfg[`followup${n}_message${l}`] || '').trim())
   ? { minutes: Math.min(1200, Math.max(5, Number(cfg[`followup${n}_minutes`]) || (n === 2 ? 120 : 60))) } : null);
 const localHour = (date, tz) => { try { return Number(new Intl.DateTimeFormat('en-GB', { hour: 'numeric', hourCycle: 'h23', timeZone: tz }).format(date)); } catch { return date.getUTCHours(); } };
 
@@ -65,7 +65,7 @@ export async function sendFollowUps({ at = new Date() } = {}) {
   for (const w of sites) {
     const hours = Math.min(20, Math.max(1, Number(w.cfg.followup_hours) || 4));
     const callMin = callOfferMinutes(w.cfg);
-    const steps = w.cfg.followup_on ? [extraStep(w.cfg, 2), extraStep(w.cfg, 3)].filter(Boolean) : [];
+    const steps = w.cfg.followup_on ? [extraStep(w.cfg, 2), extraStep(w.cfg, 3), extraStep(w.cfg, 4)].filter(Boolean) : [];
     const soonestMs = Math.min(w.cfg.followup_on ? hours * 60 : 1e6, w.cfg.calloffer_on ? callMin : 1e6, ...steps.map((s) => s.minutes)) * 60000;
     const org = await db('organizations').where({ id: w.org_id }).first('timezone');
     const hour = localHour(at, org?.timezone && org.timezone !== 'UTC' ? org.timezone : 'Asia/Colombo');
@@ -131,7 +131,10 @@ export async function onCustomerMessage({ conversation: conv, message }) {
   if (message?.sender_type !== 'visitor' || !conv?.whatsapp_id) return null;
   const recent = await db('messages').where({ conversation_id: conv.id, is_internal_note: false }).whereNot('sender_type', 'system')
     .where('created_at', '>=', new Date(Date.now() - 86400000).toISOString()).orderBy('created_at', 'desc').limit(30);
-  const i = recent.findIndex((m) => m.sender_id === CALLOFFER_ID);
+  // With followup_calls on, an answer to a follow-up counts too (e.g. a follow-up that asks for a time for a meeting).
+  const w = await db('websites').where({ id: conv.website_id }).first('widget_config');
+  const followupCalls = !!fromJson(w?.widget_config, {}).followup_calls;
+  const i = recent.findIndex((m) => m.sender_id === CALLOFFER_ID || (followupCalls && STEP[m.sender_id]));
   if (i < 0 || recent.slice(0, i).some((m) => m.sender_type !== 'visitor')) return null;
   const text = recent.slice(0, i).reverse().map((m) => String(m.body || '').trim()).filter(Boolean).join(' · ').slice(0, 300) || '(no text)';
   return upsertCallRequest(conv, { since: recent[i].created_at, title: text });
