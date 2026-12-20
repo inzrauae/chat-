@@ -408,7 +408,7 @@ let wired = false;
 export function initWhatsApp() {
   if (wired) return; wired = true;
   bus.on('message.created', ({ conversation, message, via }) => {
-    const auto = message.sender_type === 'bot' && via === 'auto_reply'; // the automatic price / details reply
+    const auto = message.sender_type === 'bot' && (via === 'auto_reply' || via === 'followup'); // the automatic details reply / the follow-up
     if (!conversation?.whatsapp_id || (message.sender_type !== 'agent' && !auto) || message.is_internal_note || message.from_phone_app) return; // already sent from the phone
     const next = (queues.get(conversation.id) || Promise.resolve()).then(() => sendWhatsAppReply(conversation, message)).catch((e) => console.error('[whatsapp] reply failed:', e.message));
     queues.set(conversation.id, next);

@@ -29,6 +29,11 @@ export const DEFAULT_WIDGET = {
   auto_reply_on: false, auto_reply_words: '', auto_reply_message: '',
   // WhatsApp: a new customer's first message gets language buttons (සිංහල / English / தமிழ்); the reply then comes in that language.
   wa_language_buttons: false, auto_reply_message_si: '', auto_reply_message_ta: '',
+  // WhatsApp follow-up when the customer goes quiet after getting the details (see followup.js). Off until switched on.
+  followup_on: false, followup_hours: 4,
+  followup_message: 'Did you get a chance to look at the details? If you have any questions about it, just ask 😊',
+  followup_message_si: 'විස්තර බලන්න පුළුවන් වුණාද? මේ ගැන මොනවාහරි ප්‍රශ්න තියෙනවනම් අහන්න 😊',
+  followup_message_ta: 'விவரங்களைப் பார்க்க முடிந்ததா? இதைப் பற்றி ஏதாவது கேள்விகள் இருந்தால் கேளுங்கள் 😊',
 };
 
 /** Words that mean "send me your prices / details" (English, Singlish and Sinhala). Used when a website leaves its own list empty. */

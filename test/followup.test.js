@@ -1,0 +1,85 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { setup, teardown, newTenant, subscribe, addWebsite } from './helpers.js';
+
+let c; let wa; let fu;
+before(async () => { c = await setup(); wa = await import('../src/services/whatsapp.js'); fu = await import('../src/services/followup.js'); });
+after(teardown);
+
+const waitFor = async (fn) => { for (let i = 0; i < 100; i++) { const v = await fn(); if (v) return v; await new Promise((r) => setTimeout(r, 20)); } throw new Error('timed out'); };
+const SECRET = 'fu-secret';
+const delivery = (pid, { from, text }) => ({ object: 'whatsapp_business_account', entry: [{ id: 'waba', changes: [{ field: 'messages', value: { messaging_product: 'whatsapp',
+  metadata: { phone_number_id: pid }, contacts: [{ wa_id: from, profile: { name: 'Nimal' } }], messages: [{ from, id: `wamid.${crypto.randomUUID()}`, timestamp: '1765000000', type: 'text', text: { body: text } }] } }] }] });
+const post = (payload) => { const raw = JSON.stringify(payload);
+  return c.request.post('/api/webhooks/whatsapp').set('content-type', 'application/json').set('x-hub-signature-256', `sha256=${crypto.createHmac('sha256', SECRET).update(raw).digest('hex')}`).send(raw); };
+// The latest noon in Sri Lanka (06:30 UTC) before now, so the night pause does not get in the way; all times count back from it.
+const NOON = (() => { const d = new Date(); d.setUTCHours(6, 30, 0, 0); if (d > new Date()) d.setUTCDate(d.getUTCDate() - 1); return d; })();
+const noon = () => new Date(NOON);
+const ago = (h) => new Date(NOON.getTime() - h * 3600000).toISOString();
+
+test('language: the button the customer tapped, else the script of the details we sent', () => {
+  assert.equal(fu.chatLanguage([{ sender_type: 'visitor', body: 'සිංහල' }, { sender_type: 'bot', sender_id: 'auto_reply', body: 'Prices...' }]), 'si');
+  assert.equal(fu.chatLanguage([{ sender_type: 'visitor', body: 'தமிழ்' }]), 'ta');
+  assert.equal(fu.chatLanguage([{ sender_type: 'visitor', body: 'price?' }, { sender_type: 'agent', attachments: '[]', body: 'POS පැකේජ මිල ගණන් මෙන්න. මාසික ගාස්තුව රු 2,500 යි.' }]), 'si');
+  assert.equal(fu.chatLanguage([{ sender_type: 'visitor', body: 'price?' }, { sender_type: 'agent', attachments: '[]', body: 'Our packages start at Rs 2,500 a month.' }]), 'en');
+});
+
+test('one follow-up after the details, in the chosen language, only when switched on, inside the 24-hour window, never twice', async () => {
+  const t = await newTenant('FollowUp');
+  await subscribe(t, 'business');
+  const site = (await addWebsite(t, 'possystem.lk')).body.website;
+  await t.api('post', '/whatsapp').send({ website_id: site.id, phone_number_id: '5550009998887', access_token: 'tok', app_secret: SECRET });
+  const send = (from, text) => post(delivery('5550009998887', { from, text }));
+  const conv = async (from) => waitFor(async () => { const v = await c.db('visitors').where({ phone: `+${from}` }).first(); return v && c.db('conversations').where({ visitor_id: v.id }).first(); });
+  const say = (cv, who, body, h, extra = {}) => c.db('messages').insert({ id: crypto.randomUUID(), org_id: t.org.id, conversation_id: cv.id, sender_type: who, sender_name: who === 'agent' ? 'Kasun' : null, body, attachments: '[]', is_internal_note: false, created_at: ago(h), ...extra });
+  const quiet = async (cv, h) => c.db('conversations').where({ id: cv.id }).update({ last_message_at: ago(h) });
+  const followups = (cv) => c.db('messages').where({ conversation_id: cv.id, sender_id: 'followup' });
+
+  // A Sinhala customer: details 5 hours ago, no answer.
+  await send('94770000001', 'සිංහල'); const a = await conv('94770000001');
+  await c.db('messages').where({ conversation_id: a.id }).update({ created_at: ago(6) });
+  await say(a, 'agent', 'POS පැකේජ මිල ගණන් මෙන්න. මාසික ගාස්තුව රු 2,500 යි. Rs 2,500 per month.', 5); await quiet(a, 5);
+
+  // Off: nothing.
+  assert.equal((await fu.sendFollowUps({ at: noon() })).sent, 0);
+
+  const si = 'POS package විස්තර බලන්න පුළුවන් වුණාද? ඔයාගේ business එක මොන වගේ එකක්ද කියලා කිව්වොත්, හරියන package එක මම කියන්නම් 😊';
+  const save = await t.api('put', `/websites/${site.id}/widget`).send({ followup_on: true, followup_hours: 4, followup_message: 'Did you get a chance to look at the POS package details? 😊', followup_message_si: si, agent_name: 'POS team' });
+  assert.equal(save.status, 200, JSON.stringify(save.body));
+
+  // At night: waits.
+  const night = new Date(noon()); night.setUTCHours(18, 0, 0, 0); // 23:30 in Sri Lanka
+  assert.equal((await fu.sendFollowUps({ at: night })).sent, 0, 'not at night');
+
+  const out = wa.testOutbox.length;
+  const res = await fu.sendFollowUps({ at: noon() });
+  const [f] = await followups(a);
+  assert.ok(f, `sent ${JSON.stringify(res)}`);
+  assert.equal(f.body, si);
+  assert.equal(f.sender_name, 'POS team');
+  await waitFor(() => wa.testOutbox.slice(out).find((r) => r.body?.text?.body === si && r.body.to === '94770000001'));
+
+  // Never twice for the same customer message.
+  await quiet(a, 5);
+  await fu.sendFollowUps({ at: noon() });
+  assert.equal((await followups(a)).length, 1, 'once');
+
+  // The details only 2 hours ago: not yet. A short "ok thanks" from us is not details. Outside the 24-hour window: nothing.
+  await send('94770000002', 'price?'); const b = await conv('94770000002');
+  await c.db('messages').where({ conversation_id: b.id }).update({ created_at: ago(3) });
+  await say(b, 'agent', 'Our packages start at Rs 2,500 a month.', 2); await quiet(b, 2);
+  await send('94770000003', 'hi'); const d = await conv('94770000003');
+  await c.db('messages').where({ conversation_id: d.id }).update({ created_at: ago(6) });
+  await say(d, 'agent', 'ok thanks', 5); await quiet(d, 5);
+  await send('94770000004', 'price?'); const e = await conv('94770000004');
+  await c.db('messages').where({ conversation_id: e.id }).update({ created_at: ago(23.5) });
+  await say(e, 'agent', 'Our packages start at Rs 2,500 a month.', 18); await quiet(e, 18);
+  // The customer answered after the details: nothing.
+  await send('94770000005', 'price?'); const g = await conv('94770000005');
+  await c.db('messages').where({ conversation_id: g.id }).update({ created_at: ago(8) });
+  await say(g, 'agent', 'Our packages start at Rs 2,500 a month.', 7); await say(g, 'visitor', 'ok I will check', 6); await quiet(g, 6);
+
+  await fu.sendFollowUps({ at: noon() });
+  for (const [cv, why] of [[b, 'too soon'], [d, 'not details'], [e, 'outside the window'], [g, 'customer answered']]) assert.equal((await followups(cv)).length, 0, why);
+});

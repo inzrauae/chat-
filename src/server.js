@@ -15,6 +15,7 @@ import { startEmailCampaigns } from './services/emailcampaigns.js';
 import { startLeadFinder } from './services/leadfinder.js';
 import { startGeo } from './services/geo.js';
 import { startReminders } from './services/crm.js';
+import { startFollowUps } from './services/followup.js';
 
 const db = initDb();
 await migrate(db);
@@ -32,6 +33,7 @@ startEmailCampaigns(); // email marketing campaigns send in the background, at e
 startLeadFinder(); // lead finder searches run in the background, only while the server is not busy
 startGeo(); // visitor location database (downloaded monthly), fills in older visitors
 startReminders(); // follow-up reminders: notify the agent when a follow-up is due
+startFollowUps(); // WhatsApp: one follow-up when a customer goes quiet after getting the details
 
 // In a single-node setup the web process also runs lifecycle jobs. In production run
 // `npm run worker` separately and set RUN_JOBS_IN_WEB=false.
