@@ -75,6 +75,16 @@ export function createApp() {
       'Content-Security-Policy': "sandbox; default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'", 'Cache-Control': 'private, max-age=86400', 'X-Robots-Tag': 'noindex' });
     res.sendFile(f.abs);
   });
+  // Unsubscribe link of marketing emails: the page (GET) and the mail apps' one-click unsubscribe (POST).
+  app.all('/unsubscribe/:token', async (req, res) => {
+    const { unsubscribe } = await import('../services/emailcampaigns.js');
+    const email = await unsubscribe(req.params.token);
+    if (req.method === 'POST') return res.status(email ? 200 : 400).end();
+    const esc = (x) => String(x).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+    res.status(email ? 200 : 400).type('html').send(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Unsubscribe</title></head>
+<body style="font-family:Arial,Helvetica,sans-serif;background:#f3f6f5;margin:0;padding:60px 16px;color:#1f2937"><div style="max-width:460px;margin:auto;background:#fff;border-radius:14px;padding:32px;text-align:center">
+${email ? `<h1 style="font-size:22px;margin:0 0 10px">You are unsubscribed</h1><p style="margin:0;color:#4b5563">${esc(email)} will not receive these emails again.</p>` : '<h1 style="font-size:22px;margin:0 0 10px">This link is not valid</h1><p style="margin:0;color:#4b5563">Please use the unsubscribe link from the email.</p>'}</div></body></html>`);
+  });
   app.get('/healthz', async (_req, res) => { await db.raw('select 1'); res.json({ ok: true }); });
   // Google sends the admin back here after "Connect Google" (Google Meet).
   app.get('/api/google/callback', async (req, res, next) => {

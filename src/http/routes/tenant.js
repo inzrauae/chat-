@@ -28,6 +28,8 @@ import * as adconv from '../../services/adconversions.js';
 import * as meet from '../../services/googlemeet.js';
 import * as erp from '../../services/erp.js';
 import * as whatsapp from '../../services/whatsapp.js';
+import * as smsCampaigns from '../../services/smscampaigns.js';
+import * as emailCampaigns from '../../services/emailcampaigns.js';
 import * as metamsg from '../../services/metamsg.js';
 import * as wacampaigns from '../../services/wacampaigns.js';
 import * as files from '../../services/files.js';
@@ -836,6 +838,44 @@ r.post(`${base}/wa-campaigns/:id/:action(start|pause|resume|cancel)`, requireRol
   res.json(req.params.action === 'start' ? await wacampaigns.startCampaign(req.org.id, req.params.id) : await wacampaigns.setCampaignState(req.org.id, req.params.id, req.params.action));
 });
 r.delete(`${base}/wa-campaigns/:id`, requireRole('manager'), async (req, res) => { await wacampaigns.deleteCampaign(req.org.id, req.params.id); res.json({ ok: true }); });
+// SMS campaigns through the workspace's e-SMS.lk account.
+const audFilters = { website_ids: z.array(z.string().max(36)).max(50).optional(), stages: z.array(z.string().max(20)).max(10).optional(), sources: z.array(z.string().max(20)).max(20).optional(),
+  tags: z.array(z.string().max(50)).max(20).optional(), exclude: z.array(z.string().max(36)).max(20000).optional() };
+const siteNamesOf = async (orgId) => Object.fromEntries((await db('websites').where({ org_id: orgId }).select('id', 'name')).map((w) => [w.id, w.name]));
+const audiencePeople = (people, sites, key) => people.slice(0, 5000).map((p) => ({ id: p.contact_id, name: p.name, [key]: key === 'phone' ? `+${p.phone}` : p.email, website_id: sites[p.website_id] ? p.website_id : null, website: sites[p.website_id] || null, stage: p.stage, source: p.source }));
+r.get(`${base}/sms`, requireRole('manager'), async (req, res) => res.json({ account: await smsCampaigns.status(req.org.id), items: await smsCampaigns.list(req.org.id) }));
+r.put(`${base}/sms/account`, requireRole('admin'), async (req, res) => res.json({ account: await smsCampaigns.connect(req.org.id, validate(z.object({ token: z.string().min(1).max(500) }), req.body), req.user) }));
+r.delete(`${base}/sms/account`, requireRole('admin'), async (req, res) => { await smsCampaigns.disconnect(req.org.id, req.user); res.json({ ok: true }); });
+r.post(`${base}/sms/audience`, requireRole('manager'), async (req, res) => {
+  const people = await smsCampaigns.audience(req.org.id, validate(z.object(audFilters), req.body));
+  res.json({ count: people.length, people: audiencePeople(people, await siteNamesOf(req.org.id), 'phone') });
+});
+r.post(`${base}/sms/estimate`, requireRole('manager'), async (req, res) => {
+  const b = validate(z.object({ message: z.string().max(1600), ...audFilters }), req.body);
+  const people = await smsCampaigns.audience(req.org.id, b);
+  res.json(await smsCampaigns.estimate(req.org.id, { message: b.message, phones: people.map((p) => p.phone) }));
+});
+r.post(`${base}/sms/campaigns`, requireRole('manager'), async (req, res) => {
+  const b = validate(z.object({ name: z.string().max(200).optional(), sender_id: z.string().min(1).max(20), message: z.string().min(1).max(1600), ...audFilters }), req.body);
+  res.status(201).json(await smsCampaigns.send(req.org.id, b, req.user));
+});
+// Email marketing campaigns from a connected mailbox.
+const emailCampaignSchema = z.object({ name: z.string().max(200).optional(), mailbox_id: z.string().min(1).max(36), subject: z.string().min(1).max(300), body: z.string().min(1).max(20000),
+  per_hour: z.number().int().min(10).max(1000).optional(), start: z.boolean().optional(), ...audFilters });
+r.get(`${base}/email-campaigns`, requireRole('manager'), async (req, res) => res.json({ items: await emailCampaigns.listCampaigns(req.org.id),
+  mailboxes: (await mailboxes.listMailboxes(req.org.id)).filter((m) => m.is_active).map((m) => ({ id: m.id, email: m.email, display_name: m.display_name || null, website_name: m.website_name })) }));
+r.get(`${base}/email-campaigns/:id`, requireRole('manager'), async (req, res) => res.json(await emailCampaigns.getCampaign(req.org.id, req.params.id)));
+r.post(`${base}/email-campaigns/audience`, requireRole('manager'), async (req, res) => {
+  const people = await emailCampaigns.buildAudience(req.org.id, validate(z.object(audFilters), req.body));
+  res.json({ count: people.length, people: audiencePeople(people, await siteNamesOf(req.org.id), 'email') });
+});
+r.post(`${base}/email-campaigns/test`, requireRole('manager'), async (req, res) => res.json(await emailCampaigns.sendTest(req.org.id,
+  validate(z.object({ mailbox_id: z.string().min(1).max(36), subject: z.string().min(1).max(300), body: z.string().min(1).max(20000), to: z.string().max(320) }).passthrough(), req.body))));
+r.post(`${base}/email-campaigns`, requireRole('manager'), async (req, res) => res.status(201).json(await emailCampaigns.createCampaign(req.org.id, validate(emailCampaignSchema, req.body), req.user)));
+r.post(`${base}/email-campaigns/:id/:action(start|pause|resume|cancel)`, requireRole('manager'), async (req, res) => {
+  res.json(req.params.action === 'start' ? await emailCampaigns.startCampaign(req.org.id, req.params.id) : await emailCampaigns.setCampaignState(req.org.id, req.params.id, req.params.action));
+});
+r.delete(`${base}/email-campaigns/:id`, requireRole('manager'), async (req, res) => { await emailCampaigns.deleteCampaign(req.org.id, req.params.id); res.json({ ok: true }); });
 r.get(`${base}/wa-templates`, requireRole('manager'), async (req, res) => res.json({ items: await wacampaigns.listTemplates(req.org.id, String(req.query.integration_id || '')) }));
 r.post(`${base}/wa-templates`, requireRole('manager'), requireFeature('whatsapp'), async (req, res) => res.status(201).json(await wacampaigns.createTemplate(req.org.id, validate(templateSchema, req.body), req.user)));
 r.post(`${base}/contacts/import`, requireRole('manager'), async (req, res) => {
@@ -847,7 +887,7 @@ r.delete(`${base}/mailboxes/:id`, requireRole('admin'), async (req, res) => { aw
 
 collection('integrations', 'integrations', {
   minRole: 'admin', json: ['config'], refs: { website_id: 'websites' },
-  listFilter: (q) => q.whereNotIn('type', ['telegram', 'email_smtp', 'email_inbox', 'whatsapp_cloud', 'meta_page', 'google_meet', 'erp']),
+  listFilter: (q) => q.whereNotIn('type', ['telegram', 'email_smtp', 'email_inbox', 'whatsapp_cloud', 'meta_page', 'google_meet', 'erp', 'esms']),
   serialize: (i) => ({ ...i, config: telegram.maskConfig(i.config) }),
   schema: z.object({ type: z.enum(['whatsapp', 'shopify', 'woocommerce', 'slack', 'zapier', 'messenger', 'email']), website_id: z.string().nullable().optional(), config: z.record(z.any()).optional(), is_active: z.boolean().optional() }),
   prepare: async (req, b) => {

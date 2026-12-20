@@ -67,7 +67,7 @@ async function imapClient(c, extra = {}) {
     ...extra,
   });
 }
-async function smtpTransport(c) {
+export async function smtpTransport(c) {
   if (config.isTest) return { sendMail: async (m) => { testOutbox.push(m); return { messageId: m.messageId }; }, verify: async () => true };
   const nodemailer = (await import('nodemailer')).default;
   const port = Number(c.smtp_port);

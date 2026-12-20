@@ -1,0 +1,191 @@
+import { config } from '../config.js';
+import { db, toJson, fromJson, now } from '../db/index.js';
+import { uuid, hmacHex, safeEqual } from '../lib/crypto.js';
+import { badRequest, notFound } from '../lib/errors.js';
+import { audit } from '../lib/audit.js';
+import { friendly } from './email.js';
+import { smtpTransport } from './emailinbox.js';
+import { normalizeAudience } from './wacampaigns.js';
+
+/**
+ * Email marketing: one message to the chosen contacts, sent from a connected mailbox (Integrations > Email inboxes) over its SMTP.
+ * Sending runs in the background at the campaign's pace (per hour), so the mail server does not block the account for spam.
+ * Every email has an unsubscribe link (and List-Unsubscribe headers); people who unsubscribe are never emailed again.
+ */
+const MAILBOX = 'email_inbox';
+const PER_TICK = 10; // at most this many emails per campaign per tick (every 20 seconds)
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// ------------------------------------------------------------------ unsubscribe links
+const sign = (orgId, email) => hmacHex(config.jwtSecret, `unsub:${orgId}:${email}`).slice(0, 32);
+export const unsubscribeToken = (orgId, email) => Buffer.from(`${orgId}:${email}`).toString('base64url') + '.' + sign(orgId, email);
+export const unsubscribeUrl = (orgId, email) => `${config.appUrl}/unsubscribe/${unsubscribeToken(orgId, email)}`;
+/** Opt the address out in this workspace. Returns the address, or null when the link is not valid. */
+export async function unsubscribe(token) {
+  const [data, sig] = String(token || '').split('.');
+  let orgId; let email;
+  try { [orgId, email] = Buffer.from(data || '', 'base64url').toString().split(/:(.*)/s); } catch { return null; }
+  if (!orgId || !email || !sig || !safeEqual(sig, sign(orgId, email))) return null;
+  await db('contacts').where({ org_id: orgId }).whereRaw('lower(email) = ?', [email]).update({ email_opt_out: true, email_opt_out_at: now() });
+  return email;
+}
+
+// ------------------------------------------------------------------ audience
+/** Contacts with an email address matching the filters, who have not unsubscribed. One entry per address. */
+export async function buildAudience(orgId, input = {}) {
+  const a = normalizeAudience(input);
+  const q = db('contacts').where({ org_id: orgId }).whereNotNull('email').where('email', '!=', '');
+  if (a.website_ids.length) q.whereIn('website_id', a.website_ids);
+  if (a.stages.length) q.whereIn(db.raw("coalesce(stage, 'new')"), a.stages);
+  if (a.sources.length) q.whereIn(db.raw("coalesce(source, 'direct')"), a.sources);
+  const rows = await q.select('id', 'name', 'email', 'tags', 'email_opt_out', 'website_id', 'stage', 'source').orderBy('created_at', 'desc');
+  const blocked = new Set((await db('contacts').where({ org_id: orgId, email_opt_out: true }).select('email')).map((r) => String(r.email || '').toLowerCase()));
+  const tags = a.tags.map((t) => t.toLowerCase()); const exclude = new Set(a.exclude);
+  const out = new Map();
+  for (const r of rows) {
+    const email = String(r.email).trim().toLowerCase();
+    if (r.email_opt_out || exclude.has(r.id) || !EMAIL.test(email) || blocked.has(email) || out.has(email)) continue;
+    if (tags.length && !fromJson(r.tags, []).some((t) => tags.includes(String(t).toLowerCase()))) continue;
+    out.set(email, { contact_id: r.id, email, name: r.name || null, website_id: r.website_id || null, stage: r.stage || 'new', source: r.source || 'direct' });
+  }
+  return [...out.values()];
+}
+
+// ------------------------------------------------------------------ the email
+const esc = (s) => String(s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+const firstName = (n) => String(n || '').trim().split(/\s+/)[0] || '';
+export const fill = (text, r) => String(text || '').replace(/\{name\}/g, firstName(r.name) || 'there').replace(/ +([!,.?])/g, '$1');
+/** Text and HTML versions: paragraphs, links and *bold* as in WhatsApp, with the unsubscribe footer. */
+export function buildMail(c, mailbox, brand, r) {
+  const body = fill(c.body, r); const unsub = unsubscribeUrl(c.org_id, r.email);
+  const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.55;color:#1f2937;max-width:600px">${
+    body.split(/\n{2,}/).map((p) => `<p style="margin:0 0 14px">${esc(p).replace(/(^|[\s(])\*(\S(?:[^*\n]*?\S)?)\*(?=$|[\s.,!?:;)])/gm, '$1<b>$2</b>').replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" style="color:#0d9488">$1</a>').replace(/\n/g, '<br>')}</p>`).join('')
+  }<p style="margin:24px 0 0;font-size:12px;color:#6b7280">${esc(brand)} · <a href="${esc(unsub)}" style="color:#6b7280">Unsubscribe</a></p></div>`;
+  return {
+    from: { name: brand, address: mailbox.email }, to: r.name ? { name: r.name, address: r.email } : r.email,
+    subject: fill(c.subject, r), text: `${body}\n\n--\n${brand}\nUnsubscribe: ${unsub}`, html,
+    headers: { 'List-Unsubscribe': `<${unsub}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' },
+  };
+}
+async function sender(orgId, mailboxId) {
+  const row = await db('integrations').where({ org_id: orgId, type: MAILBOX, id: mailboxId }).first();
+  if (!row) return null;
+  const c = fromJson(row.config, {});
+  const brand = c.display_name || (await db('organizations').where({ id: orgId }).first())?.name || c.email;
+  return { row, c, brand };
+}
+
+// ------------------------------------------------------------------ campaigns
+const pub = (c) => ({ ...c, audience: fromJson(c.audience, {}) });
+async function campaignRow(orgId, id) {
+  const c = await db('email_campaigns').where({ org_id: orgId, id }).first();
+  if (!c) throw notFound('Campaign not found');
+  return c;
+}
+export async function listCampaigns(orgId) { return (await db('email_campaigns').where({ org_id: orgId }).orderBy('created_at', 'desc').limit(200)).map(pub); }
+export async function getCampaign(orgId, id) {
+  const c = await campaignRow(orgId, id);
+  const recipients = await db('email_campaign_recipients').where({ campaign_id: id }).orderBy('sent_at', 'desc').limit(1000).select('email', 'name', 'status', 'error', 'sent_at');
+  return { ...pub(c), recipients };
+}
+
+function cleanInput(input) {
+  const out = { name: String(input.name || '').trim().slice(0, 200), subject: String(input.subject || '').trim().slice(0, 300), body: String(input.body || '').trim() };
+  if (!out.subject) throw badRequest('Write the subject.');
+  if (!out.body) throw badRequest('Write the message.');
+  if (out.body.length > 20000) throw badRequest('The message is too long.');
+  return out;
+}
+
+/** Send one test email to the user (not counted, no unsubscribe from the real list). */
+export async function sendTest(orgId, input) {
+  const to = String(input.to || '').trim().toLowerCase();
+  if (!EMAIL.test(to)) throw badRequest('Enter the email address for the test.');
+  const m = cleanInput(input); const s = await sender(orgId, input.mailbox_id);
+  if (!s) throw badRequest('Choose the mailbox to send from.');
+  const mail = buildMail({ ...m, org_id: orgId }, s.c, s.brand, { email: to, name: input.test_name || '' });
+  try { await (await smtpTransport(s.c)).sendMail({ ...mail, subject: `[TEST] ${mail.subject}` }); } catch (e) { throw badRequest(`Could not send: ${friendly(e)}`); }
+  return { ok: true };
+}
+
+/** Create a campaign; with start it takes a snapshot of the audience and begins sending. */
+export async function createCampaign(orgId, input, actor) {
+  const m = cleanInput(input);
+  if (!(await sender(orgId, input.mailbox_id))) throw badRequest('Choose the mailbox to send from.');
+  const perHour = Math.min(Math.max(Number(input.per_hour) || 100, 10), 1000);
+  const aud = normalizeAudience(input);
+  const c = { id: uuid(), org_id: orgId, mailbox_id: input.mailbox_id, name: m.name || m.subject.replace(/\{name\}[,!]?\s*/g, '').trim().slice(0, 200) || 'Email campaign', subject: m.subject, body: m.body, audience: toJson(aud), per_hour: perHour,
+    status: 'draft', created_by: actor?.id || null, created_at: now(), updated_at: now() };
+  await db('email_campaigns').insert(c);
+  await audit({ orgId, actorId: actor?.id, action: 'email_campaign.created', targetType: 'email_campaign', targetId: c.id });
+  return input.start ? startCampaign(orgId, c.id) : pub(c);
+}
+export async function startCampaign(orgId, id) {
+  const c = await campaignRow(orgId, id);
+  if (c.status !== 'draft') throw badRequest('This campaign has already started.');
+  const people = await buildAudience(orgId, fromJson(c.audience, {}));
+  if (!people.length) throw badRequest('No contacts with an email address match this audience.');
+  for (let i = 0; i < people.length; i += 200) {
+    await db('email_campaign_recipients').insert(people.slice(i, i + 200).map((p) => ({ id: uuid(), org_id: orgId, campaign_id: id, contact_id: p.contact_id, email: p.email, name: p.name, status: 'queued' })));
+  }
+  await db('email_campaigns').where({ id }).update({ status: 'sending', total_count: people.length, started_at: now(), updated_at: now() });
+  return pub(await campaignRow(orgId, id));
+}
+export async function setCampaignState(orgId, id, action) {
+  const c = await campaignRow(orgId, id);
+  const to = { pause: c.status === 'sending' ? 'paused' : null, resume: c.status === 'paused' ? 'sending' : null, cancel: ['sending', 'paused', 'draft'].includes(c.status) ? 'cancelled' : null }[action];
+  if (!to) throw badRequest(`Cannot ${action} a campaign that is ${c.status}.`);
+  await db('email_campaigns').where({ id }).update({ status: to, ...(to === 'sending' ? { last_error: null } : {}), ...(to === 'cancelled' ? { finished_at: now() } : {}), updated_at: now() });
+  return pub(await campaignRow(orgId, id));
+}
+export async function deleteCampaign(orgId, id) {
+  const c = await campaignRow(orgId, id);
+  if (c.status === 'sending') throw badRequest('Pause or cancel the campaign before deleting it.');
+  await db('email_campaigns').where({ id }).delete();
+}
+
+// ------------------------------------------------------------------ background sending
+const AUTH = /auth|login|credential|535|534|password/i;
+let ticking = false;
+/** Send the next emails of every running campaign, within its pace (emails in the last hour < per hour). */
+export async function runEmailCampaignTick() {
+  if (ticking) return; ticking = true;
+  try {
+    for (const c of await db('email_campaigns').where({ status: 'sending' })) {
+      const s = await sender(c.org_id, c.mailbox_id);
+      if (!s) { await db('email_campaigns').where({ id: c.id }).update({ status: 'paused', last_error: 'The mailbox of this campaign was removed.', updated_at: now() }); continue; }
+      const hourAgo = new Date(Date.now() - 3600000).toISOString();
+      const [{ n }] = await db('email_campaign_recipients').where({ campaign_id: c.id }).whereIn('status', ['sent', 'failed']).where('sent_at', '>=', hourAgo).count({ n: '*' });
+      const room = Math.min(PER_TICK, c.per_hour - Number(n));
+      if (room <= 0) continue;
+      const batch = await db('email_campaign_recipients').where({ campaign_id: c.id, status: 'queued' }).limit(room);
+      if (!batch.length) { await db('email_campaigns').where({ id: c.id }).update({ status: 'done', finished_at: now(), updated_at: now() }); continue; }
+      const transport = await smtpTransport(s.c);
+      for (const r of batch) {
+        if ((await db('email_campaigns').where({ id: c.id }).first())?.status !== 'sending') break; // paused or cancelled meanwhile
+        const optedOut = await db('contacts').where({ org_id: c.org_id, email_opt_out: true }).whereRaw('lower(email) = ?', [r.email]).first('id');
+        if (optedOut) { await db('email_campaign_recipients').where({ id: r.id }).update({ status: 'failed', error: 'Unsubscribed', sent_at: now() }); await db('email_campaigns').where({ id: c.id }).increment('failed_count', 1); continue; }
+        try {
+          await transport.sendMail(buildMail(c, s.c, s.brand, r));
+          await db('email_campaign_recipients').where({ id: r.id }).update({ status: 'sent', sent_at: now() });
+          await db('email_campaigns').where({ id: c.id }).increment('sent_count', 1);
+        } catch (e) {
+          const why = friendly(e);
+          if (AUTH.test(`${e.code || ''} ${e.responseCode || ''} ${e.message || ''}`) || e.code === 'ECONNECTION' || e.code === 'ETIMEDOUT') {
+            await db('email_campaigns').where({ id: c.id }).update({ status: 'paused', last_error: `Paused: ${why}`.slice(0, 500), updated_at: now() }); break;
+          }
+          await db('email_campaign_recipients').where({ id: r.id }).update({ status: 'failed', error: why.slice(0, 500), sent_at: now() });
+          await db('email_campaigns').where({ id: c.id }).increment('failed_count', 1);
+        }
+      }
+      transport.close?.();
+    }
+  } finally { ticking = false; }
+}
+let timer = null;
+/** Background sending (web process only, not in tests). */
+export function startEmailCampaigns() {
+  if (timer || config.isTest) return;
+  timer = setInterval(() => runEmailCampaignTick().catch((e) => console.error('[email campaigns]', e.message)), 20000);
+  timer.unref();
+}

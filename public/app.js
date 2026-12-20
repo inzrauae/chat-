@@ -155,7 +155,7 @@
   // ------------------------------------------------------------------ shell
   const NAV = [
     ['Conversations', [['overview', 'home', 'Overview'], ['inbox', 'inbox', 'Inbox'], ['email', 'mail', 'Email'], ['visitors', 'eye', 'Visitors'], ['contacts', 'users', 'Contacts'], ['pipeline', 'kanban', 'Sales pipeline'], ['tasks', 'task', 'Follow-ups'], ['analytics', 'chart', 'Analytics']]],
-    ['Engage', [['campaigns', 'target', 'Campaigns'], ['wacampaigns', 'whatsapp', 'WhatsApp campaigns'], ['automations', 'flow', 'Automation'], ['canned', 'quote', 'Canned responses'], ['ai', 'bot', 'AI chatbot']]],
+    ['Engage', [['campaigns', 'target', 'Campaigns'], ['wacampaigns', 'whatsapp', 'WhatsApp campaigns'], ['smscampaigns', 'phone', 'SMS campaigns'], ['emailcampaigns', 'mail', 'Email campaigns'], ['automations', 'flow', 'Automation'], ['canned', 'quote', 'Canned responses'], ['ai', 'bot', 'AI chatbot']]],
     ['Account', [['billing', 'card', 'Billing & plan'], ['support', 'help', 'Help & support'], ['affiliate', 'gift', 'Affiliate'], ['settings', 'settings', 'Settings']]],
   ];
   // Phone: the most used pages sit in a bottom tab bar; everything else is under "More" (the sidebar as a drawer).
@@ -1358,6 +1358,168 @@ ${err ? `<div class="card"><p class="err">${esc(err)}</p></div>` : table([['Name
       { name: 'trigger_type', label: 'Trigger', type: 'select', value: c.trigger?.type, options: [['time_on_page', 'Time on page (seconds)'], ['url_match', 'URL contains'], ['page_views', 'Page views at least'], ['returning_visitor', 'Returning visitor'], ['exit_intent', 'Exit intent']] }, { name: 'trigger_value', label: 'Trigger value', value: c.trigger?.value ?? '30' }, { name: 'is_active', label: 'Active', type: 'checkbox', value: c.is_active ?? true }],
     toBody: ({ trigger_type, trigger_value, ...b }) => ({ ...b, trigger: { type: trigger_type, value: /^\d+$/.test(trigger_value || '') ? Number(trigger_value) : trigger_value } }),
   });
+  // ------------------------------------------------------------------ SMS and email campaigns
+  /**
+   * Who gets it: Website / Lead stage / Came from buttons (with how many each gives), tags, and the list of people to untick.
+   * `path` is the audience endpoint; `key` is 'phone' or 'email'. Returns { filters(), people(), onChange(fn) }.
+   */
+  async function audiencePicker(box, path, key) {
+    const sites = (await siteOpts()).filter(([v]) => v);
+    box.innerHTML = `<fieldset class="aud"><legend>Who gets it</legend><p class="muted small">Pick filters, nothing picked = everyone with ${key === 'phone' ? 'a phone number' : 'an email address'}.</p>
+${sites.length > 1 ? `<div class="aud-row"><span>Website</span><div class="aud-chips" data-k="website_ids">${sites.map(([v, l]) => `<button type="button" data-v="${esc(v)}">${esc(l)}</button>`).join('')}</div></div>` : ''}
+<div class="aud-row"><span>Lead stage</span><div class="aud-chips" data-k="stages">${STAGES.map(([v, l]) => `<button type="button" data-v="${v}">${esc(l)}</button>`).join('')}</div></div>
+<div class="aud-row"><span>Came from</span><div class="aud-chips" data-k="sources">${Object.entries(SRC).map(([v, l]) => `<button type="button" data-v="${v}"><i class="src-dot src-${v}"></i>${esc(l)}</button>`).join('')}</div></div>
+<label>Tags <span class="muted small" style="font-weight:400">(optional, comma separated)</span><input data-tags placeholder="pos customers, vip"></label>
+<p class="small" data-count>Counting contacts…</p>
+<details data-list hidden><summary>See the ${key === 'phone' ? 'numbers' : 'addresses'} and untick anyone you don't want to message</summary><div class="aud-tools"><button type="button" class="btn ghost sm" data-tick="all">Tick all</button><button type="button" class="btn ghost sm" data-tick="none">Untick all</button></div><div class="aud-list"></div></details></fieldset>`;
+    const FIELD = { website_ids: 'website_id', stages: 'stage', sources: 'source' };
+    const picked = (k) => [...box.querySelectorAll(`.aud-chips[data-k="${k}"] button.on`)].map((b) => b.dataset.v);
+    const tags = () => box.querySelector('[data-tags]').value.split(',').map((x) => x.trim()).filter(Boolean);
+    const excluded = new Set(); let pool = []; let poolTags = null; let people = []; const listeners = [];
+    const fits = (p, skip) => Object.entries(FIELD).every(([k, f]) => k === skip || !picked(k).length || picked(k).includes(p[f] || ''));
+    const chosen = () => people.filter((p) => !excluded.has(p.id));
+    const draw = () => {
+      box.querySelectorAll('.aud-chips[data-k] button').forEach((b) => {
+        const k = b.closest('.aud-chips').dataset.k; const n = pool.filter((p) => (p[FIELD[k]] || '') === b.dataset.v && fits(p, k)).length;
+        let c = b.querySelector('.cnt'); if (!c) { c = document.createElement('b'); c.className = 'cnt'; b.append(c); }
+        c.textContent = num(n); b.classList.toggle('zero', !n && !b.classList.contains('on'));
+      });
+      const n = chosen().length; const off = people.length - n;
+      box.querySelector('[data-count]').innerHTML = people.length ? `<b>${num(n)}</b> of ${num(people.length)} contact${people.length === 1 ? '' : 's'} will receive this${off ? ` <span class="muted">(${num(off)} unticked)</span>` : ''}` : '<span class="err">No contacts match these filters.</span>';
+      const list = box.querySelector('[data-list]'); list.hidden = !people.length;
+      list.querySelector('.aud-list').innerHTML = `<table class="aud-table"><thead><tr><th></th><th>Name</th><th>${key === 'phone' ? 'Phone' : 'Email'}</th><th>Website</th><th>Stage</th></tr></thead><tbody>${people.map((p) => `<tr><td><input type="checkbox" data-id="${esc(p.id)}"${excluded.has(p.id) ? '' : ' checked'}></td><td>${esc(p.name || '—')}</td><td>${esc(p[key])}</td><td>${esc(p.website || '—')}</td><td><span class="stage-tag st-${esc(p.stage)}">${esc(stageName(p.stage))}</span></td></tr>`).join('')}</tbody></table>`;
+      list.querySelectorAll('input[data-id]').forEach((i) => i.onchange = () => { if (i.checked) excluded.delete(i.dataset.id); else excluded.add(i.dataset.id); draw(); listeners.forEach((f) => f()); });
+    };
+    let t; const load = () => { clearTimeout(t); t = setTimeout(async () => {
+      const f = { website_ids: picked('website_ids'), stages: picked('stages'), sources: picked('sources'), tags: tags() };
+      const [r, all] = await Promise.all([api(O(path), { method: 'POST', body: f }).catch(() => null), tags().join(',') === poolTags ? null : api(O(path), { method: 'POST', body: { tags: tags() } }).catch(() => null)]);
+      if (!r || !box.isConnected) return;
+      if (all) { pool = all.people || []; poolTags = tags().join(','); }
+      people = r.people || []; draw(); listeners.forEach((fn) => fn());
+    }, 300); };
+    box.querySelectorAll('.aud-chips button').forEach((b) => b.onclick = () => { b.classList.toggle('on'); b.setAttribute('aria-pressed', b.classList.contains('on')); load(); });
+    box.querySelector('[data-tags]').oninput = load;
+    box.querySelectorAll('[data-tick]').forEach((b) => b.onclick = () => { if (b.dataset.tick === 'all') excluded.clear(); else people.forEach((p) => excluded.add(p.id)); draw(); listeners.forEach((f) => f()); });
+    load();
+    return { filters: () => ({ website_ids: picked('website_ids'), stages: picked('stages'), sources: picked('sources'), tags: tags(), exclude: [...excluded] }), count: () => chosen().length, onChange: (fn) => listeners.push(fn) };
+  }
+  const audWords = (a = {}, siteNames = {}) => [(a.website_ids || []).map((id) => siteNames[id] || 'website').join(', '), (a.stages || []).map(stageName).join(', '), (a.sources || []).map((s) => SRC[s] || s).join(', '),
+    (a.tags || []).length ? `tags: ${a.tags.join(', ')}` : '', (a.exclude || []).length ? `${num(a.exclude.length)} left out` : ''].filter(Boolean).join(' · ') || 'Everyone';
+
+  views.smscampaigns = async () => {
+    const [d, siteNames] = await Promise.all([api(O('/sms')), siteOpts().then((o) => Object.fromEntries(o)).catch(() => ({}))]);
+    if (S.view !== 'smscampaigns') return;
+    const a = d.account; const head = `<div class="row"><h1>${ic('phone', 22)} SMS campaigns</h1><span class="right"></span>${a.connected ? '<button class="btn ghost" id="sms-off">Disconnect e-SMS.lk</button>' : ''}</div>`;
+    if (!a.connected) {
+      shell(`${head}<div class="card" style="max-width:640px"><h3>Connect your e-SMS.lk account</h3><p class="muted">SMS campaigns are sent through your own <a href="https://e-sms.lk" target="_blank" rel="noopener">e-SMS.lk</a> account, from your approved sender names, using your SMS credits.</p>
+<ol class="small"><li>Log in to <a href="https://e-sms.lk/login" target="_blank" rel="noopener">e-sms.lk</a>.</li><li>Open <b>API / Developers</b> and create an <b>API token</b>.</li><li>Paste the token here.</li></ol>
+<form id="sms-con"><label>e-SMS.lk API token<input name="token" required autocomplete="off" placeholder="1|xxxxxxxxxxxxxxxx"></label><button class="btn">${ic('plug', 16)}Connect</button></form></div>`);
+      document.getElementById('sms-con').onsubmit = (e) => { e.preventDefault(); const b = e.target.querySelector('button'); b.disabled = true;
+        api(O('/sms/account'), { method: 'PUT', body: { token: e.target.token.value.trim() } }).then(() => { toast('e-SMS.lk connected'); views.smscampaigns(); }).catch((x) => { b.disabled = false; fail(x); }); };
+      return;
+    }
+    const senders = (a.senders || []).filter((s) => s.active);
+    const sent = d.items.filter((c) => c.status === 'sent');
+    shell(`${head}
+${a.error ? `<div class="card"><p class="err">${esc(a.error)}</p></div>` : ''}
+<div class="grid g4 wa-stats" style="margin-bottom:14px">${stat('SMS credits left', a.balance === undefined ? '—' : num(a.balance), a.rate ? `Rs ${a.rate} per SMS` : '')}${stat('Account', esc(a.account_name || 'e-SMS.lk'), esc(a.account_email || ''))}${stat('Campaigns sent', num(sent.length))}${stat('SMS sent', num(sent.reduce((t, c) => t + (c.total_count || 0), 0)), `${num(sent.reduce((t, c) => t + (c.units || 0), 0))} credits`)}</div>
+<div class="card" id="sms-new"><h3>${ic('send', 16)}New SMS campaign</h3>
+${senders.length ? `<form id="smsf"><div class="grid g2"><label>Campaign name<input name="name" placeholder="Year-end offer"></label>
+<label>Sender name<select name="sender_id">${senders.map((s) => `<option>${esc(s.sender_id)}</option>`).join('')}</select></label></div>
+<label>Message<textarea name="message" rows="5" maxlength="1600" required placeholder="Year-end offer! 20% off all SMS packages until 31 Dec. Register: https://e-sms.lk/register"></textarea><span class="muted small" id="sms-len" style="font-weight:400">The same message goes to everyone.</span></label>
+<div id="sms-aud"></div>
+<p class="small" id="sms-cost"></p>
+<label class="inline"><input type="checkbox" name="consent" required> These customers agreed to receive SMS from us</label>
+<div class="row"><button class="btn">${ic('send', 16)}Send SMS campaign</button></div></form>` : `<p class="muted">Your e-SMS.lk account has no approved sender name yet. Request one in your <a href="https://e-sms.lk" target="_blank" rel="noopener">e-SMS.lk dashboard</a> (Sender IDs); it shows here once approved.</p>${(a.senders || []).length ? `<p class="small">Waiting: ${a.senders.map((s) => `${esc(s.sender_id)} (${esc(s.status)})`).join(', ')}</p>` : ''}`}</div>
+<div class="card"><h3>Sent campaigns</h3>${table([['Campaign', (c) => `<b>${esc(c.name)}</b><div class="muted small">${esc(c.sender_id)} · ${esc(audWords(c.audience, siteNames))}</div><div class="small">${esc(c.message.slice(0, 120))}${c.message.length > 120 ? '…' : ''}</div>`],
+      ['Status', (c) => (c.status === 'sent' ? '<span class="tag ok">Sent</span>' : `<span class="tag bad" title="${esc(c.error || '')}">Failed</span><div class="muted small">${esc(c.error || '')}</div>`)],
+      ['Numbers', (c) => num(c.total_count)], ['Credits', (c) => (c.units === null || c.units === undefined ? '—' : num(c.units))], ['Cost', (c) => (c.cost === null ? '—' : `Rs ${Number(c.cost).toLocaleString('en-LK', { maximumFractionDigits: 2 })}`)], ['Sent', (c) => dt(c.created_at)]],
+      d.items, { empty: 'No SMS campaigns yet.' })}<p class="muted small">Delivery reports for each number are in your e-SMS.lk dashboard.</p></div>`);
+    document.getElementById('sms-off')?.addEventListener('click', () => { if (confirm('Disconnect e-SMS.lk? You can connect again with a new token.')) api(O('/sms/account'), { method: 'DELETE' }).then(() => views.smscampaigns()).catch(fail); });
+    const f = document.getElementById('smsf'); if (!f) return;
+    const aud = await audiencePicker(document.getElementById('sms-aud'), '/sms/audience', 'phone');
+    let et; const estimate = () => { clearTimeout(et); et = setTimeout(async () => {
+      const el = document.getElementById('sms-cost'); if (!el) return;
+      const msg = f.message.value.trim(); const n = aud.count();
+      if (!msg || !n) { el.textContent = ''; document.getElementById('sms-len').textContent = 'The same message goes to everyone.'; return; }
+      const r = await api(O('/sms/estimate'), { method: 'POST', body: { message: msg, ...aud.filters() } }).catch((x) => ({ error: x.message }));
+      if (!document.getElementById('sms-cost')) return;
+      if (r.error) { el.innerHTML = `<span class="err">${esc(r.error)}</span>`; return; }
+      document.getElementById('sms-len').textContent = `${num(r.length ?? msg.length)} characters · ${num(r.segments)} SMS part${r.segments === 1 ? '' : 's'} per number${r.encoding === 'unicode' ? ' (Sinhala / Tamil / emoji: 70 characters per part)' : ''}`;
+      const low = a.balance !== undefined && r.units > a.balance;
+      el.innerHTML = `<b>${num(r.recipients)}</b> numbers × ${num(r.segments)} = <b>${num(r.units)} credits</b> (about Rs ${Number(r.cost || 0).toLocaleString('en-LK', { maximumFractionDigits: 2 })})${low ? ` <span class="err">· only ${num(a.balance)} credits left: top up at e-sms.lk</span>` : ''}`;
+    }, 500); };
+    f.message.oninput = estimate; aud.onChange(estimate);
+    f.onsubmit = async (e) => {
+      e.preventDefault(); const n = aud.count();
+      if (!n) return toast('No contacts selected');
+      if (!confirm(`Send this SMS to ${num(n)} number${n === 1 ? '' : 's'} now? Credits are charged by e-SMS.lk.`)) return;
+      const b = f.querySelector('button.btn'); b.disabled = true;
+      try { const c = await api(O('/sms/campaigns'), { method: 'POST', body: { name: f.name.value.trim() || undefined, sender_id: f.sender_id.value, message: f.message.value.trim(), ...aud.filters() } }); toast(`Sent to ${num(c.total_count)} numbers`); views.smscampaigns(); }
+      catch (x) { b.disabled = false; fail(x); views.smscampaigns(); }
+    };
+  };
+
+  views.emailcampaigns = async (param) => {
+    if (param) return emailCampaign(param);
+    const [d, siteNames] = await Promise.all([api(O('/email-campaigns')), siteOpts().then((o) => Object.fromEntries(o)).catch(() => ({}))]);
+    if (S.view !== 'emailcampaigns') return;
+    const head = `<div class="row"><h1>${ic('mail', 22)} Email campaigns</h1><span class="right"></span>${d.mailboxes.length ? `<button class="btn" id="ec-new">${ic('plus', 16)}New email campaign</button>` : ''}</div>`;
+    if (!d.mailboxes.length) return shell(`${head}<div class="card"><h3>Connect a mailbox first</h3><p class="muted">Email campaigns are sent from your own email addresses (for example contact@possystem.lk). Connect one under Integrations → Email inboxes.</p><a class="btn" href="#/integrations">${ic('plug', 16)}Go to Integrations</a></div>`);
+    const tot = d.items.reduce((t, c) => ({ sent: t.sent + c.sent_count, failed: t.failed + c.failed_count, total: t.total + c.total_count }), { sent: 0, failed: 0, total: 0 });
+    shell(`${head}
+<div class="grid g4 wa-stats" style="margin-bottom:14px">${stat('Campaigns', num(d.items.length))}${stat('Emails sent', num(tot.sent))}${stat('Failed', num(tot.failed), pct(tot.failed, tot.sent + tot.failed))}${stat('Waiting to send', num(Math.max(0, tot.total - tot.sent - tot.failed)))}</div>
+${table([['Campaign', (c) => `<a href="#/emailcampaigns/${c.id}"><b>${esc(c.name)}</b></a><div class="muted small">${esc(c.subject)} · ${esc(audWords(c.audience, siteNames))}</div>`],
+      ['Status', (c) => `${ctag(c.status)}${c.last_error ? `<div class="muted small err">${esc(c.last_error)}</div>` : ''}`], ['Progress', (c) => (c.total_count ? meterHtml(c.sent_count + c.failed_count, c.total_count) : '—')],
+      ['Pace', (c) => `${num(c.per_hour)}/hour`], ['Created', (c) => dt(c.created_at)],
+      ['', (c) => [c.status === 'sending' ? `<button class="btn ghost sm" data-act="pause" data-id="${c.id}">Pause</button>` : '', c.status === 'paused' ? `<button class="btn ghost sm" data-act="resume" data-id="${c.id}">Resume</button>` : '',
+        c.status === 'draft' ? `<button class="btn sm" data-act="start" data-id="${c.id}">Start</button>` : '', ['sending', 'paused', 'draft'].includes(c.status) ? `<button class="btn ghost sm" data-act="cancel" data-id="${c.id}">Cancel</button>` : '',
+        c.status !== 'sending' ? `<button class="btn ghost sm" data-del="${c.id}">Delete</button>` : ''].join(' ')]], d.items, { empty: 'No email campaigns yet.' })}
+<p class="muted small">Emails go out in the background at each campaign's pace, so your mail server does not block your address. Every email has an unsubscribe link; people who unsubscribe are never emailed again.</p>`);
+    document.getElementById('ec-new').onclick = () => emailCampaignModal(d.mailboxes);
+    document.querySelectorAll('[data-act]').forEach((b) => b.onclick = () => api(O(`/email-campaigns/${b.dataset.id}/${b.dataset.act}`), { method: 'POST' }).then(() => views.emailcampaigns()).catch(fail));
+    document.querySelectorAll('[data-del]').forEach((b) => b.onclick = () => { if (confirm('Delete this campaign and its report?')) api(O(`/email-campaigns/${b.dataset.del}`), { method: 'DELETE' }).then(() => views.emailcampaigns()).catch(fail); });
+  };
+  function emailCampaignModal(mailboxes) {
+    modal('New email campaign', `<form id="ecf">
+<div class="grid g2"><label>Campaign name<input name="name" placeholder="Year-end offer"></label>
+<label>Send from<select name="mailbox_id">${mailboxes.map((m) => `<option value="${m.id}">${esc(m.display_name ? `${m.display_name} <${m.email}>` : m.email)}</option>`).join('')}</select></label></div>
+<label>Subject<input name="subject" required maxlength="300" placeholder="Hi {name}, our year-end offer is here 🎉"></label>
+<label>Message<textarea name="body" rows="9" required placeholder="Hi {name},&#10;&#10;…&#10;&#10;Thank you!"></textarea><span class="muted small" style="font-weight:400">{name} = the customer's first name. A blank line starts a new paragraph, *text* is bold, links work. An unsubscribe link is added at the bottom.</span></label>
+<div class="row" style="gap:8px;align-items:flex-end"><label style="flex:1;margin:0">Send a test to<input name="test_to" type="email" placeholder="you@example.com"></label><button type="button" class="btn ghost" id="ec-test">Send test</button></div>
+<div id="ec-aud" style="margin-top:12px"></div>
+<label>Sending pace<select name="per_hour">${[[50, '50 per hour (safest)'], [100, '100 per hour (recommended)'], [200, '200 per hour'], [300, '300 per hour'], [500, '500 per hour (only if your mail server allows it)']].map(([v, l]) => `<option value="${v}" ${v === 100 ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="muted small" style="font-weight:400">Most hosting mail servers block more than a few hundred emails an hour.</span></label>
+<label class="inline"><input type="checkbox" name="consent" required> These customers agreed to receive emails from us</label>
+<div class="row"><button class="btn" name="go" value="start">${ic('send', 16)}Start sending</button> <button class="btn ghost" name="go" value="draft">Save as draft</button></div></form>`, async (body, close) => {
+      const f = body.querySelector('#ecf');
+      const aud = await audiencePicker(body.querySelector('#ec-aud'), '/email-campaigns/audience', 'email');
+      const msg = () => ({ mailbox_id: f.mailbox_id.value, subject: f.subject.value.trim(), body: f.body.value.trim() });
+      body.querySelector('#ec-test').onclick = async (e) => {
+        if (!f.subject.value.trim() || !f.body.value.trim()) return toast('Write the subject and message first');
+        e.target.disabled = true;
+        try { await api(O('/email-campaigns/test'), { method: 'POST', body: { ...msg(), to: f.test_to.value.trim(), test_name: S.user?.name || '' } }); toast(`Test sent to ${f.test_to.value.trim()}`); } catch (x) { fail(x); }
+        e.target.disabled = false;
+      };
+      let go = 'start'; f.querySelectorAll('button[name="go"]').forEach((b) => b.onclick = () => { go = b.value; });
+      f.onsubmit = async (e) => {
+        e.preventDefault(); const n = aud.count();
+        if (!n) return toast('No contacts selected');
+        if (go === 'start' && !confirm(`Start emailing ${num(n)} contact${n === 1 ? '' : 's'}? At ${f.per_hour.value} per hour this takes about ${Math.max(1, Math.ceil(n / Number(f.per_hour.value)))} hour${Math.ceil(n / Number(f.per_hour.value)) === 1 ? '' : 's'}.`)) return;
+        try { await api(O('/email-campaigns'), { method: 'POST', body: { name: f.name.value.trim() || undefined, ...msg(), per_hour: Number(f.per_hour.value), start: go === 'start', ...aud.filters() } }); close(); toast(go === 'start' ? 'Campaign started' : 'Draft saved'); views.emailcampaigns(); } catch (x) { fail(x); }
+      };
+    });
+  }
+  async function emailCampaign(id) {
+    const c = await api(O(`/email-campaigns/${id}`));
+    if (S.view !== 'emailcampaigns') return;
+    const RS = { queued: ['', 'Waiting'], sent: ['ok', 'Sent'], failed: ['bad', 'Failed'] };
+    shell(`<a href="#/emailcampaigns">← Email campaigns</a><div class="row"><h1>${esc(c.name)}</h1><span class="right"></span>${ctag(c.status)}</div>
+${c.last_error ? `<div class="card"><p class="err">${esc(c.last_error)}</p></div>` : ''}
+<div class="grid g4 wa-stats" style="margin-bottom:14px">${stat('Recipients', num(c.total_count))}${stat('Sent', num(c.sent_count), pct(c.sent_count, c.total_count))}${stat('Failed', num(c.failed_count))}${stat('Pace', `${num(c.per_hour)}/hour`)}</div>
+<div class="card"><h3>${esc(c.subject)}</h3><div class="small" style="white-space:pre-wrap">${esc(c.body)}</div></div>
+<div class="card"><h3>Recipients</h3>${table([['Email', 'email'], ['Name', (r) => esc(r.name || '')], ['Status', (r) => `${ctag(r.status, RS)}${r.error ? `<div class="muted small">${esc(r.error)}</div>` : ''}`], ['Sent', (r) => (r.sent_at ? dt(r.sent_at) : '—')]], c.recipients, { empty: 'Recipients are added when the campaign starts.' })}</div>`);
+  }
+
   views.automations = () => collectionView({
     title: 'Automation rules', path: 'automations', feature: 'automation', intro: 'When an event happens and all conditions match, run the actions. Rules with more than 2 conditions/actions need Advanced automation.',
     columns: [['Name', 'name'], ['Event', 'event'], ['Conditions', (a) => (a.conditions || []).length], ['Actions', (a) => (a.actions || []).map((x) => x.type).join(', ')], ['Runs', 'run_count'], ['Active', (a) => (a.is_active ? tag('active') : tag('paused'))]],

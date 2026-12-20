@@ -27,6 +27,7 @@ import * as m022 from './migrations/022_traffic_fixes.js';
 import * as m023 from './migrations/023_ad_conversions.js';
 import * as m024 from './migrations/024_utm_term.js';
 import * as m025 from './migrations/025_visitor_fb_ids.js';
+import * as m026 from './migrations/026_sms_email_campaigns.js';
 
 /** Live binding: every module imports `db` and sees the active connection. */
 export let db = null;
@@ -54,7 +55,7 @@ export function initDb(opts) {
   return db;
 }
 
-const migrations = { '001_core': m001, '002_telegram': m002, '003_telegram_assign': m003, '004_telegram_cards': m004, '005_telegram_focus': m005, '006_visitor_phone': m006, '007_message_sender_name': m007, '008_email_tracking': m008, '009_web_push': m009, '010_email_inbox': m010, '011_whatsapp': m011, '012_meta_messaging': m012, '013_wa_campaigns': m013, '014_traffic_sources': m014, '015_backfill_visits': m015, '016_traffic_cleanup': m016, '017_files_geo_pipeline': m017, '018_sales_automation': m018, '019_erp_documents': m019, '020_ai_sources': m020, '021_visit_referrer': m021, '022_traffic_fixes': m022, '023_ad_conversions': m023, '024_utm_term': m024, '025_visitor_fb_ids': m025 };
+const migrations = { '001_core': m001, '002_telegram': m002, '003_telegram_assign': m003, '004_telegram_cards': m004, '005_telegram_focus': m005, '006_visitor_phone': m006, '007_message_sender_name': m007, '008_email_tracking': m008, '009_web_push': m009, '010_email_inbox': m010, '011_whatsapp': m011, '012_meta_messaging': m012, '013_wa_campaigns': m013, '014_traffic_sources': m014, '015_backfill_visits': m015, '016_traffic_cleanup': m016, '017_files_geo_pipeline': m017, '018_sales_automation': m018, '019_erp_documents': m019, '020_ai_sources': m020, '021_visit_referrer': m021, '022_traffic_fixes': m022, '023_ad_conversions': m023, '024_utm_term': m024, '025_visitor_fb_ids': m025, '026_sms_email_campaigns': m026 };
 const migrationSource = {
   getMigrations: async () => Object.keys(migrations),
   getMigrationName: (n) => n,
