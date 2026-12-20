@@ -185,7 +185,7 @@ r.put(`${base}/websites/:id/widget`, requireRole('admin'), async (req, res) => {
     whatsapp_fallback: z.boolean().optional(), whatsapp_number: z.string().max(30).regex(/^[+\d\s()-]*$/, 'Enter a phone number like 0772718001 or +94772718001').optional(),
     whatsapp_message: z.string().max(300).optional(),
     auto_reply_on: z.boolean().optional(), auto_reply_words: z.string().max(1000).optional(), auto_reply_message: z.string().max(3000).optional(),
-    wa_language_buttons: z.boolean().optional(), auto_reply_message_si: z.string().max(3000).optional(), auto_reply_message_ta: z.string().max(3000).optional() }), req.body);
+    wa_language_buttons: z.boolean().optional(), email_keywords: z.string().max(2000).optional(), auto_reply_message_si: z.string().max(3000).optional(), auto_reply_message_ta: z.string().max(3000).optional() }), req.body);
   await db('websites').where({ id: w.id }).update({ widget_config: toJson({ ...fromJson(w.widget_config, {}), ...b }), updated_at: now() });
   await orgs.advanceOnboarding(req.org.id, 'widget', 5);
   res.json({ website: serializeWebsite(await db('websites').where({ id: w.id }).first()) });
@@ -330,7 +330,17 @@ r.get(`${base}/conversations`, async (req, res) => {
   if (req.query.assigned === 'me') q.where('c.assigned_user_id', req.user.id);
   if (req.query.assigned === 'unassigned') q.whereNull('c.assigned_user_id');
   if (req.query.q) q.where((x) => x.where('c.subject', 'like', `%${req.query.q}%`).orWhere('v.email', 'like', `%${req.query.q}%`).orWhere('v.name', 'like', `%${req.query.q}%`).orWhere('v.phone', 'like', `%${req.query.q}%`));
-  const rows = await q;
+  if (req.query.related) q.limit(500);
+  let rows = await q;
+  // Emails related to the website's business: the subject or the customer's first message has one of its keywords.
+  const mails = rows.filter((c) => c.channel === 'email');
+  if (mails.length) {
+    const kw = Object.fromEntries((await db('websites').whereIn('id', [...new Set(mails.map((c) => c.website_id))]).select('id', 'widget_config')).map((w) => [w.id, chat.emailKeywords(w)]));
+    const first = {};
+    for (const m of await db('messages').whereIn('conversation_id', mails.map((c) => c.id)).where({ sender_type: 'visitor' }).orderBy('created_at').select('conversation_id', 'body')) if (!(m.conversation_id in first)) first[m.conversation_id] = m.body;
+    for (const c of mails) c.related = chat.matchedWords(`${c.subject || ''}\n${String(first[c.id] || '').slice(0, 5000)}`, kw[c.website_id], 4);
+  }
+  if (req.query.related) rows = rows.filter((c) => c.related?.length).slice(0, Math.min(Number(req.query.limit) || 50, 200));
   // Open-chat count per category, for the numbers on the category tabs.
   let counts;
   if (req.query.with_counts) {

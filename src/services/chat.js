@@ -32,16 +32,22 @@ export const DEFAULT_WIDGET = {
 };
 
 /** Words that mean "send me your prices / details" (English, Singlish and Sinhala). Used when a website leaves its own list empty. */
-export const AUTO_REPLY_WORDS = 'price, prices, pricing, package, packages, details, detail, rate, rates, how much, cost, charges, sender id, mask, mila, ganan, gana, මිල, ගාන, ගණන, විස්තර, පැකේජ';
+export const AUTO_REPLY_WORDS = 'price, prices, pricing, package, packages, details, detail, rate, rates, how much, cost, charges, quotation, quote, demo, sender id, mask, mila, ganan, gana, මිල, ගාන, ගණන, විස්තර, පැකේජ';
 /** Does the message contain one of the words? Latin words match whole words ("rate" not in "separate"); Sinhala words match anywhere. */
-export function asksForDetails(text, words) {
-  const t = String(text || '').toLowerCase();
-  if (!t) return false;
-  return String(words || AUTO_REPLY_WORDS).split(/[,\n]/).map((w) => w.trim().toLowerCase()).filter(Boolean).some((w) => {
-    if (!/^[a-z0-9 .'-]+$/.test(w)) return t.includes(w);
-    return new RegExp(`(^|[^a-z0-9])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ +/g, '\\s+')}($|[^a-z0-9])`).test(t);
-  });
+export const asksForDetails = (text, words) => matchedWords(text, words, 1).length > 0;
+/** The words of the list found in the text (at most `max`), with the same rules as asksForDetails. */
+export function matchedWords(text, words, max = 50) {
+  const t = String(text || '').toLowerCase(); const out = [];
+  if (!t) return out;
+  for (const w of new Set(String(words || AUTO_REPLY_WORDS).split(/[,\n]/).map((x) => x.trim().toLowerCase()).filter(Boolean))) {
+    const hit = !/^[a-z0-9 .'-]+$/.test(w) ? t.includes(w)
+      : new RegExp(`(^|[^a-z0-9])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ +/g, '\\s+')}($|[^a-z0-9])`).test(t);
+    if (hit && out.push(w) >= max) break;
+  }
+  return out;
 }
+/** Words that mark an incoming email as related to the website's business: its own email list, else its automatic-reply words. */
+export const emailKeywords = (website) => { const c = fromJson(website?.widget_config, {}); return String(c.email_keywords || '').trim() || String(c.auto_reply_words || '').trim() || AUTO_REPLY_WORDS; };
 /**
  * The website's automatic details reply, when the customer's message asks for prices / details.
  * Careful with customers already in the chat history: it is sent only once ever per customer, and never when the team has already

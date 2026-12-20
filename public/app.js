@@ -428,19 +428,24 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
     shell(`<div class="inbox ${id ? 'has-conv' : ''}" id="inbox"><div class="clist-wrap"><div class="clist-head">
 <div class="search">${ic('search', 15)}<input id="q" placeholder="${S.view === 'email' ? 'Search emails by name, address or subject' : 'Search by name, email or phone'}"></div>
 <div class="cats" id="cats">${INBOX_CATS.map(([v, icon, l]) => `<button type="button" data-c="${v}" class="${v}"${v === 'social' ? ' hidden' : ''}>${icon ? ic(icon, 14) : ''}<span>${l}</span><i></i></button>`).join('')}</div>
-<div class="chips" id="flt">${[['open', 'Open'], ['mine', 'Mine'], ['unassigned', 'Unassigned'], ['pending', 'Pending'], ['closed', 'Resolved'], ['', 'All']].map(([v, l]) => `<button type="button" data-v="${v}">${l}</button>`).join('')}</div></div>
+<div class="chips" id="flt">${[['open', 'Open'], ['mine', 'Mine'], ['unassigned', 'Unassigned'], ['pending', 'Pending'], ['closed', 'Resolved'], ['', 'All']].map(([v, l]) => `<button type="button" data-v="${v}">${l}</button>`).join('')}<button type="button" id="relf" class="rel-chip" hidden title="Emails whose subject or message has one of the website's keywords (Websites & widget → widget settings)">⭐ Related only</button></div></div>
 <div class="clist" id="clist"></div></div>
 <div class="chat" id="chat"><div class="chat-empty">${ic('chat', 34)}<b>Select a conversation</b><span>Choose a chat from the list to read and reply.</span></div></div><div class="panel-side" id="pside"></div></div>`, { flush: true });
-    const chips = document.querySelectorAll('#flt button');
+    const chips = document.querySelectorAll('#flt button[data-v]');
     const markChips = () => chips.forEach((b) => b.classList.toggle('on', b.dataset.v === listFilter));
     chips.forEach((b) => { b.onclick = () => { listFilter = b.dataset.v; markChips(); refreshList(); }; });
     markChips();
     const cat = () => (S.view === 'email' ? 'email' : listCat);
+    // ⭐ Related only (emails): kept between visits.
+    const rel = document.getElementById('relf');
+    const drawRel = () => { rel.hidden = cat() !== 'email'; rel.classList.toggle('on', localStorage.getItem('al_mail_related') === '1'); };
+    rel.onclick = () => { localStorage.setItem('al_mail_related', localStorage.getItem('al_mail_related') === '1' ? '0' : '1'); drawRel(); refreshList(); };
+    drawRel();
     const cats = document.querySelectorAll('#cats button');
     cats.forEach((b) => { b.classList.toggle('on', b.dataset.c === cat());
       b.onclick = () => { listCat = b.dataset.c; localStorage.setItem('inboxCat', listCat);
         if (S.view === 'email' && listCat !== 'email') { location.hash = '#/inbox'; return; }
-        cats.forEach((x) => x.classList.toggle('on', x === b)); refreshList(); }; });
+        cats.forEach((x) => x.classList.toggle('on', x === b)); drawRel(); refreshList(); }; });
     let qt; document.getElementById('q').oninput = () => { clearTimeout(qt); qt = setTimeout(refreshList, 300); };
     await Promise.all([loadList(), id ? openConversation(id) : null]); // list and chat load together
   };
@@ -456,16 +461,18 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
     if (listFilter === 'unassigned') { qs.set('assigned', 'unassigned'); qs.set('status', 'open'); }
     const category = S.view === 'email' ? 'email' : listCat; if (category !== 'all') qs.set('category', category); qs.set('with_counts', '1');
     const q =document.getElementById('q')?.value; if (q) qs.set('q', q);
+    const relOnly = category === 'email' && localStorage.getItem('al_mail_related') === '1'; if (relOnly) qs.set('related', '1');
     const { conversations, counts } = await api(O(`/conversations?${qs}`));
     if (counts) document.querySelectorAll('#cats button').forEach((b) => { const n = counts[b.dataset.c] || 0; b.querySelector('i').textContent = n || '';
       if (b.dataset.c === 'social') b.hidden = !n && category !== 'social'; });
     const statusTag = { open: ['info', 'Open'], pending: ['warn', 'Pending'], closed: ['ok', 'Resolved'] };
     el.innerHTML = conversations.map((c) => { const name = c.visitor_name || c.visitor_email || 'Visitor'; const [k, l] = statusTag[c.status] || ['', c.status];
-      return `<a href="#/${S.view === 'email' ? 'email' : 'inbox'}/${c.id}" class="${c.id === S.convId ? 'on' : ''}${S.unreadConvs.has(c.id) || S.unreadEmails.has(c.id) ? ' unread' : ''}">${avatar(name)}<div class="ct"><b><span>${esc(name)}</span><span class="muted small" style="font-weight:500">${ago(c.last_message_at)}</span></b>
-<div class="p">${esc(c.subject || 'New conversation')}</div><div class="meta">${siteTag(c.website_name, c.channel)}${c.status !== 'open' ? `<span class="tag ${k}">${l}</span>` : ''}<span class="tag ${c.assignee_name || c.tg_assignee ? '' : 'warn'}">${c.assignee_name ? `${ic('user', 12)}${esc(c.assignee_name)}` : c.tg_assignee ? `${ic('send', 12)}${esc(c.tg_assignee)}` : 'Unassigned'}</span>${c.bot_active ? `<span class="tag">${ic('bot', 12)}AI</span>` : ''}${c.channel === 'offline_form' ? `<span class="tag">${ic('mail', 12)}Offline</span>` : ''}${c.channel === 'email' ? `<span class="tag info">${ic('mail', 12)}Email</span>` : ''}</div></div></a>`; }).join('')
+      return `<a href="#/${S.view === 'email' ? 'email' : 'inbox'}/${c.id}" class="${c.id === S.convId ? 'on' : ''}${S.unreadConvs.has(c.id) || S.unreadEmails.has(c.id) ? ' unread' : ''}${c.related?.length ? ' related' : ''}"${c.related?.length ? ` title="Related: ${esc(c.related.join(', '))}"` : ''}>${avatar(name)}<div class="ct"><b><span>${esc(name)}</span><span class="muted small" style="font-weight:500">${ago(c.last_message_at)}</span></b>
+<div class="p">${esc(c.subject || 'New conversation')}</div><div class="meta">${c.related?.length ? `<span class="tag rel">⭐ ${esc(c.related.slice(0, 3).join(', '))}</span>` : ''}${siteTag(c.website_name, c.channel)}${c.status !== 'open' ? `<span class="tag ${k}">${l}</span>` : ''}<span class="tag ${c.assignee_name || c.tg_assignee ? '' : 'warn'}">${c.assignee_name ? `${ic('user', 12)}${esc(c.assignee_name)}` : c.tg_assignee ? `${ic('send', 12)}${esc(c.tg_assignee)}` : 'Unassigned'}</span>${c.bot_active ? `<span class="tag">${ic('bot', 12)}AI</span>` : ''}${c.channel === 'offline_form' ? `<span class="tag">${ic('mail', 12)}Offline</span>` : ''}${c.channel === 'email' ? `<span class="tag info">${ic('mail', 12)}Email</span>` : ''}</div></div></a>`; }).join('')
       || (category === 'whatsapp' ? `<div class="empty"><b>${ic('whatsapp', 28)}</b>No WhatsApp chats here. Messages to your connected WhatsApp numbers appear instantly.</div>`
         : category === 'social' ? `<div class="empty"><b>${ic('messenger', 28)}</b>No Facebook or Instagram messages here.</div>`
         : category === 'all' ? `<div class="empty"><b>${ic('inbox', 28)}</b>No conversations here.</div>`
+        : category === 'email' && relOnly ? `<div class="empty"><b>${ic('mail', 28)}</b>No related emails here. Related = the subject or message has one of the website's keywords (Websites & widget → widget settings).</div>`
         : category === 'email'
         ? `<div class="empty"><b>${ic('mail', 28)}</b>No emails yet. Customer emails to your connected mailboxes appear here within a minute.<br><a href="#/integrations">Manage mailboxes</a></div>`
         : `<div class="empty"><b>${ic('inbox', 28)}</b>No conversations here. New chats from your websites appear instantly.</div>`);
@@ -1013,14 +1020,15 @@ ${d.conversion_radar ? `<div class="card"><h3>Conversion radar — engaged visit
       { name: 'auto_reply_message', label: 'Automatic reply ({name} = customer name, {website} = website name)', type: 'textarea', rows: 8, value: c.auto_reply_message || '', placeholder: 'Hi {name}! 👋 Thanks for asking about {website}…' },
       { name: 'wa_language_buttons', label: 'WhatsApp: a new customer\'s first message gets language buttons (සිංහල / English / தமிழ்), then the reply in that language', type: 'checkbox', value: !!c.wa_language_buttons },
       { name: 'auto_reply_message_si', label: 'Automatic reply in Sinhala (empty = the English one)', type: 'textarea', rows: 8, value: c.auto_reply_message_si || '' },
-      { name: 'auto_reply_message_ta', label: 'Automatic reply in Tamil (empty = the English one)', type: 'textarea', rows: 8, value: c.auto_reply_message_ta || '' }].map(UI.fieldHtml).join('')}
+      { name: 'auto_reply_message_ta', label: 'Automatic reply in Tamil (empty = the English one)', type: 'textarea', rows: 8, value: c.auto_reply_message_ta || '' },
+      { name: 'email_keywords', label: 'Email: words that mark an incoming email as related (⭐ in the Email inbox; empty = the automatic reply words above)', type: 'textarea', rows: 3, value: c.email_keywords || '', placeholder: 'price, quotation, pos, billing, demo, sms, sender id, මිල, விலை' }].map(UI.fieldHtml).join('')}
 <button class="btn">Save widget</button></form>`;
   }
   function bindWidgetForm(w, after) {
     const f = document.getElementById('wf');
     f.onsubmit = async (e) => {
       e.preventDefault();
-      const b = UI.readForm(f, [{ name: 'title' }, { name: 'color_mode' }, { name: 'brand_color' }, { name: 'welcome_message', allowEmpty: true }, { name: 'offline_message', allowEmpty: true }, { name: 'position' }, { name: 'agent_name' }, { name: 'agent_avatar_url', allowEmpty: true }, { name: 'logo_url', allowEmpty: true }, { name: 'launcher_text', allowEmpty: true }, { name: 'online_text', allowEmpty: true }, { name: 'online_badge', allowEmpty: true }, { name: 'show_teaser', type: 'checkbox' }, { name: 'require_email_offline', type: 'checkbox' }, { name: 'mobile_enabled', type: 'checkbox' }, { name: 'prechat_form', type: 'checkbox' }, { name: 'whatsapp_fallback', type: 'checkbox' }, { name: 'whatsapp_number', allowEmpty: true }, { name: 'whatsapp_message', allowEmpty: true }, { name: 'auto_reply_on', type: 'checkbox' }, { name: 'auto_reply_words', allowEmpty: true }, { name: 'auto_reply_message', allowEmpty: true }, { name: 'wa_language_buttons', type: 'checkbox' }, { name: 'auto_reply_message_si', allowEmpty: true }, { name: 'auto_reply_message_ta', allowEmpty: true }]);
+      const b = UI.readForm(f, [{ name: 'title' }, { name: 'color_mode' }, { name: 'brand_color' }, { name: 'welcome_message', allowEmpty: true }, { name: 'offline_message', allowEmpty: true }, { name: 'position' }, { name: 'agent_name' }, { name: 'agent_avatar_url', allowEmpty: true }, { name: 'logo_url', allowEmpty: true }, { name: 'launcher_text', allowEmpty: true }, { name: 'online_text', allowEmpty: true }, { name: 'online_badge', allowEmpty: true }, { name: 'show_teaser', type: 'checkbox' }, { name: 'require_email_offline', type: 'checkbox' }, { name: 'mobile_enabled', type: 'checkbox' }, { name: 'prechat_form', type: 'checkbox' }, { name: 'whatsapp_fallback', type: 'checkbox' }, { name: 'whatsapp_number', allowEmpty: true }, { name: 'whatsapp_message', allowEmpty: true }, { name: 'auto_reply_on', type: 'checkbox' }, { name: 'auto_reply_words', allowEmpty: true }, { name: 'auto_reply_message', allowEmpty: true }, { name: 'wa_language_buttons', type: 'checkbox' }, { name: 'auto_reply_message_si', allowEmpty: true }, { name: 'auto_reply_message_ta', allowEmpty: true }, { name: 'email_keywords', allowEmpty: true }]);
       try { await api(O(`/websites/${w.id}/widget`), { method: 'PUT', body: b }); toast('Widget saved'); after?.(); } catch (x) { fail(x); }
     };
   }
