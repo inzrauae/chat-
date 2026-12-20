@@ -10,6 +10,7 @@ import { encryptSecret, decryptSecret } from './email.js';
 import { publicMessage, postMessage, postReplyParts, updateVisitorIdentity, sendAutoReply, inChatHistory, fillReply, DEFAULT_WIDGET, AUTO_REPLY_ID } from './chat.js';
 import { connectionAlert } from './notifications.js';
 import { fileForDownload, filesAsText } from './files.js';
+import { formReply, formText, onFormSubmitted, sendReplyWithForm } from './waforms.js';
 
 /**
  * WhatsApp channel (Meta WhatsApp Cloud API). Each connected number is an `integrations` row of type
@@ -33,6 +34,7 @@ export async function graph(token, method, path, body) {
     testOutbox.push({ method, path, body });
     if (path.endsWith('/media')) { const f = body.get('file'); if (f.name.startsWith('upload-fails')) throw new Error('Media upload error'); return { id: `media-${f.name}` }; }
     if (method === 'GET' && path.includes('/message_templates')) return { data: testTemplates };
+    if (method === 'POST' && path.endsWith('/flows')) return { id: `flow-${uuid()}`, success: true, validation_errors: [] };
     if (method === 'GET') return { id: path.split('/')[1]?.split('?')[0], display_phone_number: '+94 70 139 0139', verified_name: 'Test Shop', messaging_limit_tier: 'TIER_1K' };
     if (method === 'POST' && path.endsWith('/message_templates')) { testTemplates.push({ name: body.name, language: body.language, category: body.category, status: 'PENDING', components: body.components }); return { id: `tpl-${uuid()}`, status: 'PENDING', category: body.category }; }
     if (body?.type === 'template' && body.to === '94000000001') { const e = new Error('Message undeliverable'); e.code = 131026; throw e; }
@@ -210,7 +212,7 @@ export function messageText(m) {
     case 'location': { const l = m.location || {}; return `📍 Location${l.name ? `: ${l.name}` : ''}${l.address ? `, ${l.address}` : ''}\nhttps://maps.google.com/?q=${l.latitude},${l.longitude}`; }
     case 'contacts': return `👤 Contact card: ${(m.contacts || []).map((c) => [c.name?.formatted_name, ...(c.phones || []).map((p) => p.phone)].filter(Boolean).join(' ')).join('; ')}`;
     case 'button': return m.button?.text || '';
-    case 'interactive': return m.interactive?.button_reply?.title || m.interactive?.list_reply?.title || '';
+    case 'interactive': return formText(m) || m.interactive?.button_reply?.title || m.interactive?.list_reply?.title || '';
     case 'reaction': return m.reaction?.emoji ? `Reacted ${m.reaction.emoji}` : '';
     default: return '(A message type this inbox cannot show. Open WhatsApp on your phone to see it.)';
   }
@@ -270,6 +272,8 @@ const typedLang = (text) => { const t = String(text || '').trim().toLowerCase().
  */
 async function whatsappAutoReply(conv, website, visitor, m, msg) {
   const cfg = { ...DEFAULT_WIDGET, ...fromJson(website.widget_config, {}) };
+  const form = formReply(m); // a submitted WhatsApp form (see waforms.js)
+  if (form) return form.conversationId === conv.id || !form.conversationId ? onFormSubmitted(conv, website, form) : null;
   if (!cfg.auto_reply_on || !cfg.wa_language_buttons) return sendAutoReply(conv, website, visitor, msg.body);
   const bot = (body, via) => postMessage(conv, { sender_type: 'bot', sender_id: AUTO_REPLY_ID, sender_name: cfg.agent_name || 'Support team', body, via });
 
@@ -280,7 +284,9 @@ async function whatsappAutoReply(conv, website, visitor, m, msg) {
     const asked = await db('messages').where({ conversation_id: conv.id, sender_type: 'bot', sender_id: AUTO_REPLY_ID }).orderBy('created_at', 'desc').first('body');
     if (asked?.body?.startsWith(LANG_PROMPT)) {
       const template = String({ si: cfg.auto_reply_message_si, ta: cfg.auto_reply_message_ta }[lang] || cfg.auto_reply_message || '').trim();
-      if (template) return postReplyParts(conv, fillReply(template, { name: visitor?.name, website: website.name, lang }), { sender_type: 'bot', sender_id: AUTO_REPLY_ID, sender_name: cfg.agent_name || 'Support team', via: 'auto_reply' });
+      const text = template ? fillReply(template, { name: visitor?.name, website: website.name, lang }) : '';
+      if (text && cfg.wa_form_on) return sendReplyWithForm(conv, website, cfg, text, lang); // the last part with the details form button
+      if (text) return postReplyParts(conv, text, { sender_type: 'bot', sender_id: AUTO_REPLY_ID, sender_name: cfg.agent_name || 'Support team', via: 'auto_reply' });
     }
     return null;
   }
@@ -404,6 +410,13 @@ export async function sendWhatsAppReply(conversation, message, { interactive = n
 
 // ------------------------------------------------------------------ wiring
 const queues = new Map(); // conversation id → promise chain, so replies arrive in the order they were written
+/** Send a chat message on WhatsApp after the ones already on their way in this chat (e.g. with a form button). */
+export function sendQueued(conversation, message, opts) {
+  const next = (queues.get(conversation.id) || Promise.resolve()).then(() => sendWhatsAppReply(conversation, message, opts)).catch((e) => console.error('[whatsapp] reply failed:', e.message));
+  queues.set(conversation.id, next);
+  next.finally(() => { if (queues.get(conversation.id) === next) queues.delete(conversation.id); });
+  return next;
+}
 let wired = false;
 export function initWhatsApp() {
   if (wired) return; wired = true;

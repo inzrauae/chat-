@@ -36,6 +36,8 @@ export const DEFAULT_WIDGET = {
   followup_message_ta: 'விவரங்களைப் பார்க்க முடிந்ததா? இதைப் பற்றி ஏதாவது கேள்விகள் இருந்தால் கேளுங்கள் 😊',
   // WhatsApp call offer after the automatic details reply; the customer's answer goes to the "Need call" page. Off until switched on.
   calloffer_on: false, calloffer_minutes: 60,
+  // WhatsApp form on the last part of the automatic reply (business name, type, demo time); after it: the two messages below (see waforms.js).
+  wa_form_on: false, form_after_message: '', form_after_message_si: '', form_after_message_ta: '', form_call_message: '', form_call_message_si: '', form_call_message_ta: '',
   calloffer_message: "If you'd like to know more about this, we can give you a call. Just type a time that suits you here 😊",
   calloffer_message_si: 'ඔයාට මේ ගැන මොනවාහරි තව දැනගන්න ඕනනම් call එකක් ගන්නම්, මට free time එකක් කියන්න 😊',
   calloffer_message_ta: 'இதைப் பற்றி மேலும் தெரிந்துகொள்ள விரும்பினால், நாங்கள் உங்களை call செய்கிறோம். உங்களுக்கு வசதியான நேரத்தை இங்கே type செய்யுங்கள் 😊',

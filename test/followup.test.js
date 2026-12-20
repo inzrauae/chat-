@@ -163,3 +163,57 @@ test('POS flow: language → welcome + questions as two messages at once → 10 
   const [third] = await c.db('messages').where({ conversation_id: cv.id, sender_id: 'calloffer' });
   assert.equal(third?.body, '🌐 විස්තර https://possystem.lk');
 });
+
+test('WhatsApp form: details form button on message 2; after it is submitted, the link and the call-time form; answers in the chat and on Need call', async () => {
+  const t = await newTenant('PosForm');
+  await subscribe(t, 'business');
+  const site = (await addWebsite(t, 'possystem.lk')).body.website;
+  const num = (await t.api('post', '/whatsapp').send({ website_id: site.id, phone_number_id: '5550002221110', waba_id: '1234500099', access_token: 'tok', app_secret: SECRET })).body;
+  assert.ok(num.id, JSON.stringify(num));
+  const save = await t.api('put', `/websites/${site.id}/widget`).send({ auto_reply_on: true, wa_language_buttons: true, wa_form_on: true,
+    auto_reply_message_si: '👋 ආයුබෝවන් {name},\n---\n📝 පොඩි විස්තර ටිකක් ඕනේ', form_after_message_si: '🌐 https://possystem.lk', form_call_message_si: '📞 call time එකක් පහළින් දෙන්න 👇' });
+  assert.equal(save.status, 200, JSON.stringify(save.body));
+  const from = '94778880001';
+  const out = wa.testOutbox.length;
+  await post(delivery('5550002221110', { from, text: 'hi' }));
+  await waitFor(() => c.db('messages').where({ org_id: t.org.id, sender_type: 'bot' }).where('body', 'like', 'Please choose your language%').first());
+  await post(delivery('5550002221110', { from, text: 'සිංහල' }));
+  const sent = () => wa.testOutbox.slice(out);
+  const flowMsg = await waitFor(() => sent().find((r) => r.body?.interactive?.type === 'flow'));
+  const made = sent().filter((r) => r.path === '/1234500099/flows');
+  assert.equal(made.length, 1);
+  assert.match(made[0].body.flow_json, /business_name/);
+  assert.equal(made[0].body.publish, true);
+  assert.equal(flowMsg.body.interactive.body.text, '📝 පොඩි විස්තර ටිකක් ඕනේ');
+  assert.equal(flowMsg.body.interactive.action.parameters.flow_cta, 'විස්තර දෙන්න');
+  const texts = sent().map((r) => r.body?.text?.body || (r.body?.interactive?.type === 'flow' ? 'FORM' : null)).filter(Boolean);
+  assert.ok(texts.indexOf('👋 ආයුබෝවන් Nimal,') >= 0 && texts.indexOf('👋 ආයුබෝවන් Nimal,') < texts.indexOf('FORM'), `in order: ${texts}`);
+  const token = flowMsg.body.interactive.action.parameters.flow_token;
+  const convId = token.split(':')[2];
+
+  const submit = (data) => { const p = delivery('5550002221110', { from, text: 'x' }); const m = p.entry[0].changes[0].value.messages[0];
+    delete m.text; m.type = 'interactive'; m.interactive = { type: 'nfm_reply', nfm_reply: { name: 'flow', body: 'Sent', response_json: JSON.stringify(data) } }; return post(p); };
+  await submit({ flow_token: token, business_name: 'Nimal Stores', business_type: 'supermarket', demo_time: 'හෙට 10ට' });
+  const answer = await waitFor(() => c.db('messages').where({ conversation_id: convId, sender_type: 'visitor' }).where('body', 'like', '📝 Business name%').first());
+  assert.equal(answer.body, '📝 Business name: Nimal Stores\nBusiness type: Supermarket\nFree time for a demo: හෙට 10ට');
+  const callForm = await waitFor(() => sent().find((r) => r.body?.interactive?.type === 'flow' && r.body.interactive.action.parameters.flow_token.startsWith('call:')));
+  assert.equal(callForm.body.interactive.body.text, '📞 call time එකක් පහළින් දෙන්න 👇');
+  const t2 = sent().map((r) => r.body?.text?.body || (r.body?.interactive?.action?.parameters?.flow_token?.startsWith('call:') ? 'CALLFORM' : null)).filter(Boolean);
+  assert.ok(t2.indexOf('🌐 https://possystem.lk') >= 0 && t2.indexOf('🌐 https://possystem.lk') < t2.indexOf('CALLFORM'), `link before the call form: ${t2}`);
+  let req = await waitFor(() => c.db('tasks').where({ conversation_id: convId, created_by: 'call_request' }).first());
+  assert.equal(req.title, 'Demo: හෙට 10ට · Nimal Stores (Supermarket)');
+  const contact = await c.db('contacts').where({ id: (await c.db('conversations').where({ id: convId }).first()).contact_id }).first();
+  assert.equal(JSON.parse(contact.attributes).business_name, 'Nimal Stores');
+
+  await submit({ flow_token: callForm.body.interactive.action.parameters.flow_token, call_time: 'අද හවස 4ට' });
+  req = await waitFor(async () => { const r = await c.db('tasks').where({ id: req.id }).first(); return r.title.includes('4ට') && r; });
+  assert.equal(req.title, 'Demo: හෙට 10ට · Nimal Stores (Supermarket) · අද හවස 4ට');
+  assert.equal(sent().filter((r) => r.path === '/1234500099/flows').length, 2, 'each form is made once');
+
+  // A second customer: the forms already exist at Meta.
+  await post(delivery('5550002221110', { from: '94778880002', text: 'hi' }));
+  await new Promise((r) => setTimeout(r, 100));
+  await post(delivery('5550002221110', { from: '94778880002', text: 'සිංහල' }));
+  await waitFor(() => sent().filter((r) => r.body?.interactive?.type === 'flow' && r.body.to === '94778880002').length === 1);
+  assert.equal(sent().filter((r) => r.path === '/1234500099/flows').length, 2);
+});

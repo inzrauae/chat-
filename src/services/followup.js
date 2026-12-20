@@ -114,8 +114,17 @@ export async function onCustomerMessage({ conversation: conv, message }) {
   const i = recent.findIndex((m) => m.sender_id === CALLOFFER_ID);
   if (i < 0 || recent.slice(0, i).some((m) => m.sender_type !== 'visitor')) return null;
   const text = recent.slice(0, i).reverse().map((m) => String(m.body || '').trim()).filter(Boolean).join(' · ').slice(0, 300) || '(no text)';
-  const open = await db('tasks').where({ org_id: conv.org_id, conversation_id: conv.id, created_by: CALL_REQUEST }).where('created_at', '>=', recent[i].created_at).first();
-  if (open) { if (!open.done_at) await db('tasks').where({ id: open.id }).update({ title: text }); return open.id; }
+  return upsertCallRequest(conv, { since: recent[i].created_at, title: text });
+}
+
+/**
+ * A call request for this chat on Need call: the open one made since `since` (default: the last day) gets `title` (or `add` added to it);
+ * otherwise a new one, with a 🔔 for the team.
+ */
+export async function upsertCallRequest(conv, { since = new Date(Date.now() - 86400000).toISOString(), title, add }) {
+  const open = await db('tasks').where({ org_id: conv.org_id, conversation_id: conv.id, created_by: CALL_REQUEST }).whereNull('done_at').where('created_at', '>=', since).first();
+  if (open) { await db('tasks').where({ id: open.id }).update({ title: String(title ?? `${open.title} · ${add}`).slice(0, 300) }); return open.id; }
+  const text = String(title ?? add).slice(0, 300);
   const id = uuid();
   // notified_at is set: the request is shown on its own page, not sent as a "follow-up due" reminder.
   await db('tasks').insert({ id, org_id: conv.org_id, contact_id: conv.contact_id || null, conversation_id: conv.id, title: text, due_at: now(), assigned_user_id: null, created_by: CALL_REQUEST, notified_at: now(), created_at: now() });
