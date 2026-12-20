@@ -9,7 +9,13 @@ const escape = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;'
 
 const esmsTemplate = readFileSync(new URL('../../esms-email-footer.html', import.meta.url), 'utf8');
 const attendanceTemplate = readFileSync(new URL('../../attendance-email-footer.html', import.meta.url), 'utf8');
+const applanticsTemplate = readFileSync(new URL('../../applantics-email-footer.html', import.meta.url), 'utf8');
 const brands = {
+  'applantics.com': {
+    marker: '<!-- applantics.com-footer -->',
+    footer: '<!-- applantics.com-footer -->' + applanticsTemplate.match(/<table\b[\s\S]*<\/table>/i)[0],
+    plain: '\n\n--\nApplantics (Pvt) Ltd\n+94 70 524 3021\ncontact@applantics.com | https://applantics.com/\nNo. 2, U.B. Wijekoon Mawatha, Narammala, Sri Lanka',
+  },
   'attendancesystem.lk': {
     marker: '<!-- attendancesystem.lk-footer -->',
     footer: '<!-- attendancesystem.lk-footer -->' + attendanceTemplate.match(/<table\b[\s\S]*<\/table>/i)[0],
