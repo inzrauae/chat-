@@ -113,4 +113,22 @@ test('lead finder: Google Places with the workspace key (checked, never returned
   assert.equal(leads[0].city, ' Galle'.trim());
   await lf.runLeadFinderTick({ force: true });
   assert.match((await t.api('get', '/lead-finder/leads')).body.items[0].crawl_error, /not reachable/);
+
+  // Free monthly limit: key check (1) + 2 pages = 3 requests counted; at the limit Google waits, nothing more is sent.
+  assert.deepEqual((await t.api('get', '/lead-finder')).body.google_usage, { used: 3, limit: 950 });
+  process.env.PLACES_MONTHLY_LIMIT = '4';
+  try {
+    const s2 = await t.api('post', '/lead-finder/searches').send({ category: 'pharmacies', area: 'LK-31', source: 'google' });
+    assert.equal(s2.status, 201);
+    await lf.runLeadFinderTick({ force: true }); // 4th request: first page, more pages to come
+    const sent = seen.length;
+    assert.equal(await lf.runLeadFinderTick({ force: true }), 'done');
+    assert.equal(seen.length, sent, 'no request past the free limit');
+    const st = (await t.api('get', '/lead-finder')).body;
+    assert.deepEqual(st.google_usage, { used: 4, limit: 4 });
+    const held = st.searches.find((x) => x.id === s2.body.id);
+    assert.equal(held.status, 'running'); assert.match(held.last_error, /free Google requests are used/);
+    assert.equal((await t.api('post', '/lead-finder/searches').send({ category: 'hotels', area: 'LK-11', source: 'google' })).status, 400);
+    assert.equal((await t.api('post', '/lead-finder/searches').send({ category: 'hotels', area: 'LK-11', source: 'osm' })).status, 201, 'OpenStreetMap still works');
+  } finally { delete process.env.PLACES_MONTHLY_LIMIT; }
 });

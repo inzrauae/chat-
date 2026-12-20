@@ -1534,19 +1534,22 @@ ${senders.length ? `<form id="smsf"><div class="grid g2"><label>Campaign name<in
     const [d, sites] = await Promise.all([api(O('/lead-finder')), siteOpts().catch(() => [])]);
     if (S.view !== 'leadfinder') return;
     const running = d.searches.filter((s) => s.status === 'running').length;
-    const SRCN = { osm: 'OpenStreetMap', google: 'Google' };
+    const SRCN = d.sources || { osm: 'OpenStreetMap', google: 'Google' };
+    const ov = d.overture || {};
     const STN = { running: ['info', 'Running'], paused: ['', 'Paused'], done: ['ok', 'Done'], failed: ['bad', 'Stopped'] };
     shell(`<div class="row"><h1>${ic('search', 22)} Lead finder</h1><span class="right"></span>${running ? `<span class="tag ${d.busy ? 'warn' : 'info'}">${d.busy ? 'Waiting: server busy' : '<i class="pulse-dot"></i>Working in the background'}</span>` : ''}</div>
-<p class="muted" style="margin-top:-6px">Finds Sri Lankan businesses by type and district, then reads each business's own website for the contact email it publishes. It works a little at a time, only while the server is not busy. Add the ones you want to <b>Contacts</b>, then reach them with email, SMS or WhatsApp campaigns.</p>
+<p class="muted" style="margin-top:-6px">Finds Sri Lankan businesses by type and district (free: Overture Maps and OpenStreetMap), then reads each business's own website for the contact email it publishes. It works a little at a time, only while the server is not busy. Add the ones you want to <b>Contacts</b>, then reach them with email, SMS or WhatsApp campaigns.</p>
 <div class="grid g4 wa-stats" style="margin-bottom:14px">${stat('Businesses found', num(d.totals.leads))}${stat('With an email', num(d.totals.with_email))}${stat('Added to contacts', num(d.totals.added))}${stat('Searches running', num(running))}</div>
 <div class="card"><h3>${ic('plus', 16)}New search</h3><form id="lf-new"><div class="grid g4">
 <label>Business type<select name="category">${d.categories.map((c) => `<option value="${c.key}">${esc(c.label)}</option>`).join('')}</select></label>
 <label>District<select name="area">${d.areas.map((a) => `<option value="${a.key}">${esc(a.label)}</option>`).join('')}</select></label>
-<label>Search in<select name="source"><option value="osm">OpenStreetMap (free)</option><option value="google" ${d.google ? '' : 'disabled'}>Google business profiles${d.google ? '' : ' (add API key below)'}</option></select></label>
-<label>Words <span class="muted small">(Google, optional)</span><input name="keyword" maxlength="120" placeholder="e.g. garment factory"></label></div>
-<div class="row"><button class="btn">${ic('search', 16)}Start search</button><span class="muted small">OpenStreetMap is free; Google finds more businesses and uses your own Google Cloud key.</span></div></form>
+<label>Search in<select name="source"><option value="all">All free sources (recommended)</option><option value="overture">Overture Maps (free)</option><option value="osm">OpenStreetMap (free)</option><option value="google" ${d.google ? '' : 'disabled'}>Google business profiles${d.google ? '' : ' (add API key below)'}</option></select></label>
+<label>Words <span class="muted small">(optional)</span><input name="keyword" maxlength="120" placeholder="e.g. garment factory"></label></div>
+<div class="row"><button class="btn">${ic('search', 16)}Start search</button><span class="muted small">All free sources searches Overture Maps and OpenStreetMap together; the same business is kept once. Words narrow the search (Overture Maps, Google); with "Your own words" they are the search.</span></div></form>
+<p class="small" style="margin:10px 0 0">${ov.ready ? `Overture Maps: <b>${num(ov.count)}</b> Sri Lankan businesses ready (release ${esc(ov.release)}, refreshed monthly)${ov.syncing ? ' · <span class="muted">updating…</span>' : ''}` : ov.syncing ? '<i class="pulse-dot"></i> Getting the Overture Maps businesses ready (first time only, a few minutes)…' : ov.error ? `<span class="err">Overture Maps: ${esc(ov.error)}</span>` : '<span class="muted">Overture Maps is downloaded the first time you search it.</span>'}</p>
+${d.google ? `<p class="small" style="margin:10px 0 0">Google this month: <b>${num(d.google_usage.used)}</b> of <b>${num(d.google_usage.limit)}</b> free requests used${d.google_usage.used >= d.google_usage.limit ? ' · <span class="err">limit reached: Google searches wait until the 1st of next month, so nothing is charged</span>' : ` · about ${num(Math.floor((d.google_usage.limit - d.google_usage.used) / 3))} more searches free`}</p>` : ''}
 <details style="margin-top:10px"><summary class="small">${d.google ? '✅ Google Places API key added' : 'Add a Google Places API key (optional)'}</summary>
-<p class="small muted">In <a href="https://console.cloud.google.com/apis/library/places.googleapis.com" target="_blank" rel="noopener">Google Cloud</a>: turn on <b>Places API (New)</b>, create an API key (restrict it to that API) and paste it here. Google charges your Cloud account per search beyond its free monthly allowance; each search here makes up to 3 requests (60 businesses).</p>
+<p class="small muted">In <a href="https://console.cloud.google.com/apis/library/places.googleapis.com" target="_blank" rel="noopener">Google Cloud</a>: turn on <b>Places API (New)</b>, create an API key (restrict it to that API) and paste it here. Google gives 1,000 free requests a month. To keep it free, this page stops Google searches at ${num(d.google_usage.limit)} requests a month (each search makes up to 3 requests, 60 businesses) and carries on next month. For extra safety, also set a daily quota of 30 in Google Cloud → Places API (New) → Quotas.</p>
 <form id="lf-key" class="row"><input name="key" type="password" autocomplete="off" placeholder="${d.google ? 'Paste a new key to replace it' : 'AIza…'}" style="flex:1"><button class="btn">${d.google ? 'Replace' : 'Save key'}</button>${d.google ? '<button type="button" class="btn ghost" id="lf-key-off">Remove</button>' : ''}</form></details></div>
 <div class="card"><h3>Searches</h3>${d.searches.length ? table([
       ['Search', (s) => `<b>${esc(s.category_label)}</b>${s.keyword ? ` · “${esc(s.keyword)}”` : ''}<div class="muted small">${esc(s.area_label)} · ${SRCN[s.source]}</div>`],
@@ -1576,14 +1579,15 @@ ${senders.length ? `<form id="smsf"><div class="grid g2"><label>Campaign name<in
         ['Business', (l) => `<b>${esc(l.name)}</b><div class="muted small">${esc([l.kind, l.city || l.address].filter(Boolean).join(' · '))}</div>`],
         ['Email', (l) => (l.emails.length ? l.emails.map((e) => `<div><a href="mailto:${esc(e.email)}">${esc(e.email)}</a> <a class="muted small" href="${esc(e.found_on)}" target="_blank" rel="noopener" title="Where this email was found">source ↗</a></div>`).join('') : `<span class="muted small">${l.crawled_at ? (l.crawl_error ? esc(l.crawl_error) : 'None published') : l.website ? 'Reading website…' : 'No website'}</span>`)],
         ['Phone', (l) => esc(l.phone || '—')],
-        ['Website', (l) => (l.website ? `<a href="${esc(l.website)}" target="_blank" rel="noopener">${esc(l.host || l.website)}</a>` : '—')],
+        ['Website', (l) => [l.website ? `<a href="${esc(l.website)}" target="_blank" rel="noopener">${esc(l.host || l.website)}</a>` : '',
+          ...(l.socials || []).filter((u) => /^https?:\/\//i.test(u)).slice(0, 2).map((u) => `<a class="small" href="${esc(u)}" target="_blank" rel="noopener">${esc(/facebook|fb\./i.test(u) ? 'Facebook' : /instagram/i.test(u) ? 'Instagram' : (() => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return 'link'; } })())} ↗</a>`)].filter(Boolean).join('<br>') || '—'],
         ['Status', (l) => (l.status === 'added' ? `<a class="tag ok" href="#/contacts/${l.contact_id}">In contacts</a>` : l.status === 'ignored' ? '<span class="tag">Ignored</span>' : `<span class="tag info">New</span><div class="muted small">${SRCN[l.source]}</div>`)]],
       rows, { empty: lfState.has_email ? 'No businesses with an email here yet. Websites are read in the background; untick "With email only" to see all.' : 'No businesses here yet.' });
       document.querySelectorAll('#lf-list input[data-id]').forEach((c) => { c.onchange = count; });
       document.getElementById('lf-all').checked = false; count();
     };
     const f = document.getElementById('lf-new');
-    f.category.onchange = () => { if (f.category.value === 'custom') f.source.value = 'google'; };
+    f.category.onchange = () => { if (f.category.value === 'custom' && f.source.value === 'osm') f.source.value = 'all'; };
     f.onsubmit = async (e) => {
       e.preventDefault(); const b = f.querySelector('button'); b.disabled = true;
       try { await api(O('/lead-finder/searches'), { method: 'POST', body: { category: f.category.value, area: f.area.value, source: f.source.value, keyword: f.keyword.value.trim() || undefined } }); toast('Search started: results appear here as they are found'); views.leadfinder(); }

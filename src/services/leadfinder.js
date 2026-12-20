@@ -9,13 +9,17 @@ import { AppError, badRequest, notFound } from '../lib/errors.js';
 import { audit } from '../lib/audit.js';
 import { config } from '../config.js';
 import { encryptSecret, decryptSecret, privateIp } from './email.js';
+import { searchOverture, syncOverture, syncState as overtureState, isSyncing as overtureSyncing } from './overture.js';
 
 /**
  * Lead finder: finds Sri Lankan businesses to offer IT solutions to.
  *
- * Sources, both allowed for automated use:
+ * Sources, all allowed for automated use:
  *  - OpenStreetMap (Overpass API, free): businesses of a category in a district, with the website, phone and the
  *    email the business added to the map.
+ *  - Overture Maps (free open data, see overture.js): a local copy of ~140,000 Sri Lankan businesses, many with an
+ *    email, website, phone and Facebook page; searched by type, district and your own words.
+ *  - "All free sources": Overture Maps and OpenStreetMap together, the same business found twice kept once.
  *  - Google Places API (New), with the workspace's own API key: the official way to search Google business profiles.
  * Each business's own website is then read (home page + its contact/about pages, robots.txt respected) for the
  * contact email the business publishes there. Only business contact details published by the business are kept,
@@ -27,7 +31,7 @@ const GOOGLE = 'google_places';
 const UA = 'ApplanticsLeadFinder/1.0 (+https://chat.applantics.com/lead-finder-bot)';
 export const OVERPASS = () => process.env.OVERPASS_URL || 'https://overpass-api.de/api/interpreter';
 export const PLACES = () => process.env.PLACES_URL || 'https://places.googleapis.com/v1/places:searchText';
-export const http = { fetch: (...a) => fetch(...a), get: (url) => safeGet(url) }; // replaced in tests
+export const http = { fetch: (...a) => fetch(...a), get: (url) => safeGet(url), lookup: (host) => (config.isTest ? Promise.reject(new Error('offline in tests')) : dns.promises.lookup(host)) }; // replaced in tests
 
 const SHOPS = (v) => [['shop', v]];
 export const CATEGORIES = {
@@ -50,7 +54,7 @@ export const CATEGORIES = {
   travel: { label: 'Travel agents & tours', google: 'travel agency', osm: [['shop', 'travel_agency'], ['office', 'travel_agent']] },
   offices: { label: 'Companies & offices', google: 'company', osm: [['office', 'company|it|accountant|lawyer|estate_agent|insurance|financial|logistics|consulting']] },
   industry: { label: 'Factories & manufacturers', google: 'manufacturer', osm: [['craft', '.'], ['man_made', 'works']] },
-  custom: { label: 'Your own words (Google only)', google: '', osm: [] },
+  custom: { label: 'Your own words (Overture / Google)', google: '', osm: [] },
 };
 export const AREAS = {
   LK: 'All Sri Lanka', 'LK-11': 'Colombo', 'LK-12': 'Gampaha', 'LK-13': 'Kalutara', 'LK-21': 'Kandy', 'LK-22': 'Matale', 'LK-23': 'Nuwara Eliya',
@@ -59,6 +63,7 @@ export const AREAS = {
   'LK-71': 'Anuradhapura', 'LK-72': 'Polonnaruwa', 'LK-81': 'Badulla', 'LK-82': 'Monaragala', 'LK-91': 'Ratnapura', 'LK-92': 'Kegalle',
 };
 const MAX_PER_SEARCH = 1000;
+export const SOURCES = { all: 'All free sources', overture: 'Overture Maps', osm: 'OpenStreetMap', google: 'Google' };
 
 // ------------------------------------------------------------------ helpers
 const clip = (s, n) => (s === undefined || s === null || s === '' ? null : String(s).trim().slice(0, n) || null);
@@ -138,14 +143,28 @@ function safeGet(url, hops = 0) {
 // ------------------------------------------------------------------ Google Places key
 const keyRow = (orgId) => db('integrations').where({ org_id: orgId, type: GOOGLE }).first();
 async function googleKey(orgId) { const r = await keyRow(orgId); return r ? decryptSecret(fromJson(r.config, {}).key_enc) : null; }
+// Stay inside Google's free monthly allowance (1,000 Text Search Enterprise requests): every request is counted per
+// Google billing month (Pacific time) and Google searches stop at the limit; they carry on by themselves next month.
+export const FREE_LIMIT = () => Number(process.env.PLACES_MONTHLY_LIMIT || 950);
+const googleMonth = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit' }).format(new Date()).slice(0, 7);
+export async function googleUsage(orgId) { const u = fromJson((await keyRow(orgId))?.config, {}).usage; return u?.month === googleMonth() ? Number(u.count) : 0; }
+async function countGoogle(orgId) {
+  const r = await keyRow(orgId); if (!r) return;
+  const c = fromJson(r.config, {}); const month = googleMonth();
+  c.usage = { month, count: (c.usage?.month === month ? Number(c.usage.count) : 0) + 1 };
+  await db('integrations').where({ id: r.id }).update({ config: toJson(c) });
+}
+const LIMIT_WORDS = () => `This month's ${FREE_LIMIT()} free Google requests are used, so Google is not charged. Google searches carry on by themselves on the 1st of next month; OpenStreetMap searches keep working.`;
 export async function setGoogleKey(orgId, key, actor) {
   const k = String(key || '').trim();
   const row = await keyRow(orgId);
-  if (!k) { if (row) await db('integrations').where({ id: row.id }).delete(); return { google: false }; }
+  if (!k) { if (row) await db('integrations').where({ id: row.id }).update({ config: toJson({ usage: fromJson(row.config, {}).usage }), is_active: false, updated_at: now() }); return { google: false }; }
+  if (await googleUsage(orgId) >= FREE_LIMIT()) throw badRequest(LIMIT_WORDS());
   await placesSearch(k, 'pharmacy in Colombo, Sri Lanka', null, 1); // checks the key
-  const cfg = { key_enc: encryptSecret(k), connected_at: now() };
+  const cfg = { key_enc: encryptSecret(k), connected_at: now(), usage: fromJson(row?.config, {}).usage };
   if (row) await db('integrations').where({ id: row.id }).update({ config: toJson(cfg), is_active: true, updated_at: now() });
   else await db('integrations').insert({ id: uuid(), org_id: orgId, type: GOOGLE, config: toJson(cfg), is_active: true, created_at: now(), updated_at: now() });
+  await countGoogle(orgId);
   await audit({ orgId, actorId: actor?.id, action: 'leadfinder.google_key', targetType: 'integration' });
   return { google: true };
 }
@@ -166,9 +185,11 @@ async function placesSearch(key, textQuery, pageToken, pageSize = 20) {
 export async function createSearch(orgId, { category, area, source, keyword }, actor) {
   if (!CATEGORIES[category]) throw badRequest('Choose a business type.');
   if (!AREAS[area]) throw badRequest('Choose a district.');
-  if (!['osm', 'google'].includes(source)) throw badRequest('Choose where to search.');
+  if (!SOURCES[source]) throw badRequest('Choose where to search.');
   if (source === 'google' && !(await googleKey(orgId))) throw badRequest('Add your Google Places API key first, or search OpenStreetMap (free).');
-  if (category === 'custom' && (source !== 'google' || !String(keyword || '').trim())) throw badRequest('Your own words work with Google: write what to search for, e.g. "garment factory".');
+  if (source === 'google' && await googleUsage(orgId) >= FREE_LIMIT()) throw badRequest(LIMIT_WORDS());
+  if (category === 'custom' && (source === 'osm' || !String(keyword || '').trim())) throw badRequest('Write what to search for, e.g. "garment factory" (works with Overture Maps, All free sources and Google).');
+  if (['overture', 'all'].includes(source)) syncOverture().catch((e) => console.error('[lead finder] Overture', e.message)); // first time: copy the data in
   const dup = await db('lead_searches').where({ org_id: orgId, category, area, source, keyword: clip(keyword, 120) }).whereIn('status', ['running', 'paused']).first();
   if (dup) throw badRequest('This search is already running.');
   const s = { id: uuid(), org_id: orgId, category, keyword: clip(keyword, 120), area, source, status: 'running', state: toJson({ fetched: false }), found_count: 0, created_by: actor?.id || null, created_at: now(), updated_at: now() };
@@ -213,13 +234,17 @@ async function saveLeads(s, items) {
   let added = 0;
   for (const it of items) {
     if (!it.name) continue;
+    const source = it.source || s.source; it.website = normWebsite(it.website);
     const host = it.website ? hostOf(it.website) : null;
-    if (await db('found_leads').where({ org_id: s.org_id, source: s.source, source_ref: it.source_ref }).first('id')) continue;
+    if (await db('found_leads').where({ org_id: s.org_id, source, source_ref: it.source_ref }).first('id')) continue;
     if (host && !NOT_OWN_SITE.test(host) && await db('found_leads').where({ org_id: s.org_id, host }).first('id')) continue;
+    if (await db('found_leads').where({ org_id: s.org_id, search_id: s.id }).whereRaw('lower(name) = ?', [it.name.toLowerCase()]).first('id')) continue; // same business from another source
     const emails = it.emails.filter((e) => /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(e.email)).slice(0, 5);
     const ownSite = it.website && host && !NOT_OWN_SITE.test(host);
-    await db('found_leads').insert({ id: uuid(), org_id: s.org_id, search_id: s.id, source: s.source, source_ref: it.source_ref, name: it.name, category: s.category, kind: it.kind,
-      address: it.address, city: it.city, phone: it.phone, website: it.website, host, emails: toJson(emails), status: 'new', crawled_at: ownSite ? null : now(), created_at: now() });
+    const guess = !ownSite && !emails.length && guessHosts(it.name).length; // no website, no email: try the business's own name as a website
+    await db('found_leads').insert({ id: uuid(), org_id: s.org_id, search_id: s.id, source, source_ref: it.source_ref, name: it.name, category: s.category, kind: it.kind,
+      address: it.address, city: it.city, phone: it.phone, website: ownSite ? it.website : null, host: ownSite ? host : null, emails: toJson(emails),
+      socials: toJson([...(it.socials || []), ...(it.website && !ownSite ? [it.website] : [])].slice(0, 5)), status: 'new', crawled_at: ownSite || guess ? null : now(), created_at: now() });
     added++;
   }
   return added;
@@ -228,6 +253,7 @@ async function saveLeads(s, items) {
 /** One step of a search: fetch businesses (one Overpass query, or one page of 20 from Google). */
 async function fetchStep(s) {
   const st = fromJson(s.state, {});
+  if (s.source === 'overture' || s.source === 'all') return fetchFree(s, st);
   let items = []; let next = null;
   if (s.source === 'osm') {
     let res;
@@ -238,6 +264,8 @@ async function fetchStep(s) {
     items = ((await res.json()).elements || []).map(fromOsm);
   } else {
     const key = await googleKey(s.org_id); if (!key) throw new Error('The Google Places API key was removed.');
+    if (await googleUsage(s.org_id) >= FREE_LIMIT()) return; // waits for next month
+    await countGoogle(s.org_id); // counted before the call: a failed request is never left uncounted
     const what = s.category === 'custom' ? s.keyword : (s.keyword || CATEGORIES[s.category].google);
     const j = await placesSearch(key, `${what} in ${areaText(s.area)}`, st.next_page || null);
     items = (j.places || []).filter((p) => p.businessStatus !== 'CLOSED_PERMANENTLY').map(fromPlace);
@@ -248,10 +276,63 @@ async function fetchStep(s) {
   await db('lead_searches').where({ id: s.id }).update({ state: toJson({ fetched: !next || found >= MAX_PER_SEARCH, next_page: next }), found_count: found, last_error: null, updated_at: now() });
 }
 
+async function fetchOsm(s) {
+  let res;
+  try { res = await http.fetch(OVERPASS(), { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': UA }, body: `data=${encodeURIComponent(overpassQuery(s))}`, signal: AbortSignal.timeout(150000) }); }
+  catch (e) { throw new Error(`OpenStreetMap did not answer (${e.message}). It is tried again later.`); }
+  if (res.status === 429 || res.status === 504) throw new Error('OpenStreetMap is busy. It is tried again later.');
+  if (!res.ok) throw new Error(`OpenStreetMap error ${res.status}`);
+  return ((await res.json()).elements || []).map((el) => ({ ...fromOsm(el), source: 'osm' }));
+}
+/** Overture Maps, or all free sources: one source per step; a source that keeps failing is skipped, the others still count. */
+async function fetchFree(s, st) {
+  const parts = s.source === 'overture' ? ['overture'] : ['overture', ...(s.category === 'custom' ? [] : ['osm'])];
+  const done = st.done || []; const part = parts.find((p) => !done.includes(p));
+  const finish = async (extra = {}) => {
+    const d = [...done, part]; const found = Number(s.found_count) + (extra.added || 0);
+    await db('lead_searches').where({ id: s.id }).update({ state: toJson({ fetched: parts.every((p) => d.includes(p)), done: d, notes: { ...(st.notes || {}), ...(extra.note ? { [part]: extra.note } : {}) } }),
+      found_count: found, last_error: extra.note && parts.length === 1 ? extra.note : null, updated_at: now() });
+  };
+  if (part === 'overture') {
+    const o = await overtureState();
+    if (!o?.count) {
+      if (!overtureSyncing()) syncOverture().catch((e) => console.error('[lead finder] Overture', e.message));
+      if (o?.last_error && !overtureSyncing()) throw new Error(`Overture Maps: ${o.last_error}`);
+      await db('lead_searches').where({ id: s.id }).update({ last_error: 'Getting the Overture Maps businesses ready (first time only, a few minutes)…', updated_at: now() });
+      return;
+    }
+    return finish({ added: await saveLeads(s, await searchOverture(s, MAX_PER_SEARCH)) });
+  }
+  try { return await finish({ added: await saveLeads(s, await fetchOsm(s)) }); } catch (e) {
+    const fails = (st.osm_fails || 0) + 1;
+    if (fails >= 3) return finish({ note: `OpenStreetMap skipped: ${e.message}` });
+    await db('lead_searches').where({ id: s.id }).update({ state: toJson({ ...st, osm_fails: fails }), last_error: clip(e.message, 500), updated_at: now() });
+  }
+}
+
+/** Website names to try for a business with no website listed: its name as one word, .lk and .com. */
+export function guessHosts(name) {
+  const slug = String(name || '').toLowerCase().normalize('NFD').replace(/\(.*?\)|pvt|ltd|private|limited/g, '').replace(/[^a-z0-9]/g, '');
+  return slug.length >= 6 && slug.length <= 40 ? [`${slug}.lk`, `${slug}.com`] : [];
+}
+const titleOf = (html) => (/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] || '').toLowerCase().normalize('NFD').replace(/[^a-z0-9]/g, '');
+
 /** Reads a business's website for the contact email it publishes: home page, then up to 3 contact/about pages. */
 export async function crawlLead(lead) {
+  let guessed = null;
+  if (!lead.website) { // try the business's name as its website; kept only if that site's title carries the name
+    for (const h of guessHosts(lead.name)) { try { await http.lookup(h); guessed = h; break; } catch { /* no such site */ } }
+    if (!guessed) return db('found_leads').where({ id: lead.id }).update({ crawled_at: now(), crawl_error: 'No website' });
+    lead = { ...lead, website: `http://${guessed}/` };
+  }
   const base = lead.website; const emails = fromJson(lead.emails, []); const have = new Set(emails.map((e) => e.email));
-  const done = (crawl_error = null) => db('found_leads').where({ id: lead.id }).update({ emails: toJson(emails.slice(0, 5)), crawled_at: now(), crawl_error: clip(crawl_error, 300) });
+  const done = (crawl_error = null) => db('found_leads').where({ id: lead.id }).update({ emails: toJson(emails.slice(0, 5)), crawled_at: now(), crawl_error: clip(crawl_error, 300),
+    ...(guessed && !crawl_error ? { website: base, host: guessed } : {}) });
+  if (guessed) { // check before reading on
+    let home; try { home = await http.get(base); } catch { home = null; }
+    const slug = guessHosts(lead.name)[0].replace(/\.lk$/, '');
+    if (!home || home.status >= 400 || !titleOf(home.text).includes(slug)) return db('found_leads').where({ id: lead.id }).update({ crawled_at: now(), crawl_error: 'No website' });
+  }
   const origin = new URL(base).origin;
   let robots = '';
   try { const r = await http.get(`${origin}/robots.txt`); if (r.status === 200) robots = r.text; } catch { /* none */ }
@@ -287,7 +368,10 @@ export async function runLeadFinderTick({ force = false } = {}) {
   working = true;
   try {
     const s = await db('lead_searches').where({ status: 'running' }).orderBy('updated_at');
-    const toFetch = s.find((x) => !fromJson(x.state, {}).fetched);
+    const atLimit = {};
+    for (const x of s) if (x.source === 'google' && atLimit[x.org_id] === undefined) atLimit[x.org_id] = await googleUsage(x.org_id) >= FREE_LIMIT();
+    for (const x of s) if (x.source === 'google' && atLimit[x.org_id] && !fromJson(x.state, {}).fetched && x.last_error !== LIMIT_WORDS()) await db('lead_searches').where({ id: x.id }).update({ last_error: LIMIT_WORDS() });
+    const toFetch = s.find((x) => !fromJson(x.state, {}).fetched && !(x.source === 'google' && atLimit[x.org_id]));
     if (toFetch) {
       try { await fetchStep(toFetch); } catch (e) {
         const fails = (fromJson(toFetch.state, {}).fails || 0) + 1;
@@ -299,7 +383,7 @@ export async function runLeadFinderTick({ force = false } = {}) {
     const batch = await db('found_leads').whereIn('search_id', ids).whereNull('crawled_at').orderBy('created_at').limit(3);
     for (const l of batch) { if (!force && serverBusy()) break; await crawlLead(l).catch((e) => db('found_leads').where({ id: l.id }).update({ crawled_at: now(), crawl_error: clip(e.message, 300) })); }
     for (const x of s) {
-      if (!(await db('found_leads').where({ search_id: x.id }).whereNull('crawled_at').first('id'))) await db('lead_searches').where({ id: x.id }).update({ status: 'done', updated_at: now() });
+      if (fromJson(x.state, {}).fetched && !(await db('found_leads').where({ search_id: x.id }).whereNull('crawled_at').first('id'))) await db('lead_searches').where({ id: x.id }).update({ status: 'done', updated_at: now() });
     }
     return batch.length ? 'crawled' : 'done';
   } finally { working = false; }
@@ -310,6 +394,9 @@ export function startLeadFinder() {
   if (timer || config.isTest) return;
   timer = setInterval(() => runLeadFinderTick().catch((e) => console.error('[lead finder]', e.message)), 30000);
   timer.unref();
+  // New Overture Maps release (monthly): checked twice a day, copied in while the server is not busy.
+  const refresh = () => { if (!serverBusy()) syncOverture().catch((e) => console.error('[lead finder] Overture', e.message)); };
+  setTimeout(refresh, 120000).unref(); setInterval(refresh, 12 * 3600000).unref();
 }
 
 // ------------------------------------------------------------------ dashboard
@@ -319,7 +406,9 @@ export async function overview(orgId) {
   const by = Object.fromEntries(counts.map((c) => [c.search_id, c]));
   const [tot] = await db('found_leads').where({ org_id: orgId }).count({ n: '*' }).sum({ withEmail: db.raw("case when emails is not null and emails <> '[]' then 1 else 0 end") }).sum({ added: db.raw("case when status = 'added' then 1 else 0 end") });
   return {
-    google: !!(await keyRow(orgId)), busy: serverBusy(),
+    google: !!(await googleKey(orgId)), google_usage: { used: await googleUsage(orgId), limit: FREE_LIMIT() }, busy: serverBusy(),
+    overture: await overtureState().then((o) => ({ ready: !!o?.count, count: Number(o?.count || 0), release: o?.release || null, syncing: overtureSyncing(), error: o?.count ? null : o?.last_error || null })),
+    sources: SOURCES,
     categories: Object.entries(CATEGORIES).map(([k, v]) => ({ key: k, label: v.label })), areas: Object.entries(AREAS).map(([k, v]) => ({ key: k, label: v })),
     totals: { leads: Number(tot?.n || 0), with_email: Number(tot?.withEmail || 0), added: Number(tot?.added || 0) },
     searches: searches.map((s) => ({ id: s.id, category: s.category, category_label: CATEGORIES[s.category]?.label || s.category, keyword: s.keyword, area: s.area, area_label: AREAS[s.area], source: s.source, status: s.status,
@@ -332,7 +421,7 @@ export async function listLeads(orgId, { search_id, status, has_email, q } = {})
   if (status) qb.where({ status });
   if (has_email) qb.whereNotNull('emails').where('emails', '<>', '[]');
   if (q) { const like = `%${String(q).toLowerCase()}%`; qb.where((w) => w.whereRaw('lower(name) like ?', [like]).orWhereRaw('lower(coalesce(emails, \'\')) like ?', [like]).orWhereRaw('lower(coalesce(city, \'\')) like ?', [like]).orWhereRaw('lower(coalesce(address, \'\')) like ?', [like])); }
-  return (await qb).map((l) => ({ ...l, emails: fromJson(l.emails, []), category_label: CATEGORIES[l.category]?.label || l.category }));
+  return (await qb).map((l) => ({ ...l, emails: fromJson(l.emails, []), socials: fromJson(l.socials, []), category_label: CATEGORIES[l.category]?.label || l.category }));
 }
 
 const phoneOf = (p) => { let d = String(p || '').split(/[;,/]/)[0].replace(/\D/g, ''); if (!d) return null; if (d.startsWith('0')) d = `94${d.slice(1)}`; if (d.length === 9) d = `94${d}`; return d.length >= 10 && d.length <= 15 ? `+${d}` : null; };
@@ -351,8 +440,8 @@ export async function addToContacts(orgId, ids, { website_id = null } = {}) {
       c = { id: uuid() };
       await db('contacts').insert({ id: c.id, org_id: orgId, website_id, name: l.name, email, phone, stage: 'new', source: 'lead_finder', source_detail: clip(l.website || l.city, 200),
         tags: toJson(['lead finder', CATEGORIES[l.category]?.label || l.category].filter(Boolean)),
-        attributes: toJson({ company: l.name, website: l.website, address: l.address, city: l.city, business_type: l.kind, found_on: fromJson(l.emails, [])[0]?.found_on || null }),
-        notes: `Found by Lead finder (${l.source === 'osm' ? 'OpenStreetMap' : 'Google'}).`, created_at: now() });
+        attributes: toJson({ company: l.name, website: l.website, address: l.address, city: l.city, business_type: l.kind, found_on: fromJson(l.emails, [])[0]?.found_on || null, ...(fromJson(l.socials, []).length ? { social: fromJson(l.socials, [])[0] } : {}) }),
+        notes: `Found by Lead finder (${SOURCES[l.source] || l.source}).`, created_at: now() });
       added++;
     }
     await db('found_leads').where({ id: l.id }).update({ status: 'added', contact_id: c.id });
