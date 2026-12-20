@@ -154,7 +154,7 @@
 
   // ------------------------------------------------------------------ shell
   const NAV = [
-    ['Conversations', [['overview', 'home', 'Overview'], ['inbox', 'inbox', 'Inbox'], ['email', 'mail', 'Email'], ['visitors', 'eye', 'Visitors'], ['contacts', 'users', 'Contacts'], ['pipeline', 'kanban', 'Sales pipeline'], ['tasks', 'task', 'Follow-ups'], ['analytics', 'chart', 'Analytics']]],
+    ['Conversations', [['overview', 'home', 'Overview'], ['inbox', 'inbox', 'Inbox'], ['email', 'mail', 'Email'], ['visitors', 'eye', 'Visitors'], ['contacts', 'users', 'Contacts'], ['pipeline', 'kanban', 'Sales pipeline'], ['tasks', 'task', 'Follow-ups'], ['calls', 'phone', 'Need call'], ['analytics', 'chart', 'Analytics']]],
     ['Engage', [['campaigns', 'target', 'Campaigns'], ['wacampaigns', 'whatsapp', 'WhatsApp campaigns'], ['smscampaigns', 'phone', 'SMS campaigns'], ['emailcampaigns', 'mail', 'Email campaigns'], ['leadfinder', 'search', 'Lead finder'], ['automations', 'flow', 'Automation'], ['canned', 'quote', 'Canned responses'], ['ai', 'bot', 'AI chatbot']]],
     ['Account', [['billing', 'card', 'Billing & plan'], ['support', 'help', 'Help & support'], ['affiliate', 'gift', 'Affiliate'], ['settings', 'settings', 'Settings']]],
   ];
@@ -272,11 +272,12 @@ ${settingsTabs()}<div class="content ${flush ? 'flush' : ''}" id="content">${con
   }
   function navCounts() {
     const set = (k, n) => { for (const id of [`cnt-${k}`, `tcnt-${k}`]) { const el = document.getElementById(id); if (el) { el.textContent = n; el.style.display = n ? '' : 'none'; } } };
-    set('inbox', S.unreadConvs.size); set('email', S.unreadEmails.size); set('visitors', S.visitors.size); set('tasks', S.tasksDue || 0);
+    set('inbox', S.unreadConvs.size); set('email', S.unreadEmails.size); set('visitors', S.visitors.size); set('tasks', S.tasksDue || 0); set('calls', S.callsOpen || 0);
   }
   /** Follow-ups due today or overdue (mine): the number beside "Follow-ups". */
   async function refreshTasksDue() {
     try { S.tasksDue = (await api(O(`/tasks?end_of_today=${encodeURIComponent(new Date(new Date().setHours(23, 59, 59, 999)).toISOString())}`))).due; navCounts(); } catch { /* not important */ }
+    try { S.callsOpen = (await api(O('/calls?days=1'))).open; navCounts(); } catch { /* not important */ }
   }
   async function loadBell() {
     try {
@@ -830,6 +831,28 @@ ${done.length ? `<details class="card tasks-card"><summary><b>Done</b> <span cla
     bindTasks(document.getElementById('content'), [...tasks, ...done], () => views.tasks());
   };
 
+  /** "Need call": customers who answered the WhatsApp call offer with a time that suits them, by day. */
+  views.calls = async () => {
+    const days = Number(localStorage.getItem('al_calls_days')) || 14;
+    const d = await api(O(`/calls?days=${days}`));
+    if (S.view !== 'calls') return;
+    S.callsOpen = d.open; navCounts();
+    const dayKey = (iso) => { const x = new Date(iso); return `${x.getFullYear()}-${x.getMonth()}-${x.getDate()}`; };
+    const today = dayKey(new Date().toISOString()); const yday = dayKey(new Date(Date.now() - 86400000).toISOString());
+    const groups = [];
+    for (const c of d.calls) { const k = dayKey(c.created_at); let g = groups.find((x) => x.k === k); if (!g) groups.push(g = { k, label: k === today ? 'Today' : k === yday ? 'Yesterday' : new Date(c.created_at).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' }), list: [] }); g.list.push(c); }
+    const row = (c) => `<div class="task-row ${c.done ? 'done' : ''}" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--line,#eee)">
+<input type="checkbox" data-call="${esc(c.id)}" ${c.done ? 'checked' : ''} title="Called">
+<div class="grow" style="flex:1;min-width:220px"><b>${esc(c.free_time)}</b><br><span class="muted small">${esc(new Date(c.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))} · <span class="tag">${esc(c.website || 'WhatsApp')}</span> · ${esc(c.name || 'Customer')}</span></div>
+${c.phone ? `<a class="btn sm" href="tel:${esc(c.phone)}">${ic('phone', 14)}${esc(c.phone)}</a>` : ''}
+${c.conversation_id ? `<a class="btn ghost sm" href="#/inbox/${esc(c.conversation_id)}">${ic('chat', 14)}Chat</a>` : ''}</div>`;
+    shell(`<div class="row"><h1>Need call</h1><span class="right"></span><select id="cdays" style="width:auto">${[[1, 'Today'], [7, 'Last 7 days'], [14, 'Last 14 days'], [30, 'Last 30 days'], [90, 'Last 90 days']].map(([v, l]) => `<option value="${v}" ${v === days ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+<p class="muted">Customers who answered the WhatsApp call offer with a time that suits them. Tick a call when it is done. Switch the call offer on per website in the widget settings.</p>
+${groups.map((g) => `<div class="card tasks-card"><h3>${esc(g.label)} <span class="tag ${g.list.some((c) => !c.done) ? 'warn' : ''}">${g.list.filter((c) => !c.done).length} to call</span></h3>${g.list.map(row).join('')}</div>`).join('') || `<div class="card"><div class="empty"><b>${ic('phone', 28)}</b>No call requests yet. They appear here when a customer answers the call offer on WhatsApp.</div></div>`}`);
+    document.getElementById('cdays').onchange = (e) => { localStorage.setItem('al_calls_days', e.target.value); views.calls(); };
+    document.querySelectorAll('[data-call]').forEach((cb) => { cb.onchange = async () => { try { await api(O(`/tasks/${cb.dataset.call}`), { method: 'PATCH', body: { done: cb.checked } }); views.calls(); } catch (x) { fail(x); } }; });
+  };
+
   /** Customer list for a Facebook / Instagram Custom Audience: leads who did not buy yet (to retarget), or won customers (to exclude them). */
   async function facebookAudience() {
     const sites = await api(O('/websites')).then((r) => r.websites).catch(() => []);
@@ -1026,6 +1049,11 @@ ${d.conversion_radar ? `<div class="card"><h3>Conversion radar — engaged visit
       { name: 'followup_message', label: 'Follow-up in English', type: 'textarea', rows: 2, value: c.followup_message || '' },
       { name: 'followup_message_si', label: 'Follow-up in Sinhala (empty = the English one)', type: 'textarea', rows: 2, value: c.followup_message_si || '' },
       { name: 'followup_message_ta', label: 'Follow-up in Tamil (empty = the English one)', type: 'textarea', rows: 2, value: c.followup_message_ta || '' },
+      { name: 'calloffer_on', label: 'WhatsApp call offer: after the automatic details reply, ask the customer for a time to call (their answer goes to Need call)', type: 'checkbox', value: !!c.calloffer_on },
+      { name: 'calloffer_hours', label: 'Hours to wait after the automatic reply', type: 'number', min: 1, max: 20, step: '1', value: c.calloffer_hours || 1 },
+      { name: 'calloffer_message', label: 'Call offer in English', type: 'textarea', rows: 2, value: c.calloffer_message || '' },
+      { name: 'calloffer_message_si', label: 'Call offer in Sinhala (empty = the English one)', type: 'textarea', rows: 2, value: c.calloffer_message_si || '' },
+      { name: 'calloffer_message_ta', label: 'Call offer in Tamil (empty = the English one)', type: 'textarea', rows: 2, value: c.calloffer_message_ta || '' },
       { name: 'email_keywords', label: 'Email: words that mark an incoming email as related (⭐ in the Email inbox; empty = the automatic reply words above)', type: 'textarea', rows: 3, value: c.email_keywords || '', placeholder: 'price, quotation, pos, billing, demo, sms, sender id, මිල, விலை' }].map(UI.fieldHtml).join('')}
 <button class="btn">Save widget</button></form>`;
   }
@@ -1033,7 +1061,7 @@ ${d.conversion_radar ? `<div class="card"><h3>Conversion radar — engaged visit
     const f = document.getElementById('wf');
     f.onsubmit = async (e) => {
       e.preventDefault();
-      const b = UI.readForm(f, [{ name: 'title' }, { name: 'color_mode' }, { name: 'brand_color' }, { name: 'welcome_message', allowEmpty: true }, { name: 'offline_message', allowEmpty: true }, { name: 'position' }, { name: 'agent_name' }, { name: 'agent_avatar_url', allowEmpty: true }, { name: 'logo_url', allowEmpty: true }, { name: 'launcher_text', allowEmpty: true }, { name: 'online_text', allowEmpty: true }, { name: 'online_badge', allowEmpty: true }, { name: 'show_teaser', type: 'checkbox' }, { name: 'require_email_offline', type: 'checkbox' }, { name: 'mobile_enabled', type: 'checkbox' }, { name: 'prechat_form', type: 'checkbox' }, { name: 'whatsapp_fallback', type: 'checkbox' }, { name: 'whatsapp_number', allowEmpty: true }, { name: 'whatsapp_message', allowEmpty: true }, { name: 'auto_reply_on', type: 'checkbox' }, { name: 'auto_reply_words', allowEmpty: true }, { name: 'auto_reply_message', allowEmpty: true }, { name: 'wa_language_buttons', type: 'checkbox' }, { name: 'auto_reply_message_si', allowEmpty: true }, { name: 'auto_reply_message_ta', allowEmpty: true }, { name: 'followup_on', type: 'checkbox' }, { name: 'followup_hours', type: 'number' }, { name: 'followup_message', allowEmpty: true }, { name: 'followup_message_si', allowEmpty: true }, { name: 'followup_message_ta', allowEmpty: true }, { name: 'email_keywords', allowEmpty: true }]);
+      const b = UI.readForm(f, [{ name: 'title' }, { name: 'color_mode' }, { name: 'brand_color' }, { name: 'welcome_message', allowEmpty: true }, { name: 'offline_message', allowEmpty: true }, { name: 'position' }, { name: 'agent_name' }, { name: 'agent_avatar_url', allowEmpty: true }, { name: 'logo_url', allowEmpty: true }, { name: 'launcher_text', allowEmpty: true }, { name: 'online_text', allowEmpty: true }, { name: 'online_badge', allowEmpty: true }, { name: 'show_teaser', type: 'checkbox' }, { name: 'require_email_offline', type: 'checkbox' }, { name: 'mobile_enabled', type: 'checkbox' }, { name: 'prechat_form', type: 'checkbox' }, { name: 'whatsapp_fallback', type: 'checkbox' }, { name: 'whatsapp_number', allowEmpty: true }, { name: 'whatsapp_message', allowEmpty: true }, { name: 'auto_reply_on', type: 'checkbox' }, { name: 'auto_reply_words', allowEmpty: true }, { name: 'auto_reply_message', allowEmpty: true }, { name: 'wa_language_buttons', type: 'checkbox' }, { name: 'auto_reply_message_si', allowEmpty: true }, { name: 'auto_reply_message_ta', allowEmpty: true }, { name: 'followup_on', type: 'checkbox' }, { name: 'followup_hours', type: 'number' }, { name: 'followup_message', allowEmpty: true }, { name: 'followup_message_si', allowEmpty: true }, { name: 'followup_message_ta', allowEmpty: true }, { name: 'calloffer_on', type: 'checkbox' }, { name: 'calloffer_hours', type: 'number' }, { name: 'calloffer_message', allowEmpty: true }, { name: 'calloffer_message_si', allowEmpty: true }, { name: 'calloffer_message_ta', allowEmpty: true }, { name: 'email_keywords', allowEmpty: true }]);
       try { await api(O(`/websites/${w.id}/widget`), { method: 'PUT', body: b }); toast('Widget saved'); after?.(); } catch (x) { fail(x); }
     };
   }

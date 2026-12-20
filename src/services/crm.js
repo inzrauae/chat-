@@ -104,6 +104,7 @@ export async function listTasks(orgId, { userId, scope = 'mine', status = 'open'
     .select('t.*', 'c.name as contact_name', 'c.phone as contact_phone', 'c.email as contact_email', 'u.name as assigned_name');
   if (scope === 'mine') q.where((x) => x.where('t.assigned_user_id', userId).orWhere((y) => y.whereNull('t.assigned_user_id').where('t.created_by', userId)));
   if (contactId) q.where('t.contact_id', contactId);
+  else if (!conversationId) q.where((x) => x.whereNull('t.created_by').orWhereNot('t.created_by', 'call_request')); // call requests have their own page
   if (conversationId) q.where('t.conversation_id', conversationId);
   if (status === 'open') q.whereNull('t.done_at').orderBy('t.due_at', 'asc');
   else if (status === 'done') q.whereNotNull('t.done_at').orderBy('t.done_at', 'desc').limit(50);

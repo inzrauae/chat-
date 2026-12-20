@@ -83,3 +83,56 @@ test('one follow-up after the details, in the chosen language, only when switche
   await fu.sendFollowUps({ at: noon() });
   for (const [cv, why] of [[b, 'too soon'], [d, 'not details'], [e, 'outside the window'], [g, 'customer answered']]) assert.equal((await followups(cv)).length, 0, why);
 });
+
+test('call offer 1 hour after the automatic reply, in the chosen language; the answer goes to Need call with the business, number and time', async () => {
+  fu.initCallRequests();
+  const t = await newTenant('CallOffer');
+  await subscribe(t, 'business');
+  const site = (await addWebsite(t, 'e-sms.lk')).body.website;
+  await t.api('post', '/whatsapp').send({ website_id: site.id, phone_number_id: '5550007776665', access_token: 'tok', app_secret: SECRET });
+  const save = await t.api('put', `/websites/${site.id}/widget`).send({ calloffer_on: true, followup_on: true });
+  assert.equal(save.status, 200, JSON.stringify(save.body));
+  const send = (from, text) => post(delivery('5550007776665', { from, text }));
+  const conv = async (from) => waitFor(async () => { const v = await c.db('visitors').where({ phone: `+${from}` }).first(); return v && c.db('conversations').where({ visitor_id: v.id }).first(); });
+  const autoReply = (cv, body, h) => c.db('messages').insert({ id: crypto.randomUUID(), org_id: t.org.id, conversation_id: cv.id, sender_type: 'bot', sender_id: 'auto_reply', sender_name: 'Support team', body, attachments: '[]', is_internal_note: false, created_at: ago(h) });
+  const quiet = (cv, h) => c.db('conversations').where({ id: cv.id }).update({ last_message_at: ago(h) });
+  const byId = (cv, id) => c.db('messages').where({ conversation_id: cv.id, sender_id: id });
+
+  // The automatic reply only 30 minutes ago: nothing yet, and the follow-up does not jump ahead.
+  await send('94771230001', 'සිංහල'); const a = await conv('94771230001');
+  await c.db('messages').where({ conversation_id: a.id }).update({ created_at: ago(1) });
+  await autoReply(a, 'e-SMS පැකේජ මිල: SMS එකක් රු 0.49 යි.', 0.5); await quiet(a, 0.5);
+  await fu.sendFollowUps({ at: noon() });
+  assert.equal((await byId(a, 'calloffer')).length, 0, 'not yet');
+
+  // 1.5 hours: the call offer in Sinhala, not the follow-up.
+  await c.db('messages').where({ conversation_id: a.id, sender_id: 'auto_reply' }).update({ created_at: ago(1.5) }); await quiet(a, 1.5);
+  await c.db('messages').where({ conversation_id: a.id, sender_type: 'visitor' }).update({ created_at: ago(2) });
+  await fu.sendFollowUps({ at: noon() });
+  const [offer] = await byId(a, 'calloffer');
+  assert.equal(offer?.body, 'ඔයාට මේ ගැන මොනවාහරි තව දැනගන්න ඕනනම් call එකක් ගන්නම්, මට free time එකක් කියන්න 😊');
+  assert.equal((await byId(a, 'followup')).length, 0);
+  await c.db('messages').where({ id: offer.id }).update({ created_at: ago(1) }); // keep the times in order around the fake clock
+
+  // The customer types a time: a call request on Need call; a second message is added to it.
+  await send('94771230001', 'හෙට උදේ 10ට');
+  await waitFor(() => c.db('tasks').where({ conversation_id: a.id, created_by: 'call_request' }).first());
+  await send('94771230001', 'නැත්නම් 11ට');
+  await waitFor(async () => (await c.db('tasks').where({ conversation_id: a.id, created_by: 'call_request' }).first())?.title.includes('11'));
+  const list = await t.api('get', '/calls');
+  assert.equal(list.status, 200, JSON.stringify(list.body));
+  assert.equal(list.body.calls.length, 1);
+  assert.deepEqual([list.body.calls[0].free_time, list.body.calls[0].website, list.body.calls[0].phone, list.body.open], ['හෙට උදේ 10ට · නැත්නම් 11ට', site.name, '+94771230001', 1]);
+  const bell = await c.db('notifications').where({ org_id: t.org.id }).where('payload', 'like', '%Call request%').first();
+  assert.ok(bell, 'the team gets a 🔔');
+
+  // Not in Follow-ups; ticked as called → nothing open.
+  assert.equal((await t.api('get', '/tasks?scope=all')).body.tasks.length, 0);
+  await t.api('patch', `/tasks/${list.body.calls[0].id}`).send({ done: true });
+  assert.equal((await t.api('get', '/calls')).body.open, 0);
+
+  // The customer answered, so no follow-up later.
+  await c.db('messages').where({ conversation_id: a.id }).update({ created_at: ago(6) }); await quiet(a, 6);
+  await fu.sendFollowUps({ at: noon() });
+  assert.equal((await byId(a, 'followup')).length, 0);
+});

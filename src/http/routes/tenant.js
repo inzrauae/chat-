@@ -36,6 +36,7 @@ import * as wacampaigns from '../../services/wacampaigns.js';
 import * as files from '../../services/files.js';
 import * as salesauto from '../../services/salesauto.js';
 import * as crm from '../../services/crm.js';
+import * as followup from '../../services/followup.js';
 import express from 'express';
 
 const r = Router();
@@ -188,7 +189,9 @@ r.put(`${base}/websites/:id/widget`, requireRole('admin'), async (req, res) => {
     auto_reply_on: z.boolean().optional(), auto_reply_words: z.string().max(1000).optional(), auto_reply_message: z.string().max(3000).optional(),
     wa_language_buttons: z.boolean().optional(), email_keywords: z.string().max(2000).optional(), auto_reply_message_si: z.string().max(3000).optional(), auto_reply_message_ta: z.string().max(3000).optional(),
     followup_on: z.boolean().optional(), followup_hours: z.coerce.number().int().min(1).max(20).optional(), followup_message: z.string().max(1000).optional(),
-    followup_message_si: z.string().max(1000).optional(), followup_message_ta: z.string().max(1000).optional() }), req.body);
+    followup_message_si: z.string().max(1000).optional(), followup_message_ta: z.string().max(1000).optional(),
+    calloffer_on: z.boolean().optional(), calloffer_hours: z.coerce.number().int().min(1).max(20).optional(), calloffer_message: z.string().max(1000).optional(),
+    calloffer_message_si: z.string().max(1000).optional(), calloffer_message_ta: z.string().max(1000).optional() }), req.body);
   await db('websites').where({ id: w.id }).update({ widget_config: toJson({ ...fromJson(w.widget_config, {}), ...b }), updated_at: now() });
   await orgs.advanceOnboarding(req.org.id, 'widget', 5);
   res.json({ website: serializeWebsite(await db('websites').where({ id: w.id }).first()) });
@@ -641,6 +644,11 @@ r.get(`${base}/tasks`, async (req, res) => {
   const endOfToday = !Number.isNaN(Date.parse(req.query.end_of_today)) ? new Date(req.query.end_of_today).toISOString() : new Date(new Date().setHours(23, 59, 59, 999)).toISOString();
   res.json({ tasks: await crm.listTasks(req.org.id, { userId: req.user.id, scope: req.query.scope === 'all' ? 'all' : 'mine', status: ['done', 'all'].includes(req.query.status) ? req.query.status : 'open',
     contactId: req.query.contact_id, conversationId: req.query.conversation_id }), due: await crm.dueCount(req.org.id, req.user.id, endOfToday) });
+});
+// "Need call": what customers typed back to the WhatsApp call offer (done / not done with PATCH /tasks/:id).
+r.get(`${base}/calls`, async (req, res) => {
+  const days = Math.min(90, Math.max(1, Number(req.query.days) || 14));
+  res.json({ calls: await followup.listCallRequests(req.org.id, { days }), open: await followup.openCallRequests(req.org.id), days });
 });
 r.post(`${base}/tasks`, async (req, res) => res.status(201).json({ task: await crm.createTask(req.org.id, req.user, validate(taskSchema, req.body)) }));
 r.patch(`${base}/tasks/:id`, async (req, res) => {

@@ -1,5 +1,8 @@
-import { db, fromJson } from '../db/index.js';
+import { db, fromJson, now } from '../db/index.js';
+import { uuid } from '../lib/crypto.js';
+import { bus } from '../lib/bus.js';
 import { postMessage, DEFAULT_WIDGET, AUTO_REPLY_ID } from './chat.js';
+import { notifyOrgAdmins } from './notifications.js';
 
 /**
  * Automatic WhatsApp follow-up: the customer asked, we sent the details (the automatic details reply, or a team reply with a price,
@@ -10,12 +13,20 @@ import { postMessage, DEFAULT_WIDGET, AUTO_REPLY_ID } from './chat.js';
  * Not when the chat is closed, the lead is Won / Lost, or the customer or the team wrote after the details.
  */
 export const FOLLOWUP_ID = 'followup'; // sender_id of the follow-up message
+/**
+ * Call offer: `calloffer_hours` (default 1) after the automatic details reply, when the customer has not written since:
+ * "If you need more details we will call you, type a time that suits you". Same rules (free window, not at night, once).
+ * What the customer types back becomes a call request (a task made by CALL_REQUEST) on the "Need call" page.
+ */
+export const CALLOFFER_ID = 'calloffer';
+export const CALL_REQUEST = 'call_request'; // tasks.created_by of a call request
 const WINDOW_MS = 23 * 3600000;
 const SINHALA = /[\u0D80-\u0DFF]/g; const TAMIL = /[\u0B80-\u0BFF]/g;
 const DETAILS = /\b(rs\.?|lkr)\s?\d|\d{1,3},\d{3}|price|package|quotation|මිල|පැකේජ|ගාස්තු|விலை|தொகுப்பு/i;
 
 /** A message of ours that gives details: the automatic details reply, a file, a price, or a long explanation. */
-const isDetails = (m) => (m.sender_type === 'bot' && m.sender_id === AUTO_REPLY_ID && !String(m.body || '').startsWith('Please choose your language'))
+const isAutoReply = (m) => m.sender_type === 'bot' && m.sender_id === AUTO_REPLY_ID && !String(m.body || '').startsWith('Please choose your language');
+const isDetails = (m) => isAutoReply(m)
   || (m.sender_type === 'agent' && (fromJson(m.attachments, []).length > 0 || String(m.body || '').length >= 120 || DETAILS.test(m.body || '')));
 
 /** The customer's language: the language button they tapped, else the script of the details we sent, else English. */
@@ -39,29 +50,40 @@ const localHour = (date, tz) => { try { return Number(new Intl.DateTimeFormat('e
 export async function sendFollowUps({ at = new Date() } = {}) {
   const nowMs = at.getTime();
   const sites = (await db('websites').where({ is_active: true }).select('id', 'org_id', 'name', 'widget_config'))
-    .map((w) => ({ ...w, cfg: { ...DEFAULT_WIDGET, ...fromJson(w.widget_config, {}) } })).filter((w) => w.cfg.followup_on);
+    .map((w) => ({ ...w, cfg: { ...DEFAULT_WIDGET, ...fromJson(w.widget_config, {}) } })).filter((w) => w.cfg.followup_on || w.cfg.calloffer_on);
   let sent = 0;
   for (const w of sites) {
     const hours = Math.min(20, Math.max(1, Number(w.cfg.followup_hours) || 4));
+    const callHours = Math.min(20, Math.max(1, Number(w.cfg.calloffer_hours) || 1));
+    const soonest = Math.min(w.cfg.followup_on ? hours : 99, w.cfg.calloffer_on ? callHours : 99);
     const org = await db('organizations').where({ id: w.org_id }).first('timezone');
     const hour = localHour(at, org?.timezone && org.timezone !== 'UTC' ? org.timezone : 'Asia/Colombo');
     if (hour < 8 || hour >= 21) continue;
     const convs = await db('conversations').where({ website_id: w.id, channel: 'whatsapp' }).whereNot('status', 'closed').whereNotNull('whatsapp_id')
-      .where('last_message_at', '>=', new Date(nowMs - WINDOW_MS).toISOString()).where('last_message_at', '<=', new Date(nowMs - hours * 3600000).toISOString());
+      .where('last_message_at', '>=', new Date(nowMs - WINDOW_MS).toISOString()).where('last_message_at', '<=', new Date(nowMs - soonest * 3600000).toISOString());
     for (const conv of convs) {
       const msgs = await db('messages').where({ conversation_id: conv.id, is_internal_note: false }).whereNot('sender_type', 'system').orderBy('created_at');
       const lastCustomer = msgs.filter((m) => m.sender_type === 'visitor').pop();
       if (!lastCustomer || new Date(lastCustomer.created_at).getTime() < nowMs - WINDOW_MS) continue; // outside the free window
       const after = msgs.filter((m) => m.created_at > lastCustomer.created_at);
-      if (!after.length || after.some((m) => m.sender_id === FOLLOWUP_ID)) continue; // already followed up on this message
+      if (!after.length) continue;
+      const lang = chatLanguage(msgs);
+      const pick = (k) => String({ si: w.cfg[`${k}_si`], ta: w.cfg[`${k}_ta`] }[lang] || w.cfg[k] || '').trim();
+      // The call offer: the automatic details reply is the last message and has had no answer for callHours.
+      if (w.cfg.calloffer_on && isAutoReply(after[after.length - 1]) && !after.some((m) => m.sender_id === CALLOFFER_ID)) {
+        if (new Date(after[after.length - 1].created_at).getTime() > nowMs - callHours * 3600000) continue; // not yet (the follow-up waits for it)
+        if (await wonOrLost(conv)) continue;
+        const text = pick('calloffer_message');
+        if (!text) continue;
+        await postMessage(conv, { sender_type: 'bot', sender_id: CALLOFFER_ID, sender_name: w.cfg.agent_name || 'Support team', body: text, via: 'followup' });
+        sent++; continue;
+      }
+      if (!w.cfg.followup_on) continue;
+      if (after.some((m) => m.sender_id === FOLLOWUP_ID)) continue; // already followed up on this message
       if (!after.some(isDetails)) continue; // no details sent since the customer wrote
       if (new Date(after[after.length - 1].created_at).getTime() > nowMs - hours * 3600000) continue; // the team wrote recently
-      if (conv.contact_id) {
-        const c = await db('contacts').where({ id: conv.contact_id }).first('stage');
-        if (['won', 'lost'].includes(c?.stage)) continue;
-      }
-      const lang = chatLanguage(msgs);
-      const text = String({ si: w.cfg.followup_message_si, ta: w.cfg.followup_message_ta }[lang] || w.cfg.followup_message || '').trim();
+      if (await wonOrLost(conv)) continue;
+      const text = pick('followup_message');
       if (!text) continue;
       await postMessage(conv, { sender_type: 'bot', sender_id: FOLLOWUP_ID, sender_name: w.cfg.agent_name || 'Support team', body: text, via: 'followup' });
       sent++;
@@ -70,8 +92,58 @@ export async function sendFollowUps({ at = new Date() } = {}) {
   return { sent };
 }
 
+async function wonOrLost(conv) {
+  if (!conv.contact_id) return false;
+  const c = await db('contacts').where({ id: conv.contact_id }).first('stage');
+  return ['won', 'lost'].includes(c?.stage);
+}
+
+/**
+ * A customer message on WhatsApp right after our call offer (nothing from the team in between, within a day) is their answer:
+ * it becomes a call request on the "Need call" page, with a 🔔 for the team. More messages before anyone calls are added to it.
+ */
+export async function onCustomerMessage({ conversation: conv, message }) {
+  if (message?.sender_type !== 'visitor' || !conv?.whatsapp_id) return null;
+  const recent = await db('messages').where({ conversation_id: conv.id, is_internal_note: false }).whereNot('sender_type', 'system')
+    .where('created_at', '>=', new Date(Date.now() - 86400000).toISOString()).orderBy('created_at', 'desc').limit(30);
+  const i = recent.findIndex((m) => m.sender_id === CALLOFFER_ID);
+  if (i < 0 || recent.slice(0, i).some((m) => m.sender_type !== 'visitor')) return null;
+  const text = recent.slice(0, i).reverse().map((m) => String(m.body || '').trim()).filter(Boolean).join(' · ').slice(0, 300) || '(no text)';
+  const open = await db('tasks').where({ org_id: conv.org_id, conversation_id: conv.id, created_by: CALL_REQUEST }).where('created_at', '>=', recent[i].created_at).first();
+  if (open) { if (!open.done_at) await db('tasks').where({ id: open.id }).update({ title: text }); return open.id; }
+  const id = uuid();
+  // notified_at is set: the request is shown on its own page, not sent as a "follow-up due" reminder.
+  await db('tasks').insert({ id, org_id: conv.org_id, contact_id: conv.contact_id || null, conversation_id: conv.id, title: text, due_at: now(), assigned_user_id: null, created_by: CALL_REQUEST, notified_at: now(), created_at: now() });
+  const [site, v] = await Promise.all([db('websites').where({ id: conv.website_id }).first('name'), db('visitors').where({ id: conv.visitor_id }).first('name', 'phone')]);
+  await notifyOrgAdmins(conv.org_id, 'lead_update', { title: `📞 Call request: ${v?.name || v?.phone || 'Customer'}`, body: `${site?.name || 'WhatsApp'} · ${v?.phone || ''} · "${text}"`,
+    action_url: '/app#/calls', action_label: 'Open Need call' }, `callreq:${id}`, { email: false }).catch((e) => console.error('[calls]', e.message));
+  return id;
+}
+
+/** Call requests of the last `days` days for the "Need call" page: newest first, with the website (business), name and mobile number. */
+export async function listCallRequests(orgId, { days = 14 } = {}) {
+  const rows = await db('tasks as t').leftJoin('conversations as c', 'c.id', 't.conversation_id').leftJoin('websites as w', 'w.id', 'c.website_id')
+    .leftJoin('visitors as v', 'v.id', 'c.visitor_id').leftJoin('contacts as ct', 'ct.id', 't.contact_id')
+    .where({ 't.org_id': orgId, 't.created_by': CALL_REQUEST }).where('t.created_at', '>=', new Date(Date.now() - days * 86400000).toISOString())
+    .orderBy('t.created_at', 'desc').limit(1000)
+    .select('t.id', 't.title', 't.created_at', 't.done_at', 't.conversation_id', 't.contact_id', 'w.name as website', 'ct.name as contact_name', 'ct.phone as contact_phone', 'v.name as visitor_name', 'v.phone as visitor_phone');
+  return rows.map((r) => ({ id: r.id, free_time: r.title, created_at: r.created_at, done: !!r.done_at, done_at: r.done_at, conversation_id: r.conversation_id, contact_id: r.contact_id,
+    website: r.website || '', name: r.contact_name || r.visitor_name || '', phone: r.contact_phone || r.visitor_phone || '' }));
+}
+export async function openCallRequests(orgId) {
+  const r = await db('tasks').where({ org_id: orgId, created_by: CALL_REQUEST }).whereNull('done_at').count({ n: '*' }).first();
+  return Number(r.n);
+}
+
+let wiredCalls = false;
+export function initCallRequests() {
+  if (wiredCalls) return; wiredCalls = true;
+  bus.on('message.created', (e) => { onCustomerMessage(e).catch((err) => console.error('[calls]', err.message)); });
+}
+
 let started = false;
 export function startFollowUps() {
+  initCallRequests();
   if (started || process.env.NODE_ENV === 'test') return; started = true;
   const tick = () => sendFollowUps().catch((e) => console.error('[followup]', e.message));
   setTimeout(tick, 90000).unref?.(); setInterval(tick, 10 * 60000).unref?.();
