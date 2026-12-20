@@ -27,6 +27,8 @@ export const DEFAULT_WIDGET = {
   whatsapp_message: 'Please hold on, or connect with us on WhatsApp 👇', // launcher chip + teaser card // first-time visitors give their name and an email or WhatsApp number before chatting
   // Automatic reply when a customer asks for prices / details (website chat and the website's WhatsApp number). Off until switched on.
   auto_reply_on: false, auto_reply_words: '', auto_reply_message: '',
+  // WhatsApp: a new customer's first message gets language buttons (සිංහල / English / தமிழ்); the reply then comes in that language.
+  wa_language_buttons: false, auto_reply_message_si: '', auto_reply_message_ta: '',
 };
 
 /** Words that mean "send me your prices / details" (English, Singlish and Sinhala). Used when a website leaves its own list empty. */
@@ -47,17 +49,32 @@ export function asksForDetails(text, words) {
  * In a WhatsApp chat the reply is also sent to the customer's WhatsApp (see initWhatsApp: via 'auto_reply').
  */
 export const AUTO_REPLY_ID = 'auto_reply'; // sender_id of the automatic reply, so it is recognised even after its text is changed
+/**
+ * Is this customer already in the chat history? True when the team has written to them, or they already got an automatic reply
+ * (or a bot message with exactly `text`); with `customerMessagesExcept`, also when they wrote any earlier message than that one.
+ */
+export async function inChatHistory(conv, visitor, { text = null, customerMessagesExcept = null } = {}) {
+  const contactId = conv.contact_id || visitor?.contact_id || null;
+  return !!(await db('messages as m').join('conversations as c', 'c.id', 'm.conversation_id').where('c.org_id', conv.org_id).where('m.is_internal_note', false)
+    .where((q) => { q.where('c.id', conv.id); if (conv.visitor_id) q.orWhere('c.visitor_id', conv.visitor_id); if (contactId) q.orWhere('c.contact_id', contactId); })
+    .where((q) => {
+      q.where('m.sender_type', 'agent').orWhere({ 'm.sender_type': 'bot', 'm.sender_id': AUTO_REPLY_ID });
+      if (text) q.orWhere({ 'm.sender_type': 'bot', 'm.body': text });
+      if (customerMessagesExcept) q.orWhere((x) => x.where('m.sender_type', 'visitor').whereNot('m.id', customerMessagesExcept));
+    })
+    .first('m.id'));
+}
+/** Fill {name} and {website}. Without a name: "there" in English, nothing in Sinhala / Tamil ("ආයුබෝවන්!"). */
+export function fillReply(template, { name, website, lang = 'en' }) {
+  const n = String(name || '').trim();
+  return String(template || '').replace(/\{name\}/g, n || (lang === 'en' ? 'there' : '')).replace(/\{website\}/g, website || 'our website').replace(/ +([!,.?])/g, '$1');
+}
 export async function sendAutoReply(conv, website, visitor, body) {
   const cfg = { ...DEFAULT_WIDGET, ...fromJson(website.widget_config, {}) };
   const template = String(cfg.auto_reply_message || '').trim();
   if (!cfg.auto_reply_on || !template || conv.mailbox_id || !asksForDetails(body, cfg.auto_reply_words)) return null;
-  const text = welcomeText(template, { name: String(visitor?.name || '').trim(), website: website.name });
-  const contactId = conv.contact_id || visitor?.contact_id || null;
-  const history = await db('messages as m').join('conversations as c', 'c.id', 'm.conversation_id').where('c.org_id', conv.org_id).where('m.is_internal_note', false)
-    .where((q) => { q.where('c.id', conv.id); if (conv.visitor_id) q.orWhere('c.visitor_id', conv.visitor_id); if (contactId) q.orWhere('c.contact_id', contactId); })
-    .where((q) => q.where('m.sender_type', 'agent').orWhere({ 'm.sender_type': 'bot', 'm.sender_id': AUTO_REPLY_ID }).orWhere({ 'm.sender_type': 'bot', 'm.body': text }))
-    .first('m.id');
-  if (history) return null;
+  const text = fillReply(template, { name: visitor?.name, website: website.name });
+  if (await inChatHistory(conv, visitor, { text })) return null;
   return postMessage(conv, { sender_type: 'bot', sender_id: AUTO_REPLY_ID, sender_name: cfg.agent_name || 'Support team', body: text, via: 'auto_reply' });
 }
 

@@ -87,3 +87,43 @@ test('automatic details reply on WhatsApp and the website chat: only when switch
   assert.ok(wc2);
   assert.ok(!(await c.db('messages').where({ conversation_id: wc2.id, sender_type: 'bot' })).some((m) => m.body.includes('Starter')));
 });
+
+test('WhatsApp language buttons: a new customer gets සිංහල / English / தமிழ், the reply comes in the chosen language; never for customers already in the chat history', async () => {
+  const t = await newTenant('LangBot');
+  await subscribe(t, 'business');
+  const site = (await addWebsite(t, 'langbot.lk')).body.website;
+  await t.api('post', '/whatsapp').send({ website_id: site.id, phone_number_id: '7770001112223', access_token: 'tok', app_secret: SECRET });
+  const save = await t.api('put', `/websites/${site.id}/widget`).send({ auto_reply_on: true, wa_language_buttons: true,
+    auto_reply_message: 'Hi {name}! EN prices', auto_reply_message_si: 'ආයුබෝවන් {name}! SI මිල', auto_reply_message_ta: 'வணக்கம் {name}! TA விலை' });
+  assert.equal(save.status, 200, JSON.stringify(save.body));
+  const PID = '7770001112223';
+  const sentTo = (to, fn) => wa.testOutbox.find((r) => r.path === `/${PID}/messages` && r.body?.to === to && fn(r.body));
+  const tap = (from, id, title) => ({ object: 'whatsapp_business_account', entry: [{ id: 'waba', changes: [{ field: 'messages', value: { messaging_product: 'whatsapp', metadata: { phone_number_id: PID },
+    contacts: [{ wa_id: from, profile: { name: 'Sunil' } }], messages: [{ from, id: `wamid.${crypto.randomUUID()}`, timestamp: '1765000000', type: 'interactive', interactive: { type: 'button_reply', button_reply: { id, title } } }] } }] }] });
+
+  // 1. A new customer, any first message ("Hi"): the language buttons.
+  await post(delivery(PID, { from: '94711000001', name: 'Sunil', text: 'Hi' }));
+  const buttons = await waitFor(() => sentTo('94711000001', (b) => b.type === 'interactive'));
+  assert.deepEqual(buttons.body.interactive.action.buttons.map((b) => b.reply.title), ['සිංහල', 'English', 'தமிழ்']);
+  // Tapping සිංහල → the Sinhala reply on WhatsApp.
+  await post(tap('94711000001', 'lang_si', 'සිංහල'));
+  await waitFor(() => sentTo('94711000001', (b) => b.text?.body === 'ආයුබෝවන් Sunil! SI මිල'));
+  // Asking for prices later: nothing more (already got the automatic reply).
+  await post(delivery(PID, { from: '94711000001', name: 'Sunil', text: 'price?' }));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(wa.testOutbox.filter((r) => r.body?.to === '94711000001').length, 2);
+
+  // 2. Typing the language works too: "Tamil".
+  await post(delivery(PID, { from: '94711000002', name: '', text: 'Hello! Can I get more info on this?' }));
+  await waitFor(() => sentTo('94711000002', (b) => b.type === 'interactive'));
+  await post(delivery(PID, { from: '94711000002', name: '', text: 'Tamil' }));
+  await waitFor(() => sentTo('94711000002', (b) => b.text?.body === 'வணக்கம்! TA விலை'));
+
+  // 3. A customer already in the chat history (wrote before the bot was on): no buttons.
+  await t.api('put', `/websites/${site.id}/widget`).send({ auto_reply_on: false });
+  await post(delivery(PID, { from: '94711000003', name: 'Old', text: 'Hi' }));
+  await t.api('put', `/websites/${site.id}/widget`).send({ auto_reply_on: true });
+  await post(delivery(PID, { from: '94711000003', name: 'Old', text: 'price?' }));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(wa.testOutbox.filter((r) => r.body?.to === '94711000003').length, 0, 'already in the chat history: nothing automatic');
+});

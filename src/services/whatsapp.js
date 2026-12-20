@@ -7,7 +7,7 @@ import { badRequest, notFound } from '../lib/errors.js';
 import { audit } from '../lib/audit.js';
 import { bus } from '../lib/bus.js';
 import { encryptSecret, decryptSecret } from './email.js';
-import { publicMessage, postMessage, updateVisitorIdentity, sendAutoReply } from './chat.js';
+import { publicMessage, postMessage, updateVisitorIdentity, sendAutoReply, inChatHistory, fillReply, DEFAULT_WIDGET, AUTO_REPLY_ID } from './chat.js';
 import { connectionAlert } from './notifications.js';
 import { fileForDownload, filesAsText } from './files.js';
 
@@ -253,8 +253,41 @@ export async function ingestMessage(row, m, profileName) {
   fresh = await db('conversations').where({ id: conv.id }).first();
   if (created) bus.emit('conversation.created', { orgId: row.org_id, conversation: fresh });
   bus.emit('message.created', { orgId: row.org_id, conversation: fresh, message: publicMessage(msg) });
-  await sendAutoReply(fresh, website, visitor, body).catch((e) => console.error('[whatsapp] auto reply failed:', e.message));
+  await whatsappAutoReply(fresh, website, visitor, m, msg).catch((e) => console.error('[whatsapp] auto reply failed:', e.message));
   return msg;
+}
+
+// ------------------------------------------------------------------ automatic reply with language buttons
+export const LANG_PROMPT = 'Please choose your language 👇\nකරුණාකර ඔබේ භාෂාව තෝරන්න 👇\nதயவுசெய்து உங்கள் மொழியைத் தேர்ந்தெடுக்கவும் 👇';
+export const LANG_BUTTONS = [['lang_si', 'සිංහල'], ['lang_en', 'English'], ['lang_ta', 'தமிழ்']];
+/** A typed answer to the language question: the button text, the language's name, or 1 / 2 / 3. */
+const TYPED_LANG = { si: ['සිංහල', 'sinhala', 'sinhalese', 'singhala', '1'], en: ['english', 'ඉංග්‍රීසි', 'ஆங்கிலம்', '2'], ta: ['தமிழ்', 'tamil', 'දෙමළ', '3'] };
+const typedLang = (text) => { const t = String(text || '').trim().toLowerCase().replace(/[.!]+$/, ''); return Object.keys(TYPED_LANG).find((k) => TYPED_LANG[k].includes(t)) || null; };
+
+/**
+ * The website's automatic reply on WhatsApp. With language buttons on: a new customer's first message (nothing earlier in the chat
+ * history) gets the buttons; tapping one (or typing the language) sends the reply in that language. Otherwise: the price / details reply.
+ */
+async function whatsappAutoReply(conv, website, visitor, m, msg) {
+  const cfg = { ...DEFAULT_WIDGET, ...fromJson(website.widget_config, {}) };
+  if (!cfg.auto_reply_on || !cfg.wa_language_buttons) return sendAutoReply(conv, website, visitor, msg.body);
+  const bot = (body, via) => postMessage(conv, { sender_type: 'bot', sender_id: AUTO_REPLY_ID, sender_name: cfg.agent_name || 'Support team', body, via });
+
+  // The answer to the language question (only in a chat where it was asked, and before the reply was sent).
+  const id = m.type === 'interactive' ? m.interactive?.button_reply?.id : null;
+  const lang = /^lang_(si|en|ta)$/.test(id || '') ? id.slice(5) : typedLang(msg.body);
+  if (lang) {
+    const asked = await db('messages').where({ conversation_id: conv.id, sender_type: 'bot', sender_id: AUTO_REPLY_ID }).orderBy('created_at', 'desc').first('body');
+    if (asked?.body?.startsWith(LANG_PROMPT)) {
+      const template = String({ si: cfg.auto_reply_message_si, ta: cfg.auto_reply_message_ta }[lang] || cfg.auto_reply_message || '').trim();
+      if (template) return bot(fillReply(template, { name: visitor?.name, website: website.name, lang }), 'auto_reply');
+    }
+    return null;
+  }
+  // A new customer's first message: ask for the language.
+  if (await inChatHistory(conv, visitor, { customerMessagesExcept: msg.id })) return null;
+  const prompt = await bot(`${LANG_PROMPT}\n\n${LANG_BUTTONS.map(([, t]) => `[${t}]`).join(' ')}`, 'auto_reply_lang');
+  return sendWhatsAppReply(conv, prompt, { interactive: { type: 'button', body: { text: LANG_PROMPT }, action: { buttons: LANG_BUTTONS.map(([bid, title]) => ({ type: 'reply', reply: { id: bid, title } })) } } });
 }
 
 /**
@@ -337,7 +370,7 @@ async function uploadFiles(token, phoneId, attachments) {
 }
 
 /** Send an agent's reply in a WhatsApp conversation. Photos and documents go as real files, with the text as caption. */
-export async function sendWhatsAppReply(conversation, message) {
+export async function sendWhatsAppReply(conversation, message, { interactive = null } = {}) {
   const row = await allNumbers({ id: conversation.whatsapp_id }).first();
   if (!row) return false;
   const c = fromJson(row.config, {});
@@ -350,7 +383,8 @@ export async function sendWhatsAppReply(conversation, message) {
     const { ready, links } = await uploadFiles(token, c.phone_number_id, message.attachments);
     const text = [message.body, filesAsText(links, config.appUrl)].filter(Boolean).join('\n').slice(0, 4096);
     const parts = [...ready];
-    if (text && ready.length && text.length <= 1024) parts[0] = { ...ready[0], [ready[0].type]: { ...ready[0][ready[0].type], caption: text } };
+    if (interactive) parts.splice(0, parts.length, { type: 'interactive', interactive }); // reply buttons (the language question)
+    else if (text && ready.length && text.length <= 1024) parts[0] = { ...ready[0], [ready[0].type]: { ...ready[0][ready[0].type], caption: text } };
     else if (text) parts.unshift({ type: 'text', text: { body: text, preview_url: true } });
     let wamid = null;
     for (const part of parts) {
