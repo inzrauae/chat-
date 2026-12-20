@@ -174,13 +174,16 @@ export async function handleWebhook(raw, signature) {
   let ok = false;
   for (const entry of payload.entry || []) {
     for (const change of entry.changes || []) {
-      if (change.field !== 'messages') continue;
+      if (change.field !== 'messages' && change.field !== 'smb_message_echoes') continue;
       const v = change.value || {};
       const row = byPhoneId.get(String(v.metadata?.phone_number_id || ''));
       if (!row) continue;
       if (!validSignature(raw, signature, decryptSecret(fromJson(row.config, {}).app_secret_enc))) continue;
       ok = true;
       if (!row.is_active) continue;
+      for (const e of v.message_echoes || []) { // sent from the WhatsApp Business app on the phone (same number, "coexistence")
+        try { await ingestEcho(row, e); } catch (err) { console.error('[whatsapp] phone app message failed:', err.message); }
+      }
       const names = Object.fromEntries((v.contacts || []).map((c) => [c.wa_id, c.profile?.name]));
       for (const m of v.messages || []) {
         try { await ingestMessage(row, m, names[m.from]); } catch (e) { console.error('[whatsapp] incoming message failed:', e.message); }
@@ -250,6 +253,44 @@ export async function ingestMessage(row, m, profileName) {
   fresh = await db('conversations').where({ id: conv.id }).first();
   if (created) bus.emit('conversation.created', { orgId: row.org_id, conversation: fresh });
   bus.emit('message.created', { orgId: row.org_id, conversation: fresh, message: publicMessage(msg) });
+  return msg;
+}
+
+/**
+ * A message the team sent from the WhatsApp Business app on the phone (a number used in the app and here at the same time).
+ * It is shown in the chat as a reply from "WhatsApp app", so the conversation is complete; it is not sent again.
+ */
+export async function ingestEcho(row, e) {
+  if (!e?.id || !e.to) return null;
+  if (await db('messages').where({ org_id: row.org_id, wa_message_id: e.id }).first()) return null;
+  const raw = messageText(e).replace(' (open WhatsApp on your phone to see it)', '').trim();
+  const body = raw.slice(0, 10000);
+  if (!body) return null;
+  const website = await db('websites').where({ id: row.website_id }).first();
+  if (!website) return null;
+  const phone = `+${String(e.to).replace(/\D/g, '')}`;
+  let visitor = await db('visitors').where({ website_id: website.id, phone }).orderBy('created_at').first();
+  if (!visitor) {
+    visitor = { id: uuid(), org_id: website.org_id, website_id: website.id, token_hash: crypto.randomBytes(32).toString('hex'), phone, user_agent: 'WhatsApp', page_views: 0, visits: 0, last_seen_at: now(), created_at: now() };
+    await db('visitors').insert(visitor);
+    visitor = await updateVisitorIdentity(visitor, { phone });
+  }
+  let conv = await db('conversations').where({ org_id: row.org_id, whatsapp_id: row.id, visitor_id: visitor.id }).orderBy('created_at', 'desc').first();
+  let created = false;
+  if (!conv || conv.status === 'closed') {
+    if (conv?.status === 'closed') await db('conversations').where({ id: conv.id }).update({ status: 'open', closed_at: null });
+    else {
+      conv = { id: uuid(), org_id: row.org_id, website_id: website.id, visitor_id: visitor.id, contact_id: visitor.contact_id, department_id: website.department_id, whatsapp_id: row.id,
+        assigned_user_id: null, status: 'open', channel: 'whatsapp', bot_active: false, subject: body.split('\n')[0].slice(0, 120), tags: toJson([]), last_message_at: now(), created_at: now() };
+      await db('conversations').insert(conv); created = true;
+    }
+  }
+  const msg = { id: uuid(), org_id: row.org_id, conversation_id: conv.id, sender_type: 'agent', sender_id: null, sender_name: 'WhatsApp app', body, attachments: toJson([]), wa_message_id: e.id, created_at: now() };
+  await db('messages').insert(msg);
+  await db('conversations').where({ id: conv.id }).update({ last_message_at: now() });
+  const fresh = await db('conversations').where({ id: conv.id }).first();
+  if (created) bus.emit('conversation.created', { orgId: row.org_id, conversation: fresh });
+  bus.emit('message.created', { orgId: row.org_id, conversation: fresh, message: { ...publicMessage(msg), from_phone_app: true } });
   return msg;
 }
 
@@ -332,7 +373,7 @@ let wired = false;
 export function initWhatsApp() {
   if (wired) return; wired = true;
   bus.on('message.created', ({ conversation, message }) => {
-    if (!conversation?.whatsapp_id || message.sender_type !== 'agent' || message.is_internal_note) return;
+    if (!conversation?.whatsapp_id || message.sender_type !== 'agent' || message.is_internal_note || message.from_phone_app) return; // already sent from the phone
     const next = (queues.get(conversation.id) || Promise.resolve()).then(() => sendWhatsAppReply(conversation, message)).catch((e) => console.error('[whatsapp] reply failed:', e.message));
     queues.set(conversation.id, next);
     next.finally(() => { if (queues.get(conversation.id) === next) queues.delete(conversation.id); });
