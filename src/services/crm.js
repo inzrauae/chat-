@@ -51,6 +51,50 @@ export async function keywordReport(orgId, days) {
   return Object.values(out).sort((a, b) => b.won_value - a.won_value || b.won - a.won || b.leads - a.leads).slice(0, 30);
 }
 
+// ------------------------------------------------------------------ lead score
+const BUY_PAGE = /pric|plan|package|buy|checkout|cart|quot|order|payment|demo|contact|මිල/i;
+const HOUR = 3600000;
+/**
+ * How likely each lead is to buy, 0–100, with the reasons: their stage, how recently and how often they visited,
+ * pricing / contact pages, their messages, a deal amount and an ad click. Won and Lost leads get no score.
+ * Returns { contactId: { score, label: 'hot' | 'warm' | 'cold', reasons: [...] } }.
+ */
+export async function leadScores(orgId, contacts) {
+  const open = contacts.filter((c) => !['won', 'lost'].includes(c.stage || 'new'));
+  const ids = open.map((c) => c.id); const out = {};
+  if (!ids.length) return out;
+  const by = (rows) => Object.fromEntries(rows.map((r) => [r.contact_id, r]));
+  const visitors = by(await db('visitors').where({ org_id: orgId }).whereIn('contact_id', ids).groupBy('contact_id').select('contact_id').sum({ visits: 'visits' }).max({ seen: 'last_seen_at' }));
+  const pages = {};
+  for (const r of await db('visits as v').join('visitors as r', 'r.id', 'v.visitor_id').where('v.org_id', orgId).whereIn('r.contact_id', ids).where('v.created_at', '>=', new Date(Date.now() - 30 * 24 * HOUR).toISOString()).select('r.contact_id', 'v.landing_url')) {
+    let p = ''; try { p = new URL(r.landing_url).pathname; } catch { /* no page */ }
+    if (BUY_PAGE.test(decodeURIComponent(p))) pages[r.contact_id] = (pages[r.contact_id] || 0) + 1;
+  }
+  const msgs = by(await db('messages as m').join('conversations as v', 'v.id', 'm.conversation_id').where('v.org_id', orgId).whereIn('v.contact_id', ids)
+    .where('m.sender_type', 'visitor').groupBy('v.contact_id').select('v.contact_id as contact_id').count({ n: '*' }).max({ last: 'm.created_at' }));
+  const ago = (iso) => (iso ? (Date.now() - Date.parse(iso)) / HOUR : Infinity);
+  for (const c of open) {
+    let s = 0; const why = [];
+    const add = (n, text) => { s += n; why.push(text); };
+    const st = c.stage || 'new';
+    if (st === 'quotation') add(30, 'has a quotation'); else if (st === 'interested') add(20, 'interested'); else add(5, 'new lead');
+    const v = visitors[c.id]; const seen = ago(v?.seen);
+    if (seen <= 24) add(20, 'on the website in the last 24 hours'); else if (seen <= 72) add(12, 'visited in the last 3 days'); else if (seen <= 168) add(6, 'visited this week');
+    const visits = Number(v?.visits) || 0;
+    if (visits >= 5) add(12, `${visits} visits`); else if (visits >= 3) add(8, `${visits} visits`); else if (visits === 2) add(4, '2 visits');
+    if (pages[c.id]) add(Math.min(15, pages[c.id] * 5), `opened pricing / contact pages ${pages[c.id]}×`);
+    const m = msgs[c.id]; const n = Number(m?.n) || 0; const last = ago(m?.last);
+    if (n >= 5) add(8, `${n} messages`); else if (n >= 1) add(4, n === 1 ? '1 message' : `${n} messages`);
+    if (last <= 48) add(10, 'wrote in the last 2 days');
+    if (Number(c.deal_value) > 0) add(5, 'has a deal amount');
+    if (['google_ads', 'meta_ads'].includes(c.source)) add(5, 'came from an ad');
+    if (st !== 'new' && seen > 14 * 24 && last > 14 * 24) add(-15, 'quiet for over 2 weeks');
+    const score = Math.max(0, Math.min(100, s));
+    out[c.id] = { score, label: score >= 60 ? 'hot' : score >= 35 ? 'warm' : 'cold', reasons: why };
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------ follow-up reminders (tasks)
 
 const serializeTask = (t) => ({ ...t, done: !!t.done_at });

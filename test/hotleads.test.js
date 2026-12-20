@@ -59,3 +59,38 @@ test('hot lead alerts: a lead coming back, or a visitor on the pricing page agai
   assert.equal((await alerts()).length, 0);
   assert.equal(alertOutbox.length, 0);
 });
+
+test('lead score: a quotation lead who is on the website now, opened pricing and wrote today scores hot; a quiet new lead is cold; won / lost get no score', async () => {
+  const t = await newTenant('Score');
+  const { db } = await import('../src/db/index.js');
+  const site = (await addWebsite(t, 'possystem.lk', 'https://possystem.lk')).body.website;
+  const org = t.org.id; const nowIso = new Date().toISOString(); const old = new Date(Date.now() - 40 * 86400000).toISOString();
+  const base = { org_id: org, tags: '[]', attributes: '{}' };
+  await db('contacts').insert([
+    { ...base, id: 'sc1', name: 'Hot one', stage: 'quotation', deal_value: 95000, source: 'google_ads', created_at: old },
+    { ...base, id: 'sc2', name: 'Cold one', stage: 'new', created_at: old },
+    { ...base, id: 'sc3', name: 'Quiet quote', stage: 'quotation', created_at: old },
+    { ...base, id: 'sc4', name: 'Bought', stage: 'won', won_at: nowIso, created_at: old },
+  ]);
+  await db('visitors').insert([
+    { id: 'sv1', org_id: org, website_id: site.id, contact_id: 'sc1', token_hash: 'sc-1', visits: 4, last_seen_at: nowIso, created_at: old },
+    { id: 'sv3', org_id: org, website_id: site.id, contact_id: 'sc3', token_hash: 'sc-3', visits: 1, last_seen_at: old, created_at: old },
+  ]);
+  await db('visits').insert([
+    { id: 'svv1', org_id: org, website_id: site.id, visitor_id: 'sv1', source: 'google_ads', landing_url: 'https://possystem.lk/pricing', created_at: nowIso },
+    { id: 'svv2', org_id: org, website_id: site.id, visitor_id: 'sv1', source: 'direct', landing_url: 'https://possystem.lk/contact-us', created_at: nowIso },
+  ]);
+  await db('conversations').insert({ id: 'scv1', org_id: org, website_id: site.id, contact_id: 'sc1', status: 'open', channel: 'whatsapp', created_at: nowIso });
+  await db('messages').insert({ id: 'scm1', conversation_id: 'scv1', org_id: org, sender_type: 'visitor', body: 'ok send the invoice', created_at: nowIso });
+  const p = (await t.api('get', '/pipeline')).body;
+  const all = Object.values(p.stages).flatMap((s) => s.contacts);
+  const sc = (id) => all.find((c) => c.id === id).lead_score;
+  assert.equal(sc('sc1').label, 'hot');
+  assert.ok(sc('sc1').score >= 80, `hot score ${sc('sc1').score}`);
+  assert.ok(sc('sc1').reasons.includes('opened pricing / contact pages 2×'));
+  assert.ok(sc('sc1').reasons.includes('on the website in the last 24 hours'));
+  assert.equal(sc('sc2').label, 'cold');
+  assert.ok(sc('sc3').reasons.includes('quiet for over 2 weeks'));
+  assert.ok(sc('sc3').score < sc('sc1').score);
+  assert.equal(sc('sc4'), null);
+});

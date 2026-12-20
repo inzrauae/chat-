@@ -851,12 +851,16 @@ ${sites.length > 1 ? `<label>Website<select id="fba-site">${[['', 'All websites'
     const rep = d.report; const keys = [...Object.keys(SRC), 'none'].filter((k) => rep[k]);
     const name = (k) => (k === 'none' ? 'WhatsApp, email or added by hand' : SRC[k]);
     const tot = keys.reduce((a, k) => ({ leads: a.leads + rep[k].leads, won: a.won + rep[k].won, value: a.value + rep[k].won_value }), { leads: 0, won: 0, value: 0 });
-    const card = (c) => `<div class="pcard" draggable="true" data-c="${c.id}"><a href="#/contacts/${c.id}" class="pn">${esc(c.name || c.phone || c.email || 'Customer')}</a>
+    const LS = { hot: '🔥', warm: '🌤', cold: '❄️' };
+    const scoreTag = (x) => (x ? `<span class="lscore ls-${x.label}" title="${esc(`Lead score ${x.score}/100: ${x.reasons.join(', ')}`)}">${LS[x.label]} ${x.score}</span>` : '');
+    const sortBy = localStorage.getItem('al_pipe_sort') || 'latest';
+    if (sortBy === 'score') for (const s of Object.values(d.stages)) s.contacts.sort((a, b) => (b.lead_score?.score ?? -1) - (a.lead_score?.score ?? -1));
+    const card = (c) => `<div class="pcard" draggable="true" data-c="${c.id}"><div class="pn-row"><a href="#/contacts/${c.id}" class="pn">${esc(c.name || c.phone || c.email || 'Customer')}</a>${scoreTag(c.lead_score)}</div>
 ${c.name && c.phone ? `<span class="pp">${esc(c.phone)}</span>` : ''}
 <div class="pmeta">${c.source ? `<span class="src-mini" title="${esc(SRC_HELP[srcKey(c.source)])}"><i class="src-dot src-${srcKey(c.source)}"></i>${esc(SRC[srcKey(c.source)])}${c.utm_campaign ? ` · ${esc(c.utm_campaign)}` : ''}${c.utm_term ? ` · “${esc(c.utm_term)}”` : ''}</span>` : ''}${c.deal_value ? `<b class="pv">${rs(c.deal_value)}</b>` : ''}</div>
 ${c.next_task ? `<div class="pt ${dueCls(c.next_task)}">${ic('clock', 12)}${esc(dueText(c.next_task.due_at))} · ${esc(c.next_task.title)}</div>` : ''}
 <select class="pmove" aria-label="Move to stage">${STAGES.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></div>`;
-    shell(`<div class="row"><h1>Sales pipeline</h1><span class="right"></span>${can('manager') ? `<button class="btn ghost" id="fbaud" title="Download a customer list to show Facebook / Instagram ads to leads who did not buy yet">${ic('users', 16)}Export for Facebook ads</button>` : ''}<input id="pq" type="search" placeholder="Search name or phone" value="${esc(q)}" style="width:220px"></div>
+    shell(`<div class="row"><h1>Sales pipeline</h1><span class="right"></span>${can('manager') ? `<button class="btn ghost" id="fbaud" title="Download a customer list to show Facebook / Instagram ads to leads who did not buy yet">${ic('users', 16)}Export for Facebook ads</button>` : ''}<select id="psort" style="width:auto" title="Order of the cards in each column"><option value="latest" ${sortBy === 'latest' ? 'selected' : ''}>Latest first</option><option value="score" ${sortBy === 'score' ? 'selected' : ''}>🔥 Hottest first</option></select><input id="pq" type="search" placeholder="Search name or phone" value="${esc(q)}" style="width:220px"></div>
 <div class="card pipe-report"><h3>Which sources bring sales<select id="pdays" class="right" style="width:auto">${[[30, 'Last 30 days'], [90, 'Last 90 days'], [365, 'Last 12 months'], [0, 'All time']].map(([v, l]) => `<option value="${v}" ${v === d.days ? 'selected' : ''}>${l}</option>`).join('')}</select></h3>
 <p class="muted chart-subtitle">New leads in this period, by where they first came from: how many became sales, and the sales value</p>
 ${keys.length ? `<table class="src-table"><thead><tr><th>Source</th><th>Leads</th><th>Won</th><th>Lost</th><th>Win rate</th><th>Sales value</th></tr></thead><tbody>
@@ -912,6 +916,7 @@ ${can('admin') ? '' : '<p class="muted small">Only admins can change these.</p>'
       const waTpl = document.getElementById('waTpl');
       if (waTpl) waTpl.onclick = (e) => { e.preventDefault(); api(O('/sales-automation/wa-template'), { method: 'POST' }).then(() => { toast('Template sent to Meta for approval'); views.pipeline(); }).catch(fail); };
     }
+    document.getElementById('psort').onchange = (e) => { localStorage.setItem('al_pipe_sort', e.target.value); views.pipeline(); };
     let qt; document.getElementById('pq').oninput = (e) => { clearTimeout(qt); qt = setTimeout(() => { S.pipeQ = e.target.value.trim(); views.pipeline(); }, 400); };
     const all = Object.values(d.stages).flatMap((s) => s.contacts);
     const move = async (id, stage) => {

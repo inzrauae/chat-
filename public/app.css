@@ -534,3 +534,9 @@ a.vpage{color:var(--ink-2);text-decoration:none;font-size:12.5px}a.vpage:hover{t
 .ai-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:-4px 0 12px}.ai-lbl{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;color:var(--ink-2)}
 .src-table small.ai-names{display:block;color:var(--muted);font-size:11.5px;margin-left:14px}
 .fba-pick{display:flex;flex-wrap:wrap;gap:6px 16px;margin:10px 0 12px}.fba-pick label{margin:0}.fba-help{margin-top:14px}.fba-help ol{padding-left:18px;margin:8px 0}.fba-help li{margin:4px 0}
+
+/* lead score on pipeline cards */
+.pcard .pn-row{display:flex;align-items:center;gap:6px;justify-content:space-between}
+.pcard .pn-row .pn{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lscore{flex:none;font-size:11px;font-weight:600;padding:1px 6px;border-radius:999px;cursor:help;white-space:nowrap}
+.ls-hot{background:#fde8e4;color:#b42318}.ls-warm{background:#fef3d7;color:#93600b}.ls-cold{background:#e8eef7;color:#3b5b85}

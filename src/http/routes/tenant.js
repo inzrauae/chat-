@@ -609,6 +609,8 @@ r.get(`${base}/pipeline`, async (req, res) => {
   const next = ids.length ? await db('tasks').where({ org_id: req.org.id }).whereIn('contact_id', ids).whereNull('done_at').orderBy('due_at', 'asc').select('contact_id', 'title', 'due_at') : [];
   const nextBy = {}; for (const t of next) nextBy[t.contact_id] ||= t;
   for (const s of Object.values(stages)) for (const c of s.contacts) c.next_task = nextBy[c.id] || null;
+  const scores = await crm.leadScores(req.org.id, Object.entries(stages).flatMap(([st, s]) => s.contacts.map((c) => ({ ...c, stage: st }))));
+  for (const s of Object.values(stages)) for (const c of s.contacts) c.lead_score = scores[c.id] || null;
   res.json({ stages, report: await crm.sourceReport(req.org.id, days), keywords: await crm.keywordReport(req.org.id, days), days });
 });
 const taskSchema = z.object({ title: z.string().min(1).max(300), due_at: z.string().refine((d) => !Number.isNaN(Date.parse(d)), 'Choose a date and time'), contact_id: z.string().nullable().optional(),
