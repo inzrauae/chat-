@@ -698,7 +698,7 @@ collection('knowledge', 'knowledge_articles', {
 r.get(`${base}/telegram`, requireRole('admin'), async (req, res) => {
   const rows = await db('integrations').where({ org_id: req.org.id, type: 'telegram' }).orderBy('created_at');
   res.json({ mode: telegram.usePolling() ? 'polling' : 'webhook', items: rows.map((i) => { const c = fromJson(i.config, {});
-    return { id: i.id, website_id: i.website_id, is_active: !!i.is_active, bot_username: c.bot_username, chat_title: c.chat_title, connected: !!c.chat_id, privacy_warning: !!c.privacy_on, connect_command: `/connect@${c.bot_username} ${c.connect_code}`, created_at: i.created_at }; }) });
+    return { id: i.id, website_id: i.website_id, is_active: !!i.is_active, bot_username: c.bot_username, chat_title: c.chat_title, connected: !!c.chat_id, privacy_warning: !!c.privacy_on, connect_command: `/connect@${c.bot_username} ${c.connect_code}`, daily_report: c.daily_report !== false, created_at: i.created_at }; }) });
 });
 r.post(`${base}/telegram`, requireRole('admin'), async (req, res) => {
   const b = validate(z.object({ bot_token: z.string().min(10).max(200), website_id: z.string().nullable().optional() }), req.body);
@@ -708,9 +708,11 @@ r.post(`${base}/telegram`, requireRole('admin'), async (req, res) => {
   res.status(201).json({ id: row.id, bot_username: c.bot_username, connect_command: `/connect@${c.bot_username} ${c.connect_code}` });
 });
 r.patch(`${base}/telegram/:id`, requireRole('admin'), async (req, res) => {
-  const b = validate(z.object({ is_active: z.boolean().optional(), website_id: z.string().nullable().optional() }), req.body);
+  const { daily_report: report, ...b } = validate(z.object({ is_active: z.boolean().optional(), website_id: z.string().nullable().optional(), daily_report: z.boolean().optional() }), req.body);
   if (b.website_id) await owned(req.org.id, 'websites', b.website_id, 'website');
-  if (!await db('integrations').where({ id: req.params.id, org_id: req.org.id, type: 'telegram' }).update({ ...b, updated_at: now() })) throw notFound();
+  const row = await db('integrations').where({ id: req.params.id, org_id: req.org.id, type: 'telegram' }).first();
+  if (!row) throw notFound();
+  await db('integrations').where({ id: row.id }).update({ ...b, ...(report === undefined ? {} : { config: toJson({ ...fromJson(row.config, {}), daily_report: report }) }), updated_at: now() });
   res.json({ ok: true });
 });
 r.post(`${base}/telegram/:id/test`, requireRole('admin'), async (req, res) => { await telegram.sendTest(req.org.id, req.params.id); res.json({ ok: true }); });
