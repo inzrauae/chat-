@@ -24,6 +24,7 @@ import * as emailSvc from '../../services/email.js';
 import { hit } from '../../services/ratelimit.js';
 import * as webpush from '../../services/webpush.js';
 import * as mailboxes from '../../services/emailinbox.js';
+import * as adconv from '../../services/adconversions.js';
 import * as meet from '../../services/googlemeet.js';
 import * as erp from '../../services/erp.js';
 import * as whatsapp from '../../services/whatsapp.js';
@@ -510,6 +511,7 @@ r.post(`${base}/contacts`, async (req, res) => {
   if (b.website_id) await owned(req.org.id, 'websites', b.website_id, 'website');
   const row = { id: uuid(), org_id: req.org.id, ...b, email: b.email?.toLowerCase() || null, tags: toJson(b.tags || []), attributes: toJson(b.attributes || {}), created_at: now(), stage: b.stage || 'new', ...(b.stage === 'won' ? { won_at: now() } : {}) };
   await db('contacts').insert(row);
+  if (row.stage === 'won') adconv.kick();
   res.status(201).json({ contact: serializeContact(row) });
 });
 r.patch(`${base}/contacts/:id`, async (req, res) => {
@@ -521,6 +523,7 @@ r.patch(`${base}/contacts/:id`, async (req, res) => {
   if (b.tags) upd.tags = toJson(b.tags);
   if (b.attributes) upd.attributes = toJson(b.attributes);
   await db('contacts').where({ id: req.params.id, org_id: req.org.id }).update(upd);
+  if (upd.stage === 'won') adconv.kick(); // report the sale to Meta
   res.json({ ok: true });
 });
 
@@ -754,6 +757,18 @@ r.post(`${base}/mailboxes/:id/check`, requireRole('admin'), async (req, res) => 
   if (!(await hit(`mailcheck:${req.params.id}`, 20)).ok) throw new AppError(429, 'rate_limited', 'Checking too often. Try again in a few minutes.');
   res.json(await mailboxes.checkMailboxNow(req.org.id, req.params.id));
 });
+// Won sales back to the ads: Google Ads conversions file and Meta Pixels (Conversions API). Tokens are write-only.
+r.get(`${base}/ad-conversions`, requireRole('admin'), async (req, res) => res.json(await adconv.overview(req.org.id)));
+r.put(`${base}/ad-conversions/google`, requireRole('admin'), async (req, res) => {
+  const b = validate(z.object({ conversion_name: z.string().max(100).optional(), currency: z.string().regex(/^[A-Za-z]{3}$/, 'Use a 3-letter currency code like LKR').optional(), new_link: z.boolean().optional() }), req.body);
+  res.json(await adconv.saveGoogle(req.org.id, { ...b, newLink: b.new_link }, req.user));
+});
+r.delete(`${base}/ad-conversions/google`, requireRole('admin'), async (req, res) => { await adconv.deleteGoogle(req.org.id, req.user); res.json({ ok: true }); });
+const pixelSchema = z.object({ website_id: z.string().max(36).optional().nullable(), pixel_id: z.string().max(30).optional(), access_token: z.string().max(1000).optional() });
+r.post(`${base}/ad-conversions/pixels`, requireRole('admin'), async (req, res) => res.status(201).json({ id: await adconv.savePixel(req.org.id, validate(pixelSchema, req.body), req.user) }));
+r.put(`${base}/ad-conversions/pixels/:id`, requireRole('admin'), async (req, res) => res.json({ id: await adconv.savePixel(req.org.id, validate(pixelSchema, req.body), req.user, req.params.id) }));
+r.delete(`${base}/ad-conversions/pixels/:id`, requireRole('admin'), async (req, res) => { await adconv.deletePixel(req.org.id, req.params.id, req.user); res.json({ ok: true }); });
+r.post(`${base}/ad-conversions/pixels/:id/test`, requireRole('admin'), async (req, res) => res.json(await adconv.testPixel(req.org.id, req.params.id, validate(z.object({ test_code: z.string().max(40) }), req.body).test_code)));
 // WhatsApp numbers (Meta WhatsApp Cloud API). Token and app secret are write-only.
 const waSchema = z.object({
   website_id: z.string().max(36).optional(), phone_number_id: z.string().max(30).optional(), waba_id: z.string().max(30).regex(/^\d*$/, 'The WhatsApp Business Account ID is digits only').optional(),

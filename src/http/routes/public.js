@@ -8,6 +8,7 @@ import { uuid } from '../../lib/crypto.js';
 import { hit } from '../../services/ratelimit.js';
 import { tooMany, notFound } from '../../lib/errors.js';
 import { FEATURES, LIMITS } from '../../services/catalog.js';
+import { googleFile } from '../../services/adconversions.js';
 import { config } from '../../config.js';
 
 const r = Router();
@@ -45,6 +46,13 @@ r.get('/content/:type/:slug', async (req, res) => {
   res.json({ item: row });
 });
 
+/** Google Ads downloads Won sales from here on a schedule (the link holds a secret; ?website_id= keeps one website). */
+r.get('/google-ads/:token.csv', async (req, res) => {
+  if (!(await hit(`gads:${clientIp(req)}`, 60)).ok) throw tooMany();
+  const csv = await googleFile(req.params.token, req.query.website_id ? String(req.query.website_id) : null);
+  if (csv === null) throw notFound('Not found');
+  res.set('Content-Type', 'text/csv; charset=utf-8').set('Cache-Control', 'no-store').send(csv);
+});
 r.get('/status', async (_req, res) => {
   const comps = await db('status_components').orderBy('sort_order');
   const worst = comps.find((c) => c.status === 'major_outage') ? 'major_outage' : comps.find((c) => c.status !== 'operational') ? 'degraded' : 'operational';

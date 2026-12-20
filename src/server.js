@@ -8,6 +8,7 @@ import { seedDefaults } from './db/seed.js';
 import { runLifecycleJobs } from './services/lifecycle.js';
 import { startTelegramPolling } from './services/telegram.js';
 import { startEmailPolling } from './services/emailinbox.js';
+import { startAdConversions } from './services/adconversions.js';
 import { startWaCampaigns } from './services/wacampaigns.js';
 import { startGeo } from './services/geo.js';
 import { startReminders } from './services/crm.js';
@@ -21,6 +22,7 @@ const io = await attachRealtime(server);
 startWebhookDispatcher();
 startTelegramPolling(); // only active in local development (no https APP_URL)
 startEmailPolling(); // connected email inboxes (IMAP)
+startAdConversions(); // Won sales go to the Meta Pixels (Conversions API)
 startWaCampaigns(); // WhatsApp marketing campaigns send in the background
 startGeo(); // visitor location database (downloaded monthly), fills in older visitors
 startReminders(); // follow-up reminders: notify the agent when a follow-up is due

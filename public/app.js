@@ -1346,7 +1346,63 @@ ${tgData.mode === 'polling' ? '<p class="muted small">Running in local mode: mes
     await mailboxCard(content, card);
     const waCard = await whatsappCard(content, card);
     await metaCard(content, waCard || card);
+    await adsCard(content);
   };
+
+  /** Won sales back to the ads: a conversions file for Google Ads, and Meta Pixels (Conversions API). */
+  async function adsCard(content) {
+    if (!can('admin')) return;
+    const d = await api(O('/ad-conversions')).catch(() => null); if (!d) return;
+    const sites = await siteOpts();
+    if (S.view !== 'integrations' || !content.isConnected) return;
+    const g = d.google; const siteSel = sites.length > 2;
+    const feed = (id) => `${g.feed_url}${id ? `?website_id=${encodeURIComponent(id)}` : ''}`;
+    const META = { sent: ['sent', 'ok'], error: ['error', 'bad'], waiting: ['sending…', 'info'], no_pixel: ['no Pixel for this website', 'warn'], too_old: ['older than 7 days', ''] };
+    const card = document.createElement('div'); card.className = 'card'; card.id = 'adscard';
+    card.innerHTML = `<div class="row"><h3><span class="hi">${ic('target', 16)}</span>Sales to Google Ads &amp; Meta</h3><span class="right"></span></div>
+<p class="muted">When a customer is moved to <b>Won</b>, the sale and its value go back to the ad that brought them. Google Ads and Facebook then learn which clicks become customers and show your ads to more people like them.</p>
+<div class="card" style="margin:10px 0"><div class="row"><b>Google Ads</b> ${g.ready ? tag('on', 'ok') : ''}<span class="right"></span>${g.ready ? '<button class="btn ghost sm" id="gads-edit">Settings</button> <button class="btn ghost sm" id="gads-new">New link</button> <button class="btn ghost sm" id="gads-del">Turn off</button>' : '<button class="btn sm" id="gads-on">Turn on</button>'}</div>
+${g.ready ? `<p class="small"><b>${num(g.in_file)}</b> sale${g.in_file === 1 ? '' : 's'} from Google ad clicks in the last 90 days are in the file. Conversion name: <b>${esc(g.conversion_name)}</b> · currency ${esc(g.currency)}</p>
+${siteSel ? `<label class="small">Link for<select id="gads-site" style="width:auto;margin-left:6px">${sites.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('')}</select></label>` : ''}
+<pre class="code" id="gads-url" style="margin:6px 0;user-select:all;white-space:pre-wrap;word-break:break-all">${esc(feed(''))}</pre><button class="btn ghost sm" id="gads-copy">Copy link</button>
+<details class="small" style="margin-top:8px"><summary>How to set it up in Google Ads</summary><ol>
+<li>In Google Ads open <b>Goals → Conversions → Summary → + New conversion action → Import → CRMs, files, or other data sources → Track conversions from clicks</b>. Name it exactly <b>${esc(g.conversion_name)}</b>, set the value to "Use different values", and save.</li>
+<li>Open <b>Goals → Conversions → Uploads → Schedules → + (New schedule)</b>. Source: <b>HTTPS</b>. Paste the link above (leave user name and password empty), and choose <b>every day</b>.</li>
+<li>Press <b>Preview</b> to check, then save. Google downloads the file every day and skips sales it already has.</li>
+${siteSel ? '<li>If each website has its own Google Ads account, choose the website above and use its own link in that account.</li>' : ''}</ol>
+<p class="muted">Only visitors who came from a Google ad click (gclid) can be matched. Keep <b>auto-tagging</b> on in Google Ads (Admin → Account settings).</p></details>`
+  : '<p class="small muted">Turn on to get a private link with your Won sales that Google Ads downloads every day.</p>'}</div>
+<div class="card" style="margin:10px 0"><div class="row"><b>Meta (Facebook / Instagram) Pixel</b><span class="right"></span><button class="btn sm" id="px-add">Add a Pixel</button></div>
+${d.pixels.length ? d.pixels.map((p) => `<div class="row" style="margin:8px 0"><span>${esc(p.pixel_name || 'Pixel')} <span class="muted small">${esc(p.pixel_id)}</span></span> ${p.last_error ? '<span class="tag bad">error</span>' : tag('connected', 'ok')}<span class="muted small">· 🌐 ${esc(p.website_name || 'All websites')} · ${num(p.sent)} sale${p.sent === 1 ? '' : 's'} sent</span>
+<span class="right"></span><button class="btn ghost sm" data-pxt="${p.id}">Send test</button> <button class="btn ghost sm" data-pxe="${p.id}">Edit</button> <button class="btn ghost sm" data-pxd="${p.id}">Remove</button></div>${p.last_error ? `<p class="err small">${esc(p.last_error)}</p>` : ''}`).join('')
+  : `<ol class="small"><li>Open <b>Meta Events Manager</b>, choose your Pixel (dataset) and copy its <b>ID</b>.</li><li>Go to <b>Settings → Conversions API → Set up manually → Generate access token</b> and copy the token.</li><li>Press <b>Add a Pixel</b> and paste them. Use one Pixel per website, or one for all websites.</li></ol>`}
+<p class="small muted">Each Won sale is sent once as a <b>Purchase</b> with its value, matched by the customer's email, phone and Facebook click. Meta accepts sales up to 7 days old.</p></div>
+${d.recent.length ? `<h4 style="margin:12px 0 4px">Latest sales</h4>${table([['Customer', (c) => `<a href="#/contacts/${c.id}">${esc(c.name)}</a>`], ['Won', (c) => dt(c.won_at)], ['Value', (c) => rs(c.deal_value) || '—'], ['Website', (c) => esc(c.website_name || '—')],
+      ['Google Ads', (c) => (c.google === 'in_file' ? tag('in the file', 'ok') : '<span class="muted small">not from a Google ad</span>')],
+      ['Meta', (c) => `${tag(...META[c.meta])}${c.meta_error ? `<div class="err small">${esc(c.meta_error)}</div>` : ''}`]], d.recent)}` : '<p class="small muted">No Won sales in the last 90 days yet.</p>'}`;
+    content.appendChild(card);
+    const q = (s) => card.querySelector(s);
+    const gform = () => formModal('Google Ads conversions', [{ name: 'conversion_name', label: 'Conversion name', value: g.conversion_name, required: true, help: 'Must match the conversion action name in Google Ads exactly.' },
+      { name: 'currency', label: 'Currency', value: g.currency, required: true, help: 'For example LKR or USD. Used for Google and Meta.' }],
+    (b) => api(O('/ad-conversions/google'), { method: 'PUT', body: b }).then(() => { toast('Saved'); views.integrations(); }), 'Save');
+    if (q('#gads-on')) q('#gads-on').onclick = gform;
+    if (q('#gads-edit')) q('#gads-edit').onclick = gform;
+    if (q('#gads-new')) q('#gads-new').onclick = () => confirm('Make a new link? The old link stops working, so paste the new one in Google Ads.') && api(O('/ad-conversions/google'), { method: 'PUT', body: { new_link: true } }).then(() => { toast('New link made'); views.integrations(); }).catch(fail);
+    if (q('#gads-del')) q('#gads-del').onclick = () => confirm('Turn off the Google Ads file? Google Ads can no longer download your sales.') && api(O('/ad-conversions/google'), { method: 'DELETE' }).then(() => views.integrations()).catch(fail);
+    if (q('#gads-site')) q('#gads-site').onchange = (e) => { q('#gads-url').textContent = feed(e.target.value); };
+    if (q('#gads-copy')) q('#gads-copy').onclick = () => navigator.clipboard.writeText(q('#gads-url').textContent).then(() => toast('Link copied')).catch(() => toast('Select the link and copy it'));
+    const pfields = (p = {}) => [
+      { name: 'website_id', label: 'Website', type: 'select', value: p.website_id || '', options: sites, help: 'Sales from this website go to this Pixel. "All websites" is used for websites without their own Pixel.' },
+      { name: 'pixel_id', label: 'Pixel ID', value: p.pixel_id || '', required: true, placeholder: '878368788428143', help: 'Events Manager → your Pixel (dataset) → its ID.' },
+      { name: 'access_token', label: p.id ? 'Access token (leave empty to keep the saved one)' : 'Conversions API access token', type: 'password', required: !p.id, help: 'Events Manager → Settings → Conversions API → Generate access token. Stored encrypted.' }];
+    const clean = (b) => { if (!b.access_token) delete b.access_token; return b; };
+    q('#px-add').onclick = () => formModal('Add a Meta Pixel', pfields(), (b) => api(O('/ad-conversions/pixels'), { method: 'POST', body: clean(b) }).then(() => { toast('✅ Pixel connected. Won sales will be sent to it.'); views.integrations(); }), 'Check & save');
+    card.querySelectorAll('[data-pxe]').forEach((x) => x.onclick = () => { const p = d.pixels.find((i) => i.id === x.dataset.pxe);
+      formModal('Edit Pixel', pfields(p), (b) => api(O(`/ad-conversions/pixels/${p.id}`), { method: 'PUT', body: clean(b) }).then(() => { toast('Pixel saved'); views.integrations(); }), 'Check & save'); });
+    card.querySelectorAll('[data-pxd]').forEach((x) => x.onclick = () => confirm('Remove this Pixel? Won sales will no longer be sent to it.') && api(O(`/ad-conversions/pixels/${x.dataset.pxd}`), { method: 'DELETE' }).then(() => views.integrations()).catch(fail));
+    card.querySelectorAll('[data-pxt]').forEach((x) => x.onclick = () => formModal('Send a test sale', [{ name: 'test_code', label: 'Test code', required: true, placeholder: 'TEST12345', help: 'Events Manager → your Pixel → Test events → copy the test code. The test Purchase appears there within a minute.' }],
+      (b) => api(O(`/ad-conversions/pixels/${x.dataset.pxt}/test`), { method: 'POST', body: b }).then(() => toast('Test sale sent. Check Test events in Events Manager.')), 'Send'));
+  }
 
   /** Google Meet: keys from Google Cloud, then "Connect Google" (OAuth). */
   async function meetCard(content, after) {
