@@ -175,3 +175,16 @@ test('ad keyword (utm_term): kept on the visit, the visitor and the lead; Sales 
   const h = (await t.api('get', `/visitors/history?from=${encodeURIComponent(new Date(Date.now() - 3600000).toISOString())}`)).body;
   assert.deepEqual(h.visits.map((x) => x.utm_term).filter(Boolean).sort(), ['Billing Software', 'billing software', 'pos machine']);
 });
+
+test('which other website sent the visitors: the referring domain, counted per website', async () => {
+  const t = await newTenant('WhichSite');
+  const site = (await addWebsite(t, 'whichsite.lk')).body.website;
+  const session = (body) => c.request.post(`/widget/v1/${site.widget_key}/session`).send(body);
+  await session({ url: 'https://whichsite.lk/', referrer: 'https://www.techblog.lk/best-pos-systems/' });
+  await session({ url: 'https://whichsite.lk/pricing', referrer: 'https://techblog.lk/' });
+  await session({ url: 'https://whichsite.lk/', referrer: 'https://partner.com/links' });
+  await session({ url: 'https://whichsite.lk/', referrer: 'https://www.google.com/' });
+  const r = await t.api('get', `/visitors/history?from=${encodeURIComponent(new Date(Date.now() - 3600000).toISOString())}`);
+  assert.equal(r.body.sources.referral, 3);
+  assert.deepEqual(r.body.referral, { 'techblog.lk': 2, 'partner.com': 1 });
+});

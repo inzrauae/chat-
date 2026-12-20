@@ -457,6 +457,8 @@ r.get(`${base}/visitors/history`, async (req, res) => {
     scope(db('visits as x')).countDistinct({ n: 'x.visitor_id' }),
   ]);
   const ai = await scope(db('visits as x')).where('x.source', 'ai').select('x.source_detail').count({ n: '*' }).groupBy('x.source_detail').orderBy('n', 'desc');
+  // Which other websites sent visitors (the referring domain, or the utm_source of a tagged link): the top 30.
+  const refs = await scope(db('visits as x')).where('x.source', 'referral').select('x.source_detail').count({ n: '*' }).groupBy('x.source_detail').orderBy('n', 'desc').limit(30);
   const vids = [...new Set(rows.map((r) => r.visitor_id).filter(Boolean))];
   const contactIds = [...new Set(rows.map((r) => r.contact_id).filter(Boolean))];
   const contacts = Object.fromEntries((contactIds.length ? await db('contacts').where({ org_id: req.org.id }).whereIn('id', contactIds).select('id', 'name', 'email', 'phone') : []).map((c) => [c.id, c]));
@@ -468,6 +470,7 @@ r.get(`${base}/visitors/history`, async (req, res) => {
   res.json({ from, to, total: Number(total), visitors: Number(people), limit: LIMIT,
     sources: Object.fromEntries(bySource.map((s) => [s.source || 'direct', Number(s.n)])),
     ai: Object.fromEntries(ai.map((x) => [x.source_detail || 'Other AI', Number(x.n)])), // which AI assistant: { ChatGPT: 62, Gemini: 4 }
+    referral: Object.fromEntries(refs.map((x) => [x.source_detail || 'Unknown website', Number(x.n)])), // which website: { 'blog.example.com': 12 }
     visits: rows.map((r) => {
       const c = contacts[r.contact_id] || null; const phone = r.phone || c?.phone || null; const conv = chatOf[r.id];
       return { id: r.id, visitor_id: r.visitor_id, website_id: r.website_id, at: r.created_at, source: r.source || 'direct', source_detail: r.source_detail, utm_campaign: r.utm_campaign, utm_term: r.utm_term || null,
