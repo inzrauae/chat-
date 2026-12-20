@@ -12,6 +12,7 @@ import { startAdConversions } from './services/adconversions.js';
 import { startDailyReports } from './services/dailyreport.js';
 import { startWaCampaigns } from './services/wacampaigns.js';
 import { startEmailCampaigns } from './services/emailcampaigns.js';
+import { startLeadFinder } from './services/leadfinder.js';
 import { startGeo } from './services/geo.js';
 import { startReminders } from './services/crm.js';
 
@@ -28,6 +29,7 @@ startAdConversions(); // Won sales go to the Meta Pixels (Conversions API)
 startDailyReports(); // yesterday's numbers in the Telegram groups at 8:00
 startWaCampaigns(); // WhatsApp marketing campaigns send in the background
 startEmailCampaigns(); // email marketing campaigns send in the background, at each campaign's pace
+startLeadFinder(); // lead finder searches run in the background, only while the server is not busy
 startGeo(); // visitor location database (downloaded monthly), fills in older visitors
 startReminders(); // follow-up reminders: notify the agent when a follow-up is due
 

@@ -155,7 +155,7 @@
   // ------------------------------------------------------------------ shell
   const NAV = [
     ['Conversations', [['overview', 'home', 'Overview'], ['inbox', 'inbox', 'Inbox'], ['email', 'mail', 'Email'], ['visitors', 'eye', 'Visitors'], ['contacts', 'users', 'Contacts'], ['pipeline', 'kanban', 'Sales pipeline'], ['tasks', 'task', 'Follow-ups'], ['analytics', 'chart', 'Analytics']]],
-    ['Engage', [['campaigns', 'target', 'Campaigns'], ['wacampaigns', 'whatsapp', 'WhatsApp campaigns'], ['smscampaigns', 'phone', 'SMS campaigns'], ['emailcampaigns', 'mail', 'Email campaigns'], ['automations', 'flow', 'Automation'], ['canned', 'quote', 'Canned responses'], ['ai', 'bot', 'AI chatbot']]],
+    ['Engage', [['campaigns', 'target', 'Campaigns'], ['wacampaigns', 'whatsapp', 'WhatsApp campaigns'], ['smscampaigns', 'phone', 'SMS campaigns'], ['emailcampaigns', 'mail', 'Email campaigns'], ['leadfinder', 'search', 'Lead finder'], ['automations', 'flow', 'Automation'], ['canned', 'quote', 'Canned responses'], ['ai', 'bot', 'AI chatbot']]],
     ['Account', [['billing', 'card', 'Billing & plan'], ['support', 'help', 'Help & support'], ['affiliate', 'gift', 'Affiliate'], ['settings', 'settings', 'Settings']]],
   ];
   // Phone: the most used pages sit in a bottom tab bar; everything else is under "More" (the sidebar as a drawer).
@@ -658,7 +658,7 @@ ${c.rating ? `<p>Rating: ${'★'.repeat(c.rating)}${'☆'.repeat(5 - c.rating)}<
 
   // ------------------------------------------------------------------ visitors
   // Traffic sources (fixed order and color per source; see src/lib/traffic.js and the --src-* colors in app.css).
-  const SRC = { organic: 'Organic search', ai: 'AI assistants', meta_ads: 'Facebook / Instagram ads', google_ads: 'Google Ads', social: 'Social media', other_ads: 'Other ads', email: 'Email', referral: 'Other websites', direct: 'Direct' };
+  const SRC = { organic: 'Organic search', ai: 'AI assistants', meta_ads: 'Facebook / Instagram ads', google_ads: 'Google Ads', social: 'Social media', other_ads: 'Other ads', email: 'Email', referral: 'Other websites', direct: 'Direct', lead_finder: 'Lead finder' };
   const SRC_HELP = { organic: 'Found you on Google or another search engine', ai: 'Clicked a link in an answer from ChatGPT, Gemini, Perplexity, Copilot, Claude or another AI assistant', meta_ads: 'Clicked a paid Facebook or Instagram ad', google_ads: 'Clicked a Google ad', social: 'Clicked a link on Facebook, Instagram, WhatsApp, YouTube, TikTok…', other_ads: 'Clicked an ad on Bing, TikTok, LinkedIn or another network', email: 'Clicked a link in an email', referral: 'Clicked a link on another website', direct: 'Typed your address, used a bookmark, or the source is hidden' };
   const srcKey = (k) => (SRC[k] ? k : 'direct');
   // Visitor location: flag + city, region, country (from the server's IP location database).
@@ -1466,6 +1466,100 @@ ${senders.length ? `<form id="smsf"><div class="grid g2"><label>Campaign name<in
       try { const c = await api(O('/sms/campaigns'), { method: 'POST', body: { name: f.name.value.trim() || undefined, sender_id: f.sender_id.value, message: f.message.value.trim(), ...aud.filters() } }); toast(`Sent to ${num(c.total_count)} numbers`); views.smscampaigns(); }
       catch (x) { b.disabled = false; fail(x); views.smscampaigns(); }
     };
+  };
+
+  // Lead finder: Sri Lankan businesses to offer IT solutions to, with the contact email each publishes.
+  let lfTimer = null;
+  const lfState = { search_id: '', status: 'new', has_email: localStorage.getItem('al_lf_email') !== '0', q: '' };
+  views.leadfinder = async () => {
+    const [d, sites] = await Promise.all([api(O('/lead-finder')), siteOpts().catch(() => [])]);
+    if (S.view !== 'leadfinder') return;
+    const running = d.searches.filter((s) => s.status === 'running').length;
+    const SRCN = { osm: 'OpenStreetMap', google: 'Google' };
+    const STN = { running: ['info', 'Running'], paused: ['', 'Paused'], done: ['ok', 'Done'], failed: ['bad', 'Stopped'] };
+    shell(`<div class="row"><h1>${ic('search', 22)} Lead finder</h1><span class="right"></span>${running ? `<span class="tag ${d.busy ? 'warn' : 'info'}">${d.busy ? 'Waiting: server busy' : '<i class="pulse-dot"></i>Working in the background'}</span>` : ''}</div>
+<p class="muted" style="margin-top:-6px">Finds Sri Lankan businesses by type and district, then reads each business's own website for the contact email it publishes. It works a little at a time, only while the server is not busy. Add the ones you want to <b>Contacts</b>, then reach them with email, SMS or WhatsApp campaigns.</p>
+<div class="grid g4 wa-stats" style="margin-bottom:14px">${stat('Businesses found', num(d.totals.leads))}${stat('With an email', num(d.totals.with_email))}${stat('Added to contacts', num(d.totals.added))}${stat('Searches running', num(running))}</div>
+<div class="card"><h3>${ic('plus', 16)}New search</h3><form id="lf-new"><div class="grid g4">
+<label>Business type<select name="category">${d.categories.map((c) => `<option value="${c.key}">${esc(c.label)}</option>`).join('')}</select></label>
+<label>District<select name="area">${d.areas.map((a) => `<option value="${a.key}">${esc(a.label)}</option>`).join('')}</select></label>
+<label>Search in<select name="source"><option value="osm">OpenStreetMap (free)</option><option value="google" ${d.google ? '' : 'disabled'}>Google business profiles${d.google ? '' : ' (add API key below)'}</option></select></label>
+<label>Words <span class="muted small">(Google, optional)</span><input name="keyword" maxlength="120" placeholder="e.g. garment factory"></label></div>
+<div class="row"><button class="btn">${ic('search', 16)}Start search</button><span class="muted small">OpenStreetMap is free; Google finds more businesses and uses your own Google Cloud key.</span></div></form>
+<details style="margin-top:10px"><summary class="small">${d.google ? '✅ Google Places API key added' : 'Add a Google Places API key (optional)'}</summary>
+<p class="small muted">In <a href="https://console.cloud.google.com/apis/library/places.googleapis.com" target="_blank" rel="noopener">Google Cloud</a>: turn on <b>Places API (New)</b>, create an API key (restrict it to that API) and paste it here. Google charges your Cloud account per search beyond its free monthly allowance; each search here makes up to 3 requests (60 businesses).</p>
+<form id="lf-key" class="row"><input name="key" type="password" autocomplete="off" placeholder="${d.google ? 'Paste a new key to replace it' : 'AIza…'}" style="flex:1"><button class="btn">${d.google ? 'Replace' : 'Save key'}</button>${d.google ? '<button type="button" class="btn ghost" id="lf-key-off">Remove</button>' : ''}</form></details></div>
+<div class="card"><h3>Searches</h3>${d.searches.length ? table([
+      ['Search', (s) => `<b>${esc(s.category_label)}</b>${s.keyword ? ` · “${esc(s.keyword)}”` : ''}<div class="muted small">${esc(s.area_label)} · ${SRCN[s.source]}</div>`],
+      ['Status', (s) => `<span class="tag ${STN[s.status]?.[0] || ''}">${s.status === 'running' ? '<i class="pulse-dot"></i>' : ''}${STN[s.status]?.[1] || s.status}</span>${s.last_error ? `<div class="muted small err">${esc(s.last_error)}</div>` : ''}`],
+      ['Found', (s) => num(s.found)], ['Websites read', (s) => (s.found ? `${num(s.read)} / ${num(s.found)}` : '—')], ['With email', (s) => num(s.with_email)],
+      ['', (s) => `<span class="row" style="gap:6px;flex-wrap:nowrap"><button class="btn ghost sm" data-show="${s.id}">Show</button>${s.status === 'running' ? `<button class="btn ghost sm" data-act="pause" data-id="${s.id}">Pause</button>` : s.status !== 'done' ? `<button class="btn ghost sm" data-act="resume" data-id="${s.id}">Resume</button>` : ''}<button class="btn ghost sm" data-act="delete" data-id="${s.id}" title="Delete the search and its leads not added to contacts">${ic('trash', 14)}</button></span>`]],
+      d.searches) : '<p class="muted">No searches yet. Pick a business type and a district above.</p>'}</div>
+<div class="card" id="lf-leads"><h3>Businesses</h3><div class="row" style="flex-wrap:wrap;gap:8px">
+<select id="lf-s" style="width:auto;max-width:280px"><option value="">All searches</option>${d.searches.map((s) => `<option value="${s.id}" ${s.id === lfState.search_id ? 'selected' : ''}>${esc(s.category_label)} · ${esc(s.area_label)}</option>`).join('')}</select>
+<select id="lf-st" style="width:auto">${[['new', 'New'], ['added', 'Added to contacts'], ['ignored', 'Ignored'], ['', 'All']].map(([v, l]) => `<option value="${v}" ${v === lfState.status ? 'selected' : ''}>${l}</option>`).join('')}</select>
+<label class="inline small"><input type="checkbox" id="lf-em" ${lfState.has_email ? 'checked' : ''}> With email only</label>
+<input id="lf-q" placeholder="Search name, email, town" value="${esc(lfState.q)}" style="flex:1;min-width:160px">
+<span class="right"></span><button class="btn ghost sm" id="lf-csv">${ic('download', 14)}CSV</button></div>
+<div class="row" style="gap:8px;margin:10px 0"><label class="inline small"><input type="checkbox" id="lf-all"> Tick all</label><span class="muted small" id="lf-n"></span><span class="right"></span>
+<select id="lf-site" style="width:auto;max-width:220px" title="Website the new contacts belong to">${sites.map(([v, l]) => `<option value="${v}">${v ? esc(l) : 'No website'}</option>`).join('')}</select>
+<button class="btn sm" id="lf-add">${ic('users', 14)}Add to contacts</button><button class="btn ghost sm" id="lf-ign">Ignore</button></div>
+<div id="lf-list"><p class="muted">Loading…</p></div></div>`);
+    let rows = [];
+    const picked = () => [...document.querySelectorAll('#lf-list input[data-id]:checked')].map((c) => c.dataset.id);
+    const count = () => { const n = picked().length; document.getElementById('lf-n').textContent = n ? `${num(n)} ticked` : `${num(rows.length)} shown`; };
+    const load = async () => {
+      const qs = new URLSearchParams({ ...(lfState.search_id ? { search_id: lfState.search_id } : {}), ...(lfState.status ? { status: lfState.status } : {}), ...(lfState.has_email ? { has_email: '1' } : {}), ...(lfState.q ? { q: lfState.q } : {}) });
+      const r = await api(O(`/lead-finder/leads?${qs}`)); if (S.view !== 'leadfinder') return;
+      rows = r.items;
+      document.getElementById('lf-list').innerHTML = table([
+        ['', (l) => `<input type="checkbox" data-id="${l.id}" ${l.status === 'added' ? 'disabled' : ''}>`],
+        ['Business', (l) => `<b>${esc(l.name)}</b><div class="muted small">${esc([l.kind, l.city || l.address].filter(Boolean).join(' · '))}</div>`],
+        ['Email', (l) => (l.emails.length ? l.emails.map((e) => `<div><a href="mailto:${esc(e.email)}">${esc(e.email)}</a> <a class="muted small" href="${esc(e.found_on)}" target="_blank" rel="noopener" title="Where this email was found">source ↗</a></div>`).join('') : `<span class="muted small">${l.crawled_at ? (l.crawl_error ? esc(l.crawl_error) : 'None published') : l.website ? 'Reading website…' : 'No website'}</span>`)],
+        ['Phone', (l) => esc(l.phone || '—')],
+        ['Website', (l) => (l.website ? `<a href="${esc(l.website)}" target="_blank" rel="noopener">${esc(l.host || l.website)}</a>` : '—')],
+        ['Status', (l) => (l.status === 'added' ? `<a class="tag ok" href="#/contacts/${l.contact_id}">In contacts</a>` : l.status === 'ignored' ? '<span class="tag">Ignored</span>' : `<span class="tag info">New</span><div class="muted small">${SRCN[l.source]}</div>`)]],
+      rows, { empty: lfState.has_email ? 'No businesses with an email here yet. Websites are read in the background; untick "With email only" to see all.' : 'No businesses here yet.' });
+      document.querySelectorAll('#lf-list input[data-id]').forEach((c) => { c.onchange = count; });
+      document.getElementById('lf-all').checked = false; count();
+    };
+    const f = document.getElementById('lf-new');
+    f.category.onchange = () => { if (f.category.value === 'custom') f.source.value = 'google'; };
+    f.onsubmit = async (e) => {
+      e.preventDefault(); const b = f.querySelector('button'); b.disabled = true;
+      try { await api(O('/lead-finder/searches'), { method: 'POST', body: { category: f.category.value, area: f.area.value, source: f.source.value, keyword: f.keyword.value.trim() || undefined } }); toast('Search started: results appear here as they are found'); views.leadfinder(); }
+      catch (x) { b.disabled = false; fail(x); }
+    };
+    const kf = document.getElementById('lf-key');
+    kf.onsubmit = async (e) => { e.preventDefault(); const b = kf.querySelector('button'); b.disabled = true;
+      try { await api(O('/lead-finder/google'), { method: 'PUT', body: { key: kf.key.value.trim() } }); toast('Google key saved'); views.leadfinder(); } catch (x) { b.disabled = false; fail(x); } };
+    document.getElementById('lf-key-off')?.addEventListener('click', () => { if (confirm('Remove the Google Places API key?')) api(O('/lead-finder/google'), { method: 'PUT', body: { key: '' } }).then(() => views.leadfinder()).catch(fail); });
+    document.querySelectorAll('[data-act]').forEach((b) => { b.onclick = async () => {
+      if (b.dataset.act === 'delete' && !confirm('Delete this search? Its businesses that are not in your contacts are removed too.')) return;
+      try { await api(O(`/lead-finder/searches/${b.dataset.id}/${b.dataset.act}`), { method: 'POST' }); if (lfState.search_id === b.dataset.id && b.dataset.act === 'delete') lfState.search_id = ''; views.leadfinder(); } catch (x) { fail(x); }
+    }; });
+    document.querySelectorAll('[data-show]').forEach((b) => { b.onclick = () => { lfState.search_id = b.dataset.show; document.getElementById('lf-s').value = b.dataset.show; load(); document.getElementById('lf-leads').scrollIntoView({ behavior: 'smooth' }); }; });
+    document.getElementById('lf-s').onchange = (e) => { lfState.search_id = e.target.value; load(); };
+    document.getElementById('lf-st').onchange = (e) => { lfState.status = e.target.value; load(); };
+    document.getElementById('lf-em').onchange = (e) => { lfState.has_email = e.target.checked; localStorage.setItem('al_lf_email', e.target.checked ? '1' : '0'); load(); };
+    let qt; document.getElementById('lf-q').oninput = (e) => { clearTimeout(qt); qt = setTimeout(() => { lfState.q = e.target.value.trim(); load(); }, 350); };
+    document.getElementById('lf-all').onchange = (e) => { document.querySelectorAll('#lf-list input[data-id]:not(:disabled)').forEach((c) => { c.checked = e.target.checked; }); count(); };
+    document.getElementById('lf-add').onclick = async () => {
+      const ids = picked(); if (!ids.length) return toast('Tick the businesses to add');
+      try { const r = await api(O('/lead-finder/leads/add'), { method: 'POST', body: { ids, website_id: document.getElementById('lf-site').value || null } });
+        toast(`${num(r.added)} added to contacts${r.linked ? ` · ${num(r.linked)} were already there` : ''}`); views.leadfinder(); } catch (x) { fail(x); }
+    };
+    document.getElementById('lf-ign').onclick = async () => { const ids = picked(); if (!ids.length) return toast('Tick the businesses to ignore');
+      try { await api(O('/lead-finder/leads/ignore'), { method: 'POST', body: { ids } }); load(); } catch (x) { fail(x); } };
+    document.getElementById('lf-csv').onclick = () => {
+      const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      const csv = [['Business', 'Type', 'Email', 'Phone', 'Website', 'Town', 'Address', 'Email found on', 'Status'].map(q).join(','),
+        ...rows.map((l) => [l.name, l.kind, l.emails.map((e) => e.email).join('; '), l.phone, l.website, l.city, l.address, l.emails[0]?.found_on, l.status].map(q).join(','))].join('\r\n');
+      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([`\ufeff${csv}`], { type: 'text/csv' })); a.download = 'leads.csv'; a.click();
+    };
+    await load();
+    clearInterval(lfTimer);
+    if (running) lfTimer = setInterval(() => { if (S.view !== 'leadfinder') return clearInterval(lfTimer); if (!picked().length && document.activeElement?.id !== 'lf-q') views.leadfinder(); }, 30000);
   };
 
   views.emailcampaigns = async (param) => {

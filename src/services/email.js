@@ -34,7 +34,7 @@ export function decryptSecret(enc) {
 }
 
 // ------------------------------------------------------------------ safety: only real, public mail servers in production
-const privateIp = (ip) => {
+export const privateIp = (ip) => {
   if (net.isIPv4(ip)) { const [a, b] = ip.split('.').map(Number); return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224; }
   const x = ip.toLowerCase(); return x === '::1' || x === '::' || x.startsWith('fc') || x.startsWith('fd') || x.startsWith('fe80') || x.startsWith('::ffff:') && privateIp(x.slice(7));
 };

@@ -29,6 +29,7 @@ import * as meet from '../../services/googlemeet.js';
 import * as erp from '../../services/erp.js';
 import * as whatsapp from '../../services/whatsapp.js';
 import * as smsCampaigns from '../../services/smscampaigns.js';
+import * as leadFinder from '../../services/leadfinder.js';
 import * as emailCampaigns from '../../services/emailcampaigns.js';
 import * as metamsg from '../../services/metamsg.js';
 import * as wacampaigns from '../../services/wacampaigns.js';
@@ -886,6 +887,21 @@ r.post(`${base}/email-campaigns/:id/:action(start|pause|resume|cancel)`, require
   res.json(req.params.action === 'start' ? await emailCampaigns.startCampaign(req.org.id, req.params.id) : await emailCampaigns.setCampaignState(req.org.id, req.params.id, req.params.action));
 });
 r.delete(`${base}/email-campaigns/:id`, requireRole('manager'), async (req, res) => { await emailCampaigns.deleteCampaign(req.org.id, req.params.id); res.json({ ok: true }); });
+// Lead finder: Sri Lankan businesses from OpenStreetMap / Google Places, their published contact email read from their website.
+r.get(`${base}/lead-finder`, requireRole('manager'), async (req, res) => res.json(await leadFinder.overview(req.org.id)));
+r.get(`${base}/lead-finder/leads`, requireRole('manager'), async (req, res) => res.json({ items: await leadFinder.listLeads(req.org.id, {
+  search_id: req.query.search_id ? String(req.query.search_id) : undefined, status: ['new', 'added', 'ignored'].includes(req.query.status) ? req.query.status : undefined,
+  has_email: req.query.has_email === '1', q: req.query.q ? String(req.query.q).slice(0, 100) : undefined }) }));
+r.put(`${base}/lead-finder/google`, requireRole('admin'), async (req, res) => res.json(await leadFinder.setGoogleKey(req.org.id, validate(z.object({ key: z.string().max(200) }), req.body).key, req.user)));
+r.post(`${base}/lead-finder/searches`, requireRole('manager'), async (req, res) => res.status(201).json(await leadFinder.createSearch(req.org.id,
+  validate(z.object({ category: z.string().max(40), area: z.string().max(10), source: z.string().max(20), keyword: z.string().max(120).optional() }), req.body), req.user)));
+r.post(`${base}/lead-finder/searches/:id/:action(pause|resume|delete)`, requireRole('manager'), async (req, res) => res.json(await leadFinder.setSearchState(req.org.id, req.params.id, req.params.action)));
+r.post(`${base}/lead-finder/leads/:action(add|ignore|restore)`, requireRole('manager'), async (req, res) => {
+  const b = validate(z.object({ ids: z.array(z.string().max(36)).min(1).max(1000), website_id: z.string().max(36).optional().nullable() }), req.body);
+  if (req.params.action !== 'add') return res.json(await leadFinder.setLeadStatus(req.org.id, b.ids, req.params.action === 'ignore' ? 'ignored' : 'new'));
+  if (b.website_id) await owned(req.org.id, 'websites', b.website_id, 'website');
+  res.json(await leadFinder.addToContacts(req.org.id, b.ids, { website_id: b.website_id || null }));
+});
 r.get(`${base}/wa-templates`, requireRole('manager'), async (req, res) => res.json({ items: await wacampaigns.listTemplates(req.org.id, String(req.query.integration_id || '')) }));
 r.post(`${base}/wa-templates`, requireRole('manager'), requireFeature('whatsapp'), async (req, res) => res.status(201).json(await wacampaigns.createTemplate(req.org.id, validate(templateSchema, req.body), req.user)));
 r.post(`${base}/contacts/import`, requireRole('manager'), async (req, res) => {
@@ -897,7 +913,7 @@ r.delete(`${base}/mailboxes/:id`, requireRole('admin'), async (req, res) => { aw
 
 collection('integrations', 'integrations', {
   minRole: 'admin', json: ['config'], refs: { website_id: 'websites' },
-  listFilter: (q) => q.whereNotIn('type', ['telegram', 'email_smtp', 'email_inbox', 'whatsapp_cloud', 'meta_page', 'google_meet', 'erp', 'esms']),
+  listFilter: (q) => q.whereNotIn('type', ['telegram', 'email_smtp', 'email_inbox', 'whatsapp_cloud', 'meta_page', 'google_meet', 'erp', 'esms', 'google_places']),
   serialize: (i) => ({ ...i, config: telegram.maskConfig(i.config) }),
   schema: z.object({ type: z.enum(['whatsapp', 'shopify', 'woocommerce', 'slack', 'zapier', 'messenger', 'email']), website_id: z.string().nullable().optional(), config: z.record(z.any()).optional(), is_active: z.boolean().optional() }),
   prepare: async (req, b) => {
