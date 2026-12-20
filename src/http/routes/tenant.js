@@ -181,7 +181,8 @@ r.put(`${base}/websites/:id/widget`, requireRole('admin'), async (req, res) => {
     mobile_enabled: z.boolean().optional(), prechat_form: z.boolean().optional(), color_mode: z.enum(['auto', 'custom']).optional(),
     online_badge: z.string().max(12).optional(), online_text: z.string().max(60).optional(), show_teaser: z.boolean().optional(),
     whatsapp_fallback: z.boolean().optional(), whatsapp_number: z.string().max(30).regex(/^[+\d\s()-]*$/, 'Enter a phone number like 0772718001 or +94772718001').optional(),
-    whatsapp_message: z.string().max(300).optional() }), req.body);
+    whatsapp_message: z.string().max(300).optional(),
+    auto_reply_on: z.boolean().optional(), auto_reply_words: z.string().max(1000).optional(), auto_reply_message: z.string().max(3000).optional() }), req.body);
   await db('websites').where({ id: w.id }).update({ widget_config: toJson({ ...fromJson(w.widget_config, {}), ...b }), updated_at: now() });
   await orgs.advanceOnboarding(req.org.id, 'widget', 5);
   res.json({ website: serializeWebsite(await db('websites').where({ id: w.id }).first()) });

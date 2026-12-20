@@ -7,7 +7,7 @@ import { badRequest, notFound } from '../lib/errors.js';
 import { audit } from '../lib/audit.js';
 import { bus } from '../lib/bus.js';
 import { encryptSecret, decryptSecret } from './email.js';
-import { publicMessage, postMessage, updateVisitorIdentity } from './chat.js';
+import { publicMessage, postMessage, updateVisitorIdentity, sendAutoReply } from './chat.js';
 import { connectionAlert } from './notifications.js';
 import { fileForDownload, filesAsText } from './files.js';
 
@@ -253,6 +253,7 @@ export async function ingestMessage(row, m, profileName) {
   fresh = await db('conversations').where({ id: conv.id }).first();
   if (created) bus.emit('conversation.created', { orgId: row.org_id, conversation: fresh });
   bus.emit('message.created', { orgId: row.org_id, conversation: fresh, message: publicMessage(msg) });
+  await sendAutoReply(fresh, website, visitor, body).catch((e) => console.error('[whatsapp] auto reply failed:', e.message));
   return msg;
 }
 
@@ -372,8 +373,9 @@ const queues = new Map(); // conversation id → promise chain, so replies arriv
 let wired = false;
 export function initWhatsApp() {
   if (wired) return; wired = true;
-  bus.on('message.created', ({ conversation, message }) => {
-    if (!conversation?.whatsapp_id || message.sender_type !== 'agent' || message.is_internal_note || message.from_phone_app) return; // already sent from the phone
+  bus.on('message.created', ({ conversation, message, via }) => {
+    const auto = message.sender_type === 'bot' && via === 'auto_reply'; // the automatic price / details reply
+    if (!conversation?.whatsapp_id || (message.sender_type !== 'agent' && !auto) || message.is_internal_note || message.from_phone_app) return; // already sent from the phone
     const next = (queues.get(conversation.id) || Promise.resolve()).then(() => sendWhatsAppReply(conversation, message)).catch((e) => console.error('[whatsapp] reply failed:', e.message));
     queues.set(conversation.id, next);
     next.finally(() => { if (queues.get(conversation.id) === next) queues.delete(conversation.id); });

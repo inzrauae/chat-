@@ -25,7 +25,36 @@ export const DEFAULT_WIDGET = {
   // Instant welcome after the visitor's first message, with the WhatsApp hotline. {name} and {website} are filled in.
   whatsapp_fallback: true, whatsapp_number: config.whatsapp.hotline,
   whatsapp_message: 'Please hold on, or connect with us on WhatsApp 👇', // launcher chip + teaser card // first-time visitors give their name and an email or WhatsApp number before chatting
+  // Automatic reply when a customer asks for prices / details (website chat and the website's WhatsApp number). Off until switched on.
+  auto_reply_on: false, auto_reply_words: '', auto_reply_message: '',
 };
+
+/** Words that mean "send me your prices / details" (English, Singlish and Sinhala). Used when a website leaves its own list empty. */
+export const AUTO_REPLY_WORDS = 'price, prices, pricing, package, packages, details, detail, rate, rates, how much, cost, charges, sender id, mask, mila, ganan, gana, මිල, ගාන, ගණන, විස්තර, පැකේජ';
+/** Does the message contain one of the words? Latin words match whole words ("rate" not in "separate"); Sinhala words match anywhere. */
+export function asksForDetails(text, words) {
+  const t = String(text || '').toLowerCase();
+  if (!t) return false;
+  return String(words || AUTO_REPLY_WORDS).split(/[,\n]/).map((w) => w.trim().toLowerCase()).filter(Boolean).some((w) => {
+    if (!/^[a-z0-9 .'-]+$/.test(w)) return t.includes(w);
+    return new RegExp(`(^|[^a-z0-9])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ +/g, '\\s+')}($|[^a-z0-9])`).test(t);
+  });
+}
+/**
+ * The website's automatic details reply, when the customer's message asks for prices / details. At most once a day per customer.
+ * In a WhatsApp chat the reply is also sent to the customer's WhatsApp (see initWhatsApp: via 'auto_reply').
+ */
+export async function sendAutoReply(conv, website, visitor, body) {
+  const cfg = { ...DEFAULT_WIDGET, ...fromJson(website.widget_config, {}) };
+  const template = String(cfg.auto_reply_message || '').trim();
+  if (!cfg.auto_reply_on || !template || conv.mailbox_id || !asksForDetails(body, cfg.auto_reply_words)) return null;
+  const text = welcomeText(template, { name: String(visitor?.name || '').trim(), website: website.name });
+  const since = new Date(Date.now() - 86400000).toISOString();
+  const sent = await db('messages as m').join('conversations as c', 'c.id', 'm.conversation_id').where({ 'c.org_id': conv.org_id, 'm.sender_type': 'bot', 'm.body': text })
+    .where((q) => q.where('c.id', conv.id).orWhere('c.visitor_id', conv.visitor_id || '-')).where('m.created_at', '>=', since).first('m.id');
+  if (sent) return null;
+  return postMessage(conv, { sender_type: 'bot', sender_name: cfg.agent_name || 'Support team', body: text, via: 'auto_reply' });
+}
 
 // ------------------------------------------------------------------ website / widget
 
@@ -211,6 +240,7 @@ export async function visitorMessage(website, visitor, { body, attachments, emai
   }
   bus.emit('message.created', { orgId: website.org_id, conversation: conv, message: publicMessage(msg) });
   if (created) await sendWelcomeWithWhatsApp(conv, website, visitor).catch((e) => console.error('[welcome]', e.message));
+  await sendAutoReply(conv, website, visitor, body).catch((e) => console.error('[auto reply]', e.message));
   sendVisitorPush({ conversation: conv, message: msg, visitor, website }).catch((e) => console.error('[webpush] delivery failed:', e.message));
   await runAutomations(website.org_id, 'message.received', { conversation: conv, message: msg, visitor, website });
 
