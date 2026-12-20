@@ -35,6 +35,9 @@ export const DEFAULT_WIDGET = {
   followup_message_si: 'විස්තර බලන්න පුළුවන් වුණාද? මේ ගැන මොනවාහරි ප්‍රශ්න තියෙනවනම් අහන්න 😊',
   followup_message_ta: 'விவரங்களைப் பார்க்க முடிந்ததா? இதைப் பற்றி ஏதாவது கேள்விகள் இருந்தால் கேளுங்கள் 😊',
   // WhatsApp call offer after the automatic details reply; the customer's answer goes to the "Need call" page. Off until switched on.
+  // More follow-ups: step 2 N minutes after the first follow-up, step 3 N minutes after step 2 (on when it has a message; --- = separate messages).
+  followup2_minutes: 120, followup2_message: '', followup2_message_si: '', followup2_message_ta: '',
+  followup3_minutes: 60, followup3_message: '', followup3_message_si: '', followup3_message_ta: '',
   calloffer_on: false, calloffer_minutes: 60,
   // WhatsApp form on the last part of the automatic reply (business name, type, demo time); after it: the two messages below (see waforms.js).
   wa_form_on: false, form_after_message: '', form_after_message_si: '', form_after_message_ta: '', form_call_message: '', form_call_message_si: '', form_call_message_ta: '',

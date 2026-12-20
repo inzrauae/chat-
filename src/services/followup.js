@@ -1,7 +1,7 @@
 import { db, fromJson, now } from '../db/index.js';
 import { uuid } from '../lib/crypto.js';
 import { bus } from '../lib/bus.js';
-import { postMessage, DEFAULT_WIDGET, AUTO_REPLY_ID } from './chat.js';
+import { postMessage, postReplyParts, DEFAULT_WIDGET, AUTO_REPLY_ID } from './chat.js';
 import { notifyOrgAdmins } from './notifications.js';
 
 /**
@@ -48,6 +48,13 @@ export function chatLanguage(messages) {
 
 /** Minutes to wait before the call offer: calloffer_minutes, else the older calloffer_hours setting; 5 minutes to 20 hours. */
 export const callOfferMinutes = (cfg) => Math.min(1200, Math.max(5, Number(cfg.calloffer_minutes) || (Number(cfg.calloffer_hours) || 1) * 60));
+/**
+ * More follow-ups after the first one: step 2 `followup2_minutes` after the first follow-up, step 3 `followup3_minutes` after step 2,
+ * each only when the step before is still the last message (the customer and the team have not written since). A step is on when it has a message.
+ */
+const STEP = { followup: 1, followup2: 2, followup3: 3 };
+const extraStep = (cfg, n) => (n <= 3 && ['', '_si', '_ta'].some((l) => String(cfg[`followup${n}_message${l}`] || '').trim())
+  ? { minutes: Math.min(1200, Math.max(5, Number(cfg[`followup${n}_minutes`]) || (n === 2 ? 120 : 60))) } : null);
 const localHour = (date, tz) => { try { return Number(new Intl.DateTimeFormat('en-GB', { hour: 'numeric', hourCycle: 'h23', timeZone: tz }).format(date)); } catch { return date.getUTCHours(); } };
 
 export async function sendFollowUps({ at = new Date() } = {}) {
@@ -58,11 +65,12 @@ export async function sendFollowUps({ at = new Date() } = {}) {
   for (const w of sites) {
     const hours = Math.min(20, Math.max(1, Number(w.cfg.followup_hours) || 4));
     const callMin = callOfferMinutes(w.cfg);
-    const soonestMs = Math.min(w.cfg.followup_on ? hours * 60 : 1e6, w.cfg.calloffer_on ? callMin : 1e6) * 60000;
+    const steps = w.cfg.followup_on ? [extraStep(w.cfg, 2), extraStep(w.cfg, 3)].filter(Boolean) : [];
+    const soonestMs = Math.min(w.cfg.followup_on ? hours * 60 : 1e6, w.cfg.calloffer_on ? callMin : 1e6, ...steps.map((s) => s.minutes)) * 60000;
     const org = await db('organizations').where({ id: w.org_id }).first('timezone');
     const hour = localHour(at, org?.timezone && org.timezone !== 'UTC' ? org.timezone : 'Asia/Colombo');
     const night = hour < 8 || hour >= 21;
-    if (night && !(w.cfg.calloffer_on && callMin < 60)) continue;
+    if (night && !(w.cfg.calloffer_on && callMin < 60) && !steps.some((s) => s.minutes < 60)) continue;
     const convs = await db('conversations').where({ website_id: w.id, channel: 'whatsapp' }).whereNot('status', 'closed').whereNotNull('whatsapp_id')
       .where('last_message_at', '>=', new Date(nowMs - WINDOW_MS).toISOString()).where('last_message_at', '<=', new Date(nowMs - soonestMs).toISOString());
     for (const conv of convs) {
@@ -83,14 +91,26 @@ export async function sendFollowUps({ at = new Date() } = {}) {
         await postMessage(conv, { sender_type: 'bot', sender_id: CALLOFFER_ID, sender_name: w.cfg.agent_name || 'Support team', body: text, via: 'followup' });
         sent++; continue;
       }
-      if (!w.cfg.followup_on || night) continue;
-      if (after.some((m) => m.sender_id === FOLLOWUP_ID)) continue; // already followed up on this message
-      if (!after.some(isDetails)) continue; // no details sent since the customer wrote
+      if (!w.cfg.followup_on) continue;
+      const sender = { sender_type: 'bot', sender_name: w.cfg.agent_name || 'Support team', via: 'followup' };
+      const last = after[after.length - 1];
+      if (STEP[last.sender_id]) { // a follow-up is the last message: the next step, if there is one
+        const n = STEP[last.sender_id] + 1; const s = extraStep(w.cfg, n);
+        if (!s || new Date(last.created_at).getTime() > nowMs - s.minutes * 60000 || (night && s.minutes >= 60) || await wonOrLost(conv)) continue;
+        const text = pick(`followup${n}_message`);
+        if (!text) continue;
+        await postReplyParts(conv, text, { ...sender, sender_id: `followup${n}` });
+        sent++; continue;
+      }
+      if (night) continue;
+      if (after.some((m) => STEP[m.sender_id])) continue; // already followed up on this message (the team wrote after it)
+      // What starts the follow-ups: with the WhatsApp form on, the messages after the submitted form; else details we sent.
+      if (w.cfg.wa_form_on ? !after.some((m) => m.sender_id === 'wa_form') : !after.some(isDetails)) continue;
       if (new Date(after[after.length - 1].created_at).getTime() > nowMs - hours * 3600000) continue; // the team wrote recently
       if (await wonOrLost(conv)) continue;
       const text = pick('followup_message');
       if (!text) continue;
-      await postMessage(conv, { sender_type: 'bot', sender_id: FOLLOWUP_ID, sender_name: w.cfg.agent_name || 'Support team', body: text, via: 'followup' });
+      await postReplyParts(conv, text, { ...sender, sender_id: FOLLOWUP_ID });
       sent++;
     }
   }

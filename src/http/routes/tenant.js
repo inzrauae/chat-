@@ -192,6 +192,8 @@ r.put(`${base}/websites/:id/widget`, requireRole('admin'), async (req, res) => {
     followup_message_si: z.string().max(1000).optional(), followup_message_ta: z.string().max(1000).optional(),
     calloffer_on: z.boolean().optional(), calloffer_minutes: z.coerce.number().int().min(5).max(1200).optional(), calloffer_message: z.string().max(1000).optional(),
     calloffer_message_si: z.string().max(1000).optional(), calloffer_message_ta: z.string().max(1000).optional(),
+    followup2_minutes: z.coerce.number().int().min(5).max(1200).optional(), followup3_minutes: z.coerce.number().int().min(5).max(1200).optional(),
+    ...Object.fromEntries(['followup2_message', 'followup3_message'].flatMap((k) => ['', '_si', '_ta'].map((l) => [`${k}${l}`, z.string().max(2000).optional()]))),
     wa_form_on: z.boolean().optional(), ...Object.fromEntries(['form_after_message', 'form_call_message'].flatMap((k) => ['', '_si', '_ta'].map((l) => [`${k}${l}`, z.string().max(1000).optional()]))) }), req.body);
   await db('websites').where({ id: w.id }).update({ widget_config: toJson({ ...fromJson(w.widget_config, {}), ...b }), updated_at: now() });
   await orgs.advanceOnboarding(req.org.id, 'widget', 5);
