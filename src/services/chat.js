@@ -42,7 +42,9 @@ export const DEFAULT_WIDGET = {
   followup_calls: false, // the customer's answer to a follow-up goes to Need call
   calloffer_on: false, calloffer_minutes: 60,
   // WhatsApp form on the last part of the automatic reply (business name, type, demo time); after it: the two messages below (see waforms.js).
-  wa_form_on: false, form_after_message: '', form_after_message_si: '', form_after_message_ta: '', form_call_message: '', form_call_message_si: '', form_call_message_ta: '',
+  wa_form_on: false, wa_form_kind: 'lead', // 'lead' = business name + type form, 'call' = a box for a time to call
+  followup_call_form: false, followup2_call_form: false, followup3_call_form: false, followup4_call_form: false, // a call-time box on that follow-up's last message
+  form_after_message: '', form_after_message_si: '', form_after_message_ta: '', form_call_message: '', form_call_message_si: '', form_call_message_ta: '',
   calloffer_message: "If you'd like to know more about this, we can give you a call. Just type a time that suits you here 😊",
   calloffer_message_si: 'ඔයාට මේ ගැන මොනවාහරි තව දැනගන්න ඕනනම් call එකක් ගන්නම්, මට free time එකක් කියන්න 😊',
   calloffer_message_ta: 'இதைப் பற்றி மேலும் தெரிந்துகொள்ள விரும்பினால், நாங்கள் உங்களை call செய்கிறோம். உங்களுக்கு வசதியான நேரத்தை இங்கே type செய்யுங்கள் 😊',

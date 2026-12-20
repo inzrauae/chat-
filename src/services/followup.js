@@ -1,7 +1,8 @@
-import { db, fromJson, now } from '../db/index.js';
+import { db, fromJson, now, clock } from '../db/index.js';
 import { uuid } from '../lib/crypto.js';
 import { bus } from '../lib/bus.js';
-import { postMessage, postReplyParts, DEFAULT_WIDGET, AUTO_REPLY_ID } from './chat.js';
+import { postMessage, postReplyParts, fillReply, DEFAULT_WIDGET, AUTO_REPLY_ID } from './chat.js';
+import { sendPartsWithForm } from './waforms.js';
 import { notifyOrgAdmins } from './notifications.js';
 
 /**
@@ -57,7 +58,7 @@ const extraStep = (cfg, n) => (n <= 4 && ['', '_si', '_ta'].some((l) => String(c
   ? { minutes: Math.min(1200, Math.max(5, Number(cfg[`followup${n}_minutes`]) || (n === 2 ? 120 : 60))) } : null);
 const localHour = (date, tz) => { try { return Number(new Intl.DateTimeFormat('en-GB', { hour: 'numeric', hourCycle: 'h23', timeZone: tz }).format(date)); } catch { return date.getUTCHours(); } };
 
-export async function sendFollowUps({ at = new Date() } = {}) {
+export async function sendFollowUps({ at = clock.now() } = {}) {
   const nowMs = at.getTime();
   const sites = (await db('websites').where({ is_active: true }).select('id', 'org_id', 'name', 'widget_config'))
     .map((w) => ({ ...w, cfg: { ...DEFAULT_WIDGET, ...fromJson(w.widget_config, {}) } })).filter((w) => w.cfg.followup_on || w.cfg.calloffer_on);
@@ -80,7 +81,12 @@ export async function sendFollowUps({ at = new Date() } = {}) {
       const after = msgs.filter((m) => m.created_at > lastCustomer.created_at);
       if (!after.length) continue;
       const lang = chatLanguage(msgs);
-      const pick = (k) => String({ si: w.cfg[`${k}_si`], ta: w.cfg[`${k}_ta`] }[lang] || w.cfg[k] || '').trim();
+      const visitor = conv.visitor_id ? await db('visitors').where({ id: conv.visitor_id }).first('name') : null;
+      const pick = (k) => fillReply(String({ si: w.cfg[`${k}_si`], ta: w.cfg[`${k}_ta`] }[lang] || w.cfg[k] || '').trim(), { name: visitor?.name, website: w.name, lang });
+      // A follow-up: several messages (---), the last one with a call-time box when the step has followup{n}_call_form.
+      const sendStep = (key, text) => (w.cfg[`${key}_call_form`]
+        ? sendPartsWithForm(conv, w, w.cfg, text, { kind: 'call', lang, senderId: key, via: 'followup' })
+        : postReplyParts(conv, text, { sender_type: 'bot', sender_name: w.cfg.agent_name || 'Support team', via: 'followup', sender_id: key }));
       // The call offer: the automatic details reply is the last message and has had no answer for callMin.
       if (w.cfg.calloffer_on && isAutoReply(after[after.length - 1]) && !after.some((m) => m.sender_id === CALLOFFER_ID)) {
         if (new Date(after[after.length - 1].created_at).getTime() > nowMs - callMin * 60000) continue; // not yet (the follow-up waits for it)
@@ -92,25 +98,24 @@ export async function sendFollowUps({ at = new Date() } = {}) {
         sent++; continue;
       }
       if (!w.cfg.followup_on) continue;
-      const sender = { sender_type: 'bot', sender_name: w.cfg.agent_name || 'Support team', via: 'followup' };
       const last = after[after.length - 1];
       if (STEP[last.sender_id]) { // a follow-up is the last message: the next step, if there is one
         const n = STEP[last.sender_id] + 1; const s = extraStep(w.cfg, n);
         if (!s || new Date(last.created_at).getTime() > nowMs - s.minutes * 60000 || (night && s.minutes >= 60) || await wonOrLost(conv)) continue;
         const text = pick(`followup${n}_message`);
         if (!text) continue;
-        await postReplyParts(conv, text, { ...sender, sender_id: `followup${n}` });
+        await sendStep(`followup${n}`, text);
         sent++; continue;
       }
       if (night) continue;
       if (after.some((m) => STEP[m.sender_id])) continue; // already followed up on this message (the team wrote after it)
       // What starts the follow-ups: with the WhatsApp form on, the messages after the submitted form; else details we sent.
-      if (w.cfg.wa_form_on ? !after.some((m) => m.sender_id === 'wa_form') : !after.some(isDetails)) continue;
+      if (w.cfg.wa_form_on && w.cfg.wa_form_kind !== 'call' ? !after.some((m) => m.sender_id === 'wa_form') : !after.some(isDetails)) continue;
       if (new Date(after[after.length - 1].created_at).getTime() > nowMs - hours * 3600000) continue; // the team wrote recently
       if (await wonOrLost(conv)) continue;
       const text = pick('followup_message');
       if (!text) continue;
-      await postReplyParts(conv, text, { ...sender, sender_id: FOLLOWUP_ID });
+      await sendStep(FOLLOWUP_ID, text);
       sent++;
     }
   }
@@ -129,8 +134,9 @@ async function wonOrLost(conv) {
  */
 export async function onCustomerMessage({ conversation: conv, message }) {
   if (message?.sender_type !== 'visitor' || !conv?.whatsapp_id) return null;
+  if (/^(📞 Time for a call:|📝 Business name:)/.test(message.body || '')) return null; // a submitted form: waforms.js handles it
   const recent = await db('messages').where({ conversation_id: conv.id, is_internal_note: false }).whereNot('sender_type', 'system')
-    .where('created_at', '>=', new Date(Date.now() - 86400000).toISOString()).orderBy('created_at', 'desc').limit(30);
+    .where('created_at', '>=', new Date(clock.now().getTime() - 86400000).toISOString()).orderBy('created_at', 'desc').limit(30);
   // With followup_calls on, an answer to a follow-up counts too (e.g. a follow-up that asks for a time for a meeting).
   const w = await db('websites').where({ id: conv.website_id }).first('widget_config');
   const followupCalls = !!fromJson(w?.widget_config, {}).followup_calls;
@@ -144,7 +150,7 @@ export async function onCustomerMessage({ conversation: conv, message }) {
  * A call request for this chat on Need call: the open one made since `since` (default: the last day) gets `title` (or `add` added to it);
  * otherwise a new one, with a 🔔 for the team.
  */
-export async function upsertCallRequest(conv, { since = new Date(Date.now() - 86400000).toISOString(), title, add }) {
+export async function upsertCallRequest(conv, { since = new Date(clock.now().getTime() - 86400000).toISOString(), title, add }) {
   const open = await db('tasks').where({ org_id: conv.org_id, conversation_id: conv.id, created_by: CALL_REQUEST }).whereNull('done_at').where('created_at', '>=', since).first();
   if (open) { await db('tasks').where({ id: open.id }).update({ title: String(title ?? `${open.title} · ${add}`).slice(0, 300) }); return open.id; }
   const text = String(title ?? add).slice(0, 300);

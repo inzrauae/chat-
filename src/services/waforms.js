@@ -66,11 +66,11 @@ export async function ensureFlow(website, conv, kind, lang) {
 }
 
 /** Post `text` in the chat and send it on WhatsApp with a button that opens the form (plain text when the form cannot be made). */
-async function sendWithForm(conv, website, cfg, { text, kind, lang, senderId }) {
+async function sendWithForm(conv, website, cfg, { text, kind, lang, senderId, via = 'auto_reply' }) {
   const flowId = await ensureFlow(website, conv, kind, lang);
   const t = T[langOf(lang)];
   const sender = { sender_type: 'bot', sender_id: senderId, sender_name: cfg.agent_name || 'Support team' };
-  if (!flowId) return postMessage(conv, { ...sender, body: text, via: 'auto_reply' });
+  if (!flowId) return postMessage(conv, { ...sender, body: text, via });
   const cta = kind === 'lead' ? t.cta : t.call_cta;
   const msg = await postMessage(conv, { ...sender, body: `${text}\n\n[📝 ${cta}]`, via: 'auto_reply_form' });
   await sendQueued(conv, msg, { interactive: { type: 'flow', body: { text: text.slice(0, 1024) }, action: { name: 'flow', parameters: {
@@ -78,13 +78,16 @@ async function sendWithForm(conv, website, cfg, { text, kind, lang, senderId }) 
   return msg;
 }
 
-/** The automatic reply with the details form on its last part. */
-export async function sendReplyWithForm(conv, website, cfg, text, lang) {
+/** Several messages (--- between them) with a form button on the last one: kind 'lead' (details form) or 'call' (call-time box). */
+export async function sendPartsWithForm(conv, website, cfg, text, { kind, lang, senderId, via = 'auto_reply' }) {
   const parts = replyParts(text);
   const last = parts.pop();
-  if (parts.length) await postReplyParts(conv, parts.join('\n---\n'), { sender_type: 'bot', sender_id: AUTO_REPLY_ID, sender_name: cfg.agent_name || 'Support team', via: 'auto_reply' });
-  return last ? sendWithForm(conv, website, cfg, { text: last, kind: 'lead', lang, senderId: AUTO_REPLY_ID }) : null;
+  if (parts.length) await postReplyParts(conv, parts.join('\n---\n'), { sender_type: 'bot', sender_id: senderId, sender_name: cfg.agent_name || 'Support team', via });
+  return last ? sendWithForm(conv, website, cfg, { text: last, kind, lang, senderId, via }) : null;
 }
+/** The automatic reply with a form on its last part: the details form, or the call-time box when wa_form_kind is 'call'. */
+export const sendReplyWithForm = (conv, website, cfg, text, lang) =>
+  sendPartsWithForm(conv, website, cfg, text, { kind: cfg.wa_form_kind === 'call' ? 'call' : 'lead', lang, senderId: AUTO_REPLY_ID });
 
 /** A submitted form in an incoming message: { kind, lang, conversationId, answers }, or null. */
 export function formReply(m) {

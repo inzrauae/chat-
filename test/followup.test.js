@@ -269,3 +269,51 @@ test('follow-up chain with the form on: 4 h after the form messages, then 2 h la
   const req = await waitFor(() => c.db('tasks').where({ conversation_id: a.id, created_by: 'call_request' }).first());
   assert.equal(req.title, 'හෙට 3ට meeting එකක් ගමු');
 });
+
+test('e-SMS flow: 4 messages at once, the last with a call-time box; follow-ups 2 h, 4 h (with a call-time box) and 8 h later, with the name', async () => {
+  fu.initCallRequests();
+  const t = await newTenant('EsmsFlow');
+  await subscribe(t, 'business');
+  const site = (await addWebsite(t, 'e-sms.lk')).body.website;
+  await t.api('post', '/whatsapp').send({ website_id: site.id, phone_number_id: '5550006665554', waba_id: '9876500011', access_token: 'tok', app_secret: SECRET });
+  const save = await t.api('put', `/websites/${site.id}/widget`).send({ auto_reply_on: true, wa_language_buttons: true, wa_form_on: true, wa_form_kind: 'call',
+    auto_reply_message_si: 'ආයුබෝවන් {name} 👋\n---\n✅ Sender ID\n---\n📦 packages\n---\n👉 register + free time එකක් type කරන්න',
+    followup_on: true, followup_hours: 2, followup_message_si: 'E1', followup2_minutes: 240, followup2_message_si: 'E2', followup2_call_form: true,
+    followup3_minutes: 480, followup3_message_si: 'Hello {name}, E3', followup_calls: true });
+  assert.equal(save.status, 200, JSON.stringify(save.body));
+  const start = new Date(); start.setUTCHours(1, 0, 0, 0); if (start < new Date()) start.setUTCDate(start.getUTCDate() + 1); // 06:30 in Sri Lanka
+  c.clock.reset(); c.clock.advance(start.getTime() - Date.now());
+  try {
+  const from = '94775550001'; const out = wa.testOutbox.length; const sent = () => wa.testOutbox.slice(out);
+  await post(delivery('5550006665554', { from, text: 'hi' }));
+  await waitFor(() => c.db('messages').where({ org_id: t.org.id, sender_type: 'bot' }).where('body', 'like', 'Please choose your language%').first());
+  await post(delivery('5550006665554', { from, text: 'සිංහල' }));
+  const form = await waitFor(() => sent().find((r) => r.body?.interactive?.type === 'flow'));
+  assert.equal(form.body.interactive.body.text, '👉 register + free time එකක් type කරන්න');
+  assert.ok(form.body.interactive.action.parameters.flow_token.startsWith('call:si:'));
+  assert.deepEqual(sent().map((r) => r.body?.text?.body).filter(Boolean), ['ආයුබෝවන් Nimal 👋', '✅ Sender ID', '📦 packages'], 'the first three, in order');
+  const cv = await c.db('conversations').where({ id: form.body.interactive.action.parameters.flow_token.split(':')[2] }).first();
+
+  // Follow-ups, on the app clock (the chat started at 06:30 in Sri Lanka, so every step falls in the day).
+  const FU = ['followup', 'followup2', 'followup3'];
+  const ours = async () => (await c.db('messages').where({ conversation_id: cv.id }).whereIn('sender_id', FU).orderBy('created_at')).map((m) => m.body);
+  const hours = async (h) => { c.clock.advance(h * 3600000); await fu.sendFollowUps(); };
+  await hours(1.9);
+  assert.deepEqual(await ours(), [], 'not before 2 hours');
+  await hours(0.2);
+  assert.deepEqual(await ours(), ['E1']);
+  await hours(4.1);
+  assert.equal((await ours())[1], 'E2\n\n[📝 Time එක දෙන්න]', 'step 2 with the call-time box');
+  assert.ok(sent().some((r) => r.body?.interactive?.type === 'flow' && r.body.interactive.body.text === 'E2'));
+  await hours(8.1);
+  assert.equal((await ours())[2], 'Hello Nimal, E3');
+
+  // The customer gives a time in the box: Need call, once.
+  const p = delivery('5550006665554', { from, text: 'x' }); const m = p.entry[0].changes[0].value.messages[0];
+  delete m.text; m.type = 'interactive'; m.interactive = { type: 'nfm_reply', nfm_reply: { name: 'flow', body: 'Sent', response_json: JSON.stringify({ flow_token: `call:si:${cv.id}`, call_time: 'අද 5ට' }) } };
+  await post(p);
+  const req = await waitFor(() => c.db('tasks').where({ conversation_id: cv.id, created_by: 'call_request' }).first());
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal((await c.db('tasks').where({ id: req.id }).first()).title, 'අද 5ට');
+  } finally { c.clock.reset(); }
+});

@@ -195,7 +195,8 @@ r.put(`${base}/websites/:id/widget`, requireRole('admin'), async (req, res) => {
     followup2_minutes: z.coerce.number().int().min(5).max(1200).optional(), followup3_minutes: z.coerce.number().int().min(5).max(1200).optional(),
     followup4_minutes: z.coerce.number().int().min(5).max(1200).optional(), followup_calls: z.boolean().optional(),
     ...Object.fromEntries(['followup2_message', 'followup3_message', 'followup4_message'].flatMap((k) => ['', '_si', '_ta'].map((l) => [`${k}${l}`, z.string().max(2000).optional()]))),
-    wa_form_on: z.boolean().optional(), ...Object.fromEntries(['form_after_message', 'form_call_message'].flatMap((k) => ['', '_si', '_ta'].map((l) => [`${k}${l}`, z.string().max(1000).optional()]))) }), req.body);
+    wa_form_on: z.boolean().optional(), wa_form_kind: z.enum(['lead', 'call']).optional(),
+    ...Object.fromEntries(['', '2', '3', '4'].map((n) => [`followup${n}_call_form`, z.boolean().optional()])), ...Object.fromEntries(['form_after_message', 'form_call_message'].flatMap((k) => ['', '_si', '_ta'].map((l) => [`${k}${l}`, z.string().max(1000).optional()]))) }), req.body);
   await db('websites').where({ id: w.id }).update({ widget_config: toJson({ ...fromJson(w.widget_config, {}), ...b }), updated_at: now() });
   await orgs.advanceOnboarding(req.org.id, 'widget', 5);
   res.json({ website: serializeWebsite(await db('websites').where({ id: w.id }).first()) });
