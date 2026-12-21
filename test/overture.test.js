@@ -49,6 +49,17 @@ test('lead finder: all free sources (Overture Maps + OpenStreetMap) in one searc
     { type: 'node', id: 1, tags: { name: 'Kandy Hardware', shop: 'hardware', phone: '081 222 3344' } }, // also in Overture: kept once
     { type: 'node', id: 2, tags: { name: 'Peradeniya Hardware', shop: 'hardware', email: 'p@phw.lk' } },
   ] }) });
+  const rb = await import('../src/services/rainbowpages.js'); rb.resetCache();
+  const rbUrls = [];
+  rb.http.fetch = async (url) => {
+    rbUrls.push(url); const u = new URL(url);
+    if (u.pathname.endsWith('/Public/Categories')) return { ok: true, status: 200, json: async () => ({ success: true, data: [{ slug: 'constructions', categories: [{ slug: 'hardware---retail', name: 'Hardware - Retail' }, { slug: 'hardware-tools-equipment', name: 'Hardware Tools Equipment' }, { slug: 'pharmacies', name: 'Pharmacies' }] }] }) };
+    return { ok: true, status: 200, json: async () => ({ success: true, data: { totalPages: 1, items: [
+      { id: 'rb1', slug: 'kandy-hardware', title: 'Kandy Hardware', address: 'No 5 Peradeniya Road Kandy', telephone: '0812223344', categorySlug: 'hardware---retail' }, // in Overture too: kept once
+      { id: 'rb2', slug: 'digana-tools', title: 'Digana Tools (Pvt) Ltd', address: 'Main Street Digana', telephone: '0812345678,0771234567', email: 'Sales@DiganaTools.lk', categorySlug: 'hardware---retail' },
+      { id: 'rb3', slug: 'colombo-hw', title: 'Colombo Hardware', address: 'Main Street Colombo 11', telephone: '0112345678', email: 'x@colombohw.lk', categorySlug: 'hardware---retail' }, // another district
+    ] } }) };
+  };
   const looked = [];
   lf.http.lookup = async (host) => { looked.push(host); if (host === 'hillpaints.lk') return { address: '203.0.113.9' }; throw new Error('ENOTFOUND'); };
   lf.http.get = async (url) => {
@@ -60,9 +71,14 @@ test('lead finder: all free sources (Overture Maps + OpenStreetMap) in one searc
   const s = await t.api('post', '/lead-finder/searches').send({ category: 'hardware', area: 'LK-21', source: 'all' });
   assert.equal(s.status, 201, JSON.stringify(s.body));
   await lf.runLeadFinderTick({ force: true }); // Overture
+  await lf.runLeadFinderTick({ force: true }); // Rainbow Pages
   await lf.runLeadFinderTick({ force: true }); // OpenStreetMap
+  assert.deepEqual(rbUrls.map((u) => new URL(u).searchParams.get('categorySlug')).filter(Boolean), ['hardware---retail'], 'suppliers to the trade are not read');
   let leads = (await t.api('get', '/lead-finder/leads')).body.items;
-  assert.deepEqual(leads.map((l) => `${l.name}/${l.source}`).sort(), ['Hill Paints/overture', 'Kandy Hardware/overture', 'Peradeniya Hardware/osm'], 'Colombo is another district; Kandy Hardware once');
+  assert.deepEqual(leads.map((l) => `${l.name}/${l.source}`).sort(), ['Digana Tools (Pvt) Ltd/rainbow', 'Hill Paints/overture', 'Kandy Hardware/overture', 'Peradeniya Hardware/osm'], 'Colombo is another district; Kandy Hardware once');
+  const dt = leads.find((l) => l.source === 'rainbow');
+  assert.equal(dt.phone, '0771234567, 0812345678', 'mobile first'); assert.equal(dt.city, 'Digana');
+  assert.deepEqual(dt.emails, [{ email: 'sales@diganatools.lk', found_on: 'https://rainbowpages.lk/business/digana-tools' }]);
   const hp = leads.find((l) => l.name === 'Hill Paints');
   assert.deepEqual(hp.socials, ['https://www.facebook.com/hillpaints']); assert.equal(hp.website, null);
   assert.match(leads.find((l) => l.name === 'Kandy Hardware').emails[0].found_on, /^https:\/\/explore\.overturemaps\.org\//);

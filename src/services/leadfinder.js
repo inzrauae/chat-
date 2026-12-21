@@ -10,6 +10,7 @@ import { audit } from '../lib/audit.js';
 import { config } from '../config.js';
 import { encryptSecret, decryptSecret, privateIp } from './email.js';
 import { searchOverture, syncOverture, syncState as overtureState, isSyncing as overtureSyncing } from './overture.js';
+import { step as rainbowStep } from './rainbowpages.js';
 
 /**
  * Lead finder: finds Sri Lankan businesses to offer IT solutions to.
@@ -19,7 +20,9 @@ import { searchOverture, syncOverture, syncState as overtureState, isSyncing as 
  *    email the business added to the map.
  *  - Overture Maps (free open data, see overture.js): a local copy of ~140,000 Sri Lankan businesses, many with an
  *    email, website, phone and Facebook page; searched by type, district and your own words.
- *  - "All free sources": Overture Maps and OpenStreetMap together, the same business found twice kept once.
+ *  - Rainbow Pages (rainbowpages.lk, Sri Lanka Telecom's directory, public listings API, see rainbowpages.js): ~63,000
+ *    businesses, many with the email, website and phone they registered there; read by category, 100 at a time.
+ *  - "All free sources": Overture Maps, Rainbow Pages and OpenStreetMap together, the same business found twice kept once.
  *  - Google Places API (New), with the workspace's own API key: the official way to search Google business profiles.
  * Each business's own website is then read (home page + its contact/about pages, robots.txt respected) for the
  * contact email the business publishes there. Only business contact details published by the business are kept,
@@ -54,7 +57,7 @@ export const CATEGORIES = {
   travel: { label: 'Travel agents & tours', google: 'travel agency', osm: [['shop', 'travel_agency'], ['office', 'travel_agent']] },
   offices: { label: 'Companies & offices', google: 'company', osm: [['office', 'company|it|accountant|lawyer|estate_agent|insurance|financial|logistics|consulting']] },
   industry: { label: 'Factories & manufacturers', google: 'manufacturer', osm: [['craft', '.'], ['man_made', 'works']] },
-  custom: { label: 'Your own words (Overture / Google)', google: '', osm: [] },
+  custom: { label: 'Your own words (Overture / Rainbow Pages / Google)', google: '', osm: [] },
 };
 export const AREAS = {
   LK: 'All Sri Lanka', 'LK-11': 'Colombo', 'LK-12': 'Gampaha', 'LK-13': 'Kalutara', 'LK-21': 'Kandy', 'LK-22': 'Matale', 'LK-23': 'Nuwara Eliya',
@@ -63,7 +66,7 @@ export const AREAS = {
   'LK-71': 'Anuradhapura', 'LK-72': 'Polonnaruwa', 'LK-81': 'Badulla', 'LK-82': 'Monaragala', 'LK-91': 'Ratnapura', 'LK-92': 'Kegalle',
 };
 const MAX_PER_SEARCH = 1000;
-export const SOURCES = { all: 'All free sources', overture: 'Overture Maps', osm: 'OpenStreetMap', google: 'Google' };
+export const SOURCES = { all: 'All free sources', overture: 'Overture Maps', rainbow: 'Rainbow Pages', osm: 'OpenStreetMap', google: 'Google' };
 
 // ------------------------------------------------------------------ helpers
 const clip = (s, n) => (s === undefined || s === null || s === '' ? null : String(s).trim().slice(0, n) || null);
@@ -188,7 +191,7 @@ export async function createSearch(orgId, { category, area, source, keyword }, a
   if (!SOURCES[source]) throw badRequest('Choose where to search.');
   if (source === 'google' && !(await googleKey(orgId))) throw badRequest('Add your Google Places API key first, or search OpenStreetMap (free).');
   if (source === 'google' && await googleUsage(orgId) >= FREE_LIMIT()) throw badRequest(LIMIT_WORDS());
-  if (category === 'custom' && (source === 'osm' || !String(keyword || '').trim())) throw badRequest('Write what to search for, e.g. "garment factory" (works with Overture Maps, All free sources and Google).');
+  if (category === 'custom' && (source === 'osm' || !String(keyword || '').trim())) throw badRequest('Write what to search for, e.g. "garment factory" (works with Overture Maps, Rainbow Pages, All free sources and Google).');
   if (['overture', 'all'].includes(source)) syncOverture().catch((e) => console.error('[lead finder] Overture', e.message)); // first time: copy the data in
   const dup = await db('lead_searches').where({ org_id: orgId, category, area, source, keyword: clip(keyword, 120) }).whereIn('status', ['running', 'paused']).first();
   if (dup) throw badRequest('This search is already running.');
@@ -254,6 +257,11 @@ async function saveLeads(s, items) {
 async function fetchStep(s) {
   const st = fromJson(s.state, {});
   if (s.source === 'overture' || s.source === 'all') return fetchFree(s, st);
+  if (s.source === 'rainbow') {
+    const r = await rainbowStep(s, st.rainbow);
+    const found = Number(s.found_count) + await saveLeads(s, r.items);
+    return db('lead_searches').where({ id: s.id }).update({ state: toJson({ fetched: r.done || found >= MAX_PER_SEARCH, rainbow: r.state }), found_count: found, last_error: null, updated_at: now() });
+  }
   let items = []; let next = null;
   if (s.source === 'osm') {
     let res;
@@ -284,9 +292,9 @@ async function fetchOsm(s) {
   if (!res.ok) throw new Error(`OpenStreetMap error ${res.status}`);
   return ((await res.json()).elements || []).map((el) => ({ ...fromOsm(el), source: 'osm' }));
 }
-/** Overture Maps, or all free sources: one source per step; a source that keeps failing is skipped, the others still count. */
+/** Overture Maps, or all free sources: one source per step (Rainbow Pages over several); a source that keeps failing is skipped, the others still count. */
 async function fetchFree(s, st) {
-  const parts = s.source === 'overture' ? ['overture'] : ['overture', ...(s.category === 'custom' ? [] : ['osm'])];
+  const parts = s.source === 'overture' ? ['overture'] : ['overture', 'rainbow', ...(s.category === 'custom' ? [] : ['osm'])];
   const done = st.done || []; const part = parts.find((p) => !done.includes(p));
   const finish = async (extra = {}) => {
     const d = [...done, part]; const found = Number(s.found_count) + (extra.added || 0);
@@ -302,6 +310,17 @@ async function fetchFree(s, st) {
       return;
     }
     return finish({ added: await saveLeads(s, await searchOverture(s, MAX_PER_SEARCH)) });
+  }
+  if (part === 'rainbow') {
+    let r;
+    try { r = await rainbowStep(s, st.rainbow); } catch (e) {
+      const fails = (st.rainbow_fails || 0) + 1;
+      if (fails >= 3) return finish({ note: `Rainbow Pages skipped: ${e.message}` });
+      return db('lead_searches').where({ id: s.id }).update({ state: toJson({ ...st, rainbow_fails: fails }), last_error: clip(e.message, 500), updated_at: now() });
+    }
+    const added = await saveLeads(s, r.items);
+    if (r.done || Number(s.found_count) + added >= MAX_PER_SEARCH) return finish({ added });
+    return db('lead_searches').where({ id: s.id }).update({ state: toJson({ ...st, rainbow: r.state }), found_count: Number(s.found_count) + added, last_error: null, updated_at: now() });
   }
   try { return await finish({ added: await saveLeads(s, await fetchOsm(s)) }); } catch (e) {
     const fails = (st.osm_fails || 0) + 1;
