@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { footerTransport } from '../lib/email-footer.js';
+import { footerTransport, footerFor } from '../lib/email-footer.js';
 import { config } from '../config.js';
 import { db, toJson, fromJson, now } from '../db/index.js';
 import { uuid } from '../lib/crypto.js';
@@ -392,11 +392,20 @@ export async function sendEmailReply(conversation, message) {
   const brand = c.display_name || (await db('organizations').where({ id: conversation.org_id }).first())?.name || c.email;
   const subjectBase = String(conversation.subject || 'Your message').replace(/^\s*(re|fw|fwd)\s*:\s*/i, '');
   const files = (message.attachments || []).map((a) => `📎 ${a.name || 'file'}: ${a.url?.startsWith('http') ? a.url : `${config.appUrl}${a.url || ''}`}`);
-  const text = [message.body, files.join('\n'), `--\n${agentName ? `${agentName}\n` : ''}${brand}`, lastIn ? quote(lastIn, visitor.name || visitor.email) : ''].filter(Boolean).join('\n\n');
+  // A mailbox with a designed footer (by its domain): the footer goes right under the reply, above the quoted email; mail apps
+  // fold the quote and everything after it, so a footer at the very end is hidden. Without one: the plain "--" signature.
+  const designed = footerFor(c.email);
+  const quoted = lastIn ? quote(lastIn, visitor.name || visitor.email) : '';
+  const text = [message.body, files.join('\n'), designed ? `${agentName}${designed.plain}`.trim() : `--\n${agentName ? `${agentName}\n` : ''}${brand}`, quoted].filter(Boolean).join('\n\n');
+  const h = (x) => String(x).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+  const html = designed ? `<div style="white-space:pre-wrap;font-family:Arial,Helvetica,sans-serif;font-size:14px">${h([message.body, files.join('\n')].filter(Boolean).join('\n\n'))}</div>`
+    + `${agentName ? `<p style="margin:16px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:14px">${h(agentName)}</p>` : ''}<div style="margin-top:16px;">${designed.footer}</div>`
+    + (lastIn ? `<div style="margin-top:20px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#555">On ${h(new Date(lastIn.created_at).toUTCString())}, ${h(visitor.name || visitor.email)} wrote:</div>`
+      + `<blockquote style="margin:6px 0 0;padding-left:12px;border-left:3px solid #ccc;color:#555;white-space:pre-wrap">${h(lastIn.body || '')}</blockquote>` : '') : undefined;
   const messageId = `<${uuid()}@${c.email.split('@')[1]}>`;
   const mail = {
     from: { name: brand, address: c.email }, to: visitor.name ? { name: visitor.name, address: visitor.email } : visitor.email,
-    subject: `Re: ${subjectBase}`, text, messageId,
+    subject: `Re: ${subjectBase}`, text, ...(html ? { html } : {}), messageId,
     inReplyTo: lastIn?.email_message_id || undefined, references: history.map((m) => m.email_message_id).slice(-20),
   };
   try {

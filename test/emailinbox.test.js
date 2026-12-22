@@ -132,3 +132,18 @@ test('email page: emails can be listed per mailbox, with each mailbox\'s open em
   assert.deepEqual(onlyB.body.conversations.map((x) => x.subject), ['Invoice']);
   assert.equal((await t.api('get', '/conversations?category=whatsapp&with_counts=1')).body.mailboxes, undefined, 'mailbox tabs only on the email list');
 });
+
+test('email reply from a mailbox with a designed footer: the footer is right under the reply, above the quoted email, once', async () => {
+  const t = await newTenant('Footer');
+  await subscribe(t, 'business');
+  const a = (await t.api('post', '/mailboxes').send({ email: 'contact@applantics.com', password: 'secret-pass' })).body;
+  const row = await c.db('integrations').where({ id: a.id }).first();
+  const m = await mb.ingestEmail(row, email({ from: 'jane@cust.example', name: 'Jane', subject: 'Price', text: 'What is the price?', messageId: '<ft1@c>' }));
+  mb.testOutbox.length = 0;
+  await t.api('post', `/conversations/${m.conversation_id}/messages`).send({ body: 'Hi Jane, it is Rs 10,000.' });
+  const sent = await waitFor(() => mb.testOutbox[0]);
+  const at = (s) => sent.html.indexOf(s);
+  assert.equal(sent.html.split('<!-- applantics.com-footer -->').length - 1, 1, 'one footer');
+  assert.ok(at('Rs 10,000') < at('applantics.com-footer') && at('applantics.com-footer') < at('wrote:'), 'reply, footer, then the quote');
+  assert.ok(sent.text.indexOf('contact@applantics.com |') < sent.text.indexOf('> What is the price?'));
+});

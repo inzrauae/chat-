@@ -29,12 +29,17 @@ const brands = {
   },
 };
 
+/** The designed footer for a sender address ({ marker, footer, plain }), or null when its domain has none. */
+export function footerFor(address) {
+  const domain = /^[^@\s]+@([^@\s]+)$/.exec(String(address || '').trim())?.[1]?.toLowerCase();
+  return Object.hasOwn(brands, domain) ? brands[domain] : null;
+}
+
 /** Apply to the actual From address, never recipient or display name. */
 export function addEmailFooter(mail) {
   const addresses = typeof mail.from === 'string' ? addressparser(mail.from) : [mail.from];
   if (addresses.length !== 1) return mail;
-  const domain = /^[^@\s]+@([^@\s]+)$/.exec(addresses[0]?.address || '')?.[1]?.toLowerCase();
-  const brand = Object.hasOwn(brands, domain) ? brands[domain] : null;
+  const brand = footerFor(addresses[0]?.address);
   if (!brand) return mail;
   if (typeof mail.html === 'string' && mail.html.includes(brand.marker)) return mail;
   const html = mail.html || `<div style="white-space:pre-wrap">${escape(mail.text)}</div>`;
