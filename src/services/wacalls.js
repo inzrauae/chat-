@@ -57,15 +57,21 @@ const statusOf = (c) => String(Array.isArray(c.status) ? c.status[0] : c.status 
 /** One call event from Meta's "calls" webhook (value.calls[]); `contacts` gives the caller's WhatsApp name. */
 export async function onCallWebhook(row, c, contacts = []) {
   if (!c?.id) return;
+  // Only the end of a call arrives (seen for calls answered on the phone): log it as a phone call.
+  if (c.event === 'terminate' && !(await db('wa_calls').where({ id: c.id }).first('id'))) await onCallWebhook(row, { ...c, event: 'connect', session: null }, contacts);
   if (c.event === 'connect') {
     if (c.direction && c.direction !== 'USER_INITIATED') return; // calls we make: not used yet
     if (await db('wa_calls').where({ id: c.id }).first('id')) return; // Meta retries deliveries
     const digits = String(c.from || '').replace(/\D/g, '');
     const name = String(contacts.find((x) => x.wa_id === c.from)?.profile?.name || contacts[0]?.profile?.name || '').trim().slice(0, 200) || null;
     const chat = digits ? await chatFor(row, `+${digits}`, name) : null;
+    // A number with calls turned on here rings in the dashboard. Any other number (e.g. shared with the WhatsApp Business app) rings
+    // on the phone as usual: the call is only logged (answered / missed) when Meta tells us how it ended.
+    const inDashboard = !!fromJson(row.config, {}).calls_on && !!c.session?.sdp;
     const call = { id: String(c.id).slice(0, 200), org_id: row.org_id, whatsapp_id: row.id, conversation_id: chat?.conv.id || null, visitor_id: chat?.visitor.id || null,
-      phone: digits ? `+${digits}` : null, name: name || chat?.visitor.name || null, direction: 'in', status: 'ringing', offer_sdp: c.session?.sdp || null, created_at: now(), updated_at: now() };
+      phone: digits ? `+${digits}` : null, name: name || chat?.visitor.name || null, direction: 'in', status: inDashboard ? 'ringing' : 'phone', offer_sdp: inDashboard ? c.session.sdp : null, created_at: now(), updated_at: now() };
     await db('wa_calls').insert(call);
+    if (!inDashboard) return;
     const site = await db('websites').where({ id: row.website_id }).first('name');
     emit(row.org_id, 'ringing', call, { website: site?.name || '', number: fromJson(row.config, {}).display_phone || '', offer_sdp: call.offer_sdp });
     return;
@@ -74,13 +80,15 @@ export async function onCallWebhook(row, c, contacts = []) {
   const call = await db('wa_calls').where({ id: c.id, org_id: row.org_id }).first();
   if (!call) return;
   const talked = ['connected', 'ended'].includes(call.status) || Number(c.duration) > 0;
+  const onPhone = call.status === 'phone' || (call.status === 'ended' && call.answered_name === 'the phone app');
   const status = talked ? 'ended' : statusOf(c) === 'FAILED' && call.status === 'answering' ? 'failed' : 'missed';
   const patch = { status, offer_sdp: null, ended_at: now(), duration: Number.isFinite(Number(c.duration)) ? Number(c.duration) : null, updated_at: now(),
+    ...(onPhone && talked ? { answered_name: 'the phone app' } : {}),
     ...(c.errors?.length ? { error: String(c.errors[0].message || c.errors[0].code).slice(0, 500) } : {}) };
   const wasFinal = ['ended', 'missed', 'failed'].includes(call.status);
   await db('wa_calls').where({ id: call.id }).update(patch);
   const done = { ...call, ...patch };
-  emit(row.org_id, 'ended', done);
+  if (!onPhone) emit(row.org_id, 'ended', done);
   if (!wasFinal) await logCall(done);
 }
 
@@ -88,7 +96,8 @@ export async function onCallWebhook(row, c, contacts = []) {
 async function logCall(call) {
   const conv = call.conversation_id ? await db('conversations').where({ id: call.conversation_id }).first() : null;
   if (!conv) return;
-  const body = call.status === 'ended' ? `📞 WhatsApp call${call.duration ? ` · ${mmss(call.duration)}` : ''}${call.answered_name ? ` · answered by ${call.answered_name}` : ''}`
+  const by = call.answered_name === 'the phone app' ? ' · answered on the phone' : call.answered_name ? ` · answered by ${call.answered_name}` : '';
+  const body = call.status === 'ended' ? `📞 WhatsApp call${call.duration ? ` · ${mmss(call.duration)}` : ''}${by}`
     : call.status === 'failed' ? `📞 WhatsApp call could not be connected${call.error ? ` (${call.error})` : ''}` : '📵 Missed WhatsApp call';
   await postMessage(conv, { sender_type: 'system', body });
   if (call.status !== 'ended') await upsertCallRequest(conv, { title: '📵 Missed WhatsApp call' }).catch((e) => console.error('[calls]', e.message));

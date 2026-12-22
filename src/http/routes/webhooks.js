@@ -29,8 +29,24 @@ r.get('/whatsapp', async (req, res) => {
   if (challenge === null) return res.status(403).send('Verify token does not match');
   res.type('text/plain').send(challenge);
 });
+/**
+ * What Meta sends besides messages (e.g. call events of a number shared with the WhatsApp Business app): only the kinds of
+ * fields and call events are logged, never message text or phone numbers, to see which events arrive.
+ */
+function logEventShape(raw) {
+  try {
+    for (const e of JSON.parse(raw.toString('utf8')).entry || []) for (const ch of e.changes || []) {
+      const v = ch.value || {};
+      const callStatuses = (v.statuses || []).filter((s) => s.type && s.type !== 'message');
+      if (['messages', 'smb_message_echoes'].includes(ch.field) && !v.calls && !callStatuses.length) continue;
+      const calls = (v.calls || []).map((c) => ({ event: c.event, direction: c.direction, status: c.status, session: !!c.session, duration: c.duration, keys: Object.keys(c).join(',') }));
+      console.log(`[whatsapp] webhook field "${ch.field}": ${JSON.stringify({ keys: Object.keys(v).join(','), calls, statuses: callStatuses.map((s) => ({ type: s.type, status: s.status })) })}`);
+    }
+  } catch { /* not JSON: handled below */ }
+}
 r.post('/whatsapp', express.raw({ type: '*/*', limit: '2mb' }), async (req, res) => {
   try {
+    if (Buffer.isBuffer(req.body)) logEventShape(req.body);
     const ok = await whatsappWebhook(Buffer.isBuffer(req.body) ? req.body : Buffer.from(''), req.get('x-hub-signature-256'));
     res.sendStatus(ok ? 200 : 403);
   } catch (e) { console.error('[whatsapp] webhook failed:', e.message); res.sendStatus(200); }

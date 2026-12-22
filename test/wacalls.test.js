@@ -98,6 +98,18 @@ test('whatsapp calls: a customer calls, the dashboard rings, the first agent ans
   await calls.sweepStaleCalls();
   assert.equal((await c.db('wa_calls').where({ id: 'wacid.4' }).first()).status, 'missed');
 
+  // A number shared with the WhatsApp Business app (calls not turned on here): calls ring on the phone; the dashboard only logs them.
+  await t.api('put', `/whatsapp/${num.id}/calling`).send({ on: false });
+  const before = events.length;
+  await post(callEvent({ id: 'wacid.5', event: 'connect', session: { sdp_type: 'offer', sdp: OFFER } }));
+  assert.equal(events.length, before, 'does not ring in the dashboard');
+  assert.equal((await t.api('post', '/wa-calls/wacid.5/answer').send({ sdp: ANSWER })).status, 409);
+  await post(callEvent({ id: 'wacid.5', event: 'terminate', status: 'COMPLETED', duration: 75 }));
+  assert.ok(await c.db('messages').where({ conversation_id: conv.id, body: '📞 WhatsApp call · 1 min 15 s · answered on the phone' }).first());
+  await post(callEvent({ id: 'wacid.6', event: 'terminate', status: 'COMPLETED' })); // only the end arrives, nobody answered
+  assert.equal((await c.db('wa_calls').where({ id: 'wacid.6' }).first()).status, 'missed');
+  assert.equal((await c.db('messages').where({ conversation_id: conv.id, body: '📵 Missed WhatsApp call' })).length, 3, 'wacid.2, the stale wacid.4 and wacid.6');
+
   // Other workspaces cannot see or answer these calls.
   const other = await newTenant('Other');
   assert.deepEqual((await other.api('get', '/wa-calls/ringing')).body.calls, []);
