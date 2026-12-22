@@ -1,3 +1,4 @@
+import { pagesOfContacts, contactsUsingWords } from './interests.js';
 import { config } from '../config.js';
 import { db, toJson, fromJson, now } from '../db/index.js';
 import { uuid } from '../lib/crypto.js';
@@ -98,7 +99,8 @@ export async function createTemplate(orgId, input, actor) {
 export function normalizeAudience(a = {}) {
   const list = (v, max = 50) => [...new Set((Array.isArray(v) ? v : []).map((x) => String(x).trim()).filter(Boolean))].slice(0, max);
   const websiteIds = list([...(a.website_ids || []), ...(a.website_id ? [a.website_id] : [])]);
-  return { website_ids: websiteIds, stages: list(a.stages, 10), sources: list(a.sources, 20), tags: list(a.tags, 20), exclude: list(a.exclude, 20000) };
+  return { website_ids: websiteIds, stages: list(a.stages, 10), sources: list(a.sources, 20), tags: list(a.tags, 20), exclude: list(a.exclude, 20000),
+    pages: list(a.pages, 50), words: list(a.words, 20) };
 }
 
 /** CRM contacts with a WhatsApp number who have not opted out, matching the filters. One entry per number. */
@@ -113,13 +115,19 @@ export async function buildAudience(orgId, audience = {}) {
   const blocked = new Set((await db('contacts').where({ org_id: orgId, wa_opt_out: true }).select('phone')).map((r) => waDigits(r.phone)).filter(Boolean));
   const tags = a.tags.map((t) => t.toLowerCase());
   const exclude = new Set(a.exclude);
+  // Interest: pages they opened (any of the picked pages) or words they used (in their messages or pages). Both picked = either.
+  const pagesOf = await pagesOfContacts(orgId);
+  const saidWords = a.words.length ? await contactsUsingWords(orgId, a.words) : null;
+  const wantPages = new Set(a.pages);
+  const interested = (id) => (!wantPages.size && !saidWords) || (wantPages.size && (pagesOf.get(id) || []).some((p) => wantPages.has(p))) || (saidWords && saidWords.has(id));
   const out = new Map();
   for (const r of rows) {
     if (r.wa_opt_out || exclude.has(r.id)) continue;
     if (tags.length && !fromJson(r.tags, []).some((t) => tags.includes(String(t).toLowerCase()))) continue;
+    if (!interested(r.id)) continue;
     const phone = waDigits(r.phone);
     if (!phone || blocked.has(phone) || out.has(phone)) continue;
-    out.set(phone, { contact_id: r.id, phone, name: r.name || null, website_id: r.website_id || null, stage: r.stage || 'new', source: r.source || 'direct' });
+    out.set(phone, { contact_id: r.id, phone, name: r.name || null, website_id: r.website_id || null, stage: r.stage || 'new', source: r.source || 'direct', pages: pagesOf.get(r.id) || [] });
   }
   return [...out.values()];
 }

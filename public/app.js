@@ -430,7 +430,7 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
     shell(`<div class="inbox ${id ? 'has-conv' : ''}" id="inbox"><div class="clist-wrap"><div class="clist-head">
 <div class="search">${ic('search', 15)}<input id="q" placeholder="${S.view === 'email' ? 'Search emails by name, address or subject' : 'Search by name, email or phone'}"></div>
 <div class="cats" id="cats"${S.view === 'email' ? ' style="display:none"' : ''}>${INBOX_CATS.map(([v, icon, l]) => `<button type="button" data-c="${v}" class="${v}"${v === 'social' ? ' hidden' : ''}>${icon ? ic(icon, 14) : ''}<span>${l}</span><i></i></button>`).join('')}</div>
-<div class="cats mboxes" id="mboxes" hidden></div>
+<label class="mbox-pick" id="mboxes" hidden>${ic('mail', 15)}<select id="mbox-sel" aria-label="Mailbox"></select></label>
 <div class="chips" id="flt">${[['open', 'Open'], ['mine', 'Mine'], ['unassigned', 'Unassigned'], ['pending', 'Pending'], ['closed', 'Resolved'], ['', 'All']].map(([v, l]) => `<button type="button" data-v="${v}">${l}</button>`).join('')}<button type="button" id="relf" class="rel-chip" hidden title="Emails whose subject or message has one of the website's keywords (Websites & widget → widget settings)">⭐ Related only</button></div></div>
 <div class="clist" id="clist"></div></div>
 <div class="chat" id="chat"><div class="chat-empty">${ic('chat', 34)}<b>Select a conversation</b><span>Choose a chat from the list to read and reply.</span></div></div><div class="panel-side" id="pside"></div></div>`, { flush: true });
@@ -472,9 +472,10 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
     if (mb) { const list = category === 'email' && mailboxes ? mailboxes : [];
       if (box && mailboxes && !list.some((m) => m.id === box)) { localStorage.removeItem('al_mail_box'); return loadList(); } // that mailbox was removed
       mb.hidden = list.length < 2;
-      mb.innerHTML = [['', 'All mailboxes', list.reduce((n, m) => n + m.open, 0), ''], ...list.map((m) => [m.id, m.email, m.open, m.display_name ? `${m.display_name} <${m.email}>` : m.email])]
-        .map(([v, l, n, t]) => `<button type="button" data-mb="${esc(v)}" class="${v === box ? 'on' : ''}"${t ? ` title="${esc(t)}"` : ''}>${v ? ic('mail', 14) : ic('inbox', 14)}<span>${esc(l)}</span><i>${n || ''}</i></button>`).join('');
-      mb.querySelectorAll('[data-mb]').forEach((b) => b.onclick = () => { if (b.dataset.mb) localStorage.setItem('al_mail_box', b.dataset.mb); else localStorage.removeItem('al_mail_box'); refreshList(); }); }
+      const sel = mb.querySelector('select');
+      sel.innerHTML = [['', 'All mailboxes', list.reduce((n, m) => n + m.open, 0)], ...list.map((m) => [m.id, m.email, m.open])]
+        .map(([v, l, n]) => `<option value="${esc(v)}"${v === box ? ' selected' : ''}>${esc(l)}${n ? ` (${num(n)})` : ''}</option>`).join('');
+      sel.onchange = () => { if (sel.value) localStorage.setItem('al_mail_box', sel.value); else localStorage.removeItem('al_mail_box'); refreshList(); }; }
     if (counts) document.querySelectorAll('#cats button').forEach((b) => { const n = counts[b.dataset.c] || 0; b.querySelector('i').textContent = n || '';
       if (b.dataset.c === 'social') b.hidden = !n && category !== 'social'; });
     const statusTag = { open: ['info', 'Open'], pending: ['warn', 'Pending'], closed: ['ok', 'Resolved'] };
@@ -1197,6 +1198,7 @@ ${table([['Name', 'name'], ['Description', 'description'], ['Members', (d) => t.
     const stageL = Object.fromEntries(STAGES);
     const parts = [[...(a.website_ids || []), ...(a.website_id ? [a.website_id] : [])].map((id) => siteNames[id] || 'a website').join(', '),
       (a.stages || []).map((s) => stageL[s] || s).join(', '), (a.sources || []).map((s) => SRC[s] || s).join(', '),
+      (a.pages || []).length ? `visited ${a.pages.map((pg) => pg.replace(/^[^/]+/, '') || '/').join(', ')}` : '', (a.words || []).length ? `asked about ${a.words.join(', ')}` : '',
       (a.tags || []).length ? `tagged ${a.tags.join(', ')}` : '', (a.exclude || []).length ? `${a.exclude.length} left out` : ''].filter(Boolean);
     return parts.length ? parts.join(' · ') : 'All contacts with WhatsApp';
   };
@@ -1297,6 +1299,8 @@ ${sites.map(([k, l]) => `<tr><th>${esc(l)}</th>${STAGES.map(([s]) => cell(k, s))
 <div class="aud-row"><span>Website</span><div class="aud-chips" data-k="website_ids">${sites.filter(([v]) => v).map(([v, l]) => `<button type="button" data-v="${esc(v)}">${esc(l)}</button>`).join('')}</div></div>
 <div class="aud-row"><span>Lead stage</span><div class="aud-chips" data-k="stages">${STAGES.map(([v, l]) => `<button type="button" data-v="${v}">${esc(l)}</button>`).join('')}</div></div>
 <div class="aud-row"><span>Came from</span><div class="aud-chips" data-k="sources">${Object.entries(SRC).map(([v, l]) => `<button type="button" data-v="${v}"><i class="src-dot src-${v}"></i>${esc(l)}</button>`).join('')}</div></div>
+<div class="aud-row"><span>Pages they visited</span><div class="aud-chips" data-k="pages" id="nc-pages"><span class="muted small">Loading…</span></div></div>
+<label>Asked about <span class="muted small" style="font-weight:400">(optional, comma separated: words in their messages or in the pages they opened)</span><input name="words" placeholder="restaurant, pharmacy, salon"></label>
 <label>Tags <span class="muted small" style="font-weight:400">(optional, comma separated)</span><input name="tags" placeholder="pos customers, vip"></label>
 <p class="small" id="nc-count">Counting contacts…</p>
 <details id="nc-list" hidden><summary>See the numbers and untick anyone you don't want to message</summary><div class="aud-tools"><button type="button" class="btn ghost sm" data-tick="all">Tick all</button><button type="button" class="btn ghost sm" data-tick="none">Untick all</button></div><div class="aud-list"></div></details></fieldset>
@@ -1323,8 +1327,16 @@ ${sites.map(([k, l]) => `<tr><th>${esc(l)}</th>${STAGES.map(([s]) => cell(k, s))
       };
       // Audience: filter chips (none picked = all), then a list of the matching numbers that can be unticked one by one.
       const picked = (k) => [...body.querySelectorAll(`.aud-chips[data-k="${k}"] button.on`)].map((b) => b.dataset.v);
-      const filters = () => ({ website_ids: picked('website_ids'), stages: picked('stages'), sources: picked('sources'), tags: f.tags.value.split(',').map((x) => x.trim()).filter(Boolean) });
+      const words = () => f.words.value.split(',').map((x) => x.trim()).filter((x) => x.length >= 2);
+      const filters = () => ({ website_ids: picked('website_ids'), stages: picked('stages'), sources: picked('sources'), pages: picked('pages'), words: words(), tags: f.tags.value.split(',').map((x) => x.trim()).filter(Boolean) });
       const excluded = new Set(preset.exclude || []); let people = [];
+      // Pages they visited: one button per page the contacts opened (most visited first), drawn from everyone with the tags.
+      const pageLabel = (pg) => { const t = String(pg.title || '').split(/\s+[|–—-]\s+/)[0].trim(); const path = pg.page.replace(/^[^/]+/, '') || '/';
+        return t && t.length <= 60 ? t : path.length > 50 ? `…${path.slice(-48)}` : path; };
+      const drawPages = (pages) => { const box = body.querySelector('#nc-pages'); const on = new Set(picked('pages'));
+        box.innerHTML = pages.length ? pages.map((pg) => `<button type="button" data-v="${esc(pg.page)}" title="${esc(pg.page)}${pg.title ? ` · ${esc(pg.title)}` : ''}" class="${on.has(pg.page) ? 'on' : ''}">${esc(pageLabel(pg))}</button>`).join('')
+          : '<span class="muted small">None of these contacts has opened a page on your websites yet (only customers who chatted on a website have page visits).</span>';
+        box.querySelectorAll('button').forEach((b) => b.onclick = () => { b.classList.toggle('on'); b.setAttribute('aria-pressed', b.classList.contains('on')); count(); }); };
       for (const [k, v] of [['website_ids', preset.site], ['stages', preset.stage]]) if (v) body.querySelectorAll(`.aud-chips[data-k="${k}"] button`).forEach((b) => { if (b.dataset.v === v) { b.classList.add('on'); b.setAttribute('aria-pressed', 'true'); } });
       const STAGE_L = Object.fromEntries(STAGES);
       const showCount = () => {
@@ -1345,8 +1357,8 @@ ${sites.map(([k, l]) => `<tr><th>${esc(l)}</th>${STAGES.map(([s]) => cell(k, s))
         const sel = Object.fromEntries(Object.keys(FIELD).map((k) => [k, picked(k)]));
         const fits = (p, skip) => Object.entries(FIELD).every(([k, fld]) => k === skip || !sel[k].length || sel[k].includes(p[fld] || ''));
         body.querySelectorAll('.aud-chips[data-k] button').forEach((b) => {
-          const k = b.closest('.aud-chips').dataset.k; if (!FIELD[k]) return;
-          const n = pool.filter((p) => (p[FIELD[k]] || '') === b.dataset.v && fits(p, k)).length;
+          const k = b.closest('.aud-chips').dataset.k; if (!FIELD[k] && k !== 'pages') return;
+          const n = k === 'pages' ? pool.filter((p) => (p.pages || []).includes(b.dataset.v) && fits(p)).length : pool.filter((p) => (p[FIELD[k]] || '') === b.dataset.v && fits(p, k)).length;
           let c = b.querySelector('.cnt'); if (!c) { c = document.createElement('b'); c.className = 'cnt'; b.append(c); }
           c.textContent = num(n); b.classList.toggle('zero', !n && !b.classList.contains('on'));
         });
@@ -1356,11 +1368,11 @@ ${sites.map(([k, l]) => `<tr><th>${esc(l)}</th>${STAGES.map(([s]) => cell(k, s))
         const [r, all] = await Promise.all([api(O('/wa-campaigns/audience'), { method: 'POST', body: filters() }).catch(() => null),
           key === poolTags ? null : api(O('/wa-campaigns/audience'), { method: 'POST', body: { tags } }).catch(() => null)]);
         if (!r || !body.querySelector('#nc-count')) return;
-        if (all) { pool = all.people || []; poolTags = key; }
+        if (all) { pool = all.people || []; poolTags = key; drawPages(all.pages || []); }
         people = r.people || []; drawList(); drawChipCounts();
       }, 300); };
       body.querySelectorAll('.aud-chips button').forEach((b) => b.onclick = () => { b.classList.toggle('on'); b.setAttribute('aria-pressed', b.classList.contains('on')); count(); });
-      f.integration_id.onchange = loadTpls; f.tpl.onchange = drawVars; f.tags.oninput = count;
+      f.integration_id.onchange = loadTpls; f.tpl.onchange = drawVars; f.tags.oninput = count; f.words.oninput = count;
       f.send.onchange = () => { body.querySelector('#nc-when').hidden = f.send.value !== 'schedule'; };
       loadTpls(); count();
       f.onsubmit = async (e) => {

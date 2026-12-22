@@ -1,4 +1,5 @@
 import { Server } from 'socket.io';
+import { recordPage } from '../services/interests.js';
 import { db, now } from '../db/index.js';
 import { config } from '../config.js';
 import { bus } from '../lib/bus.js';
@@ -76,6 +77,7 @@ export async function attachRealtime(httpServer) {
       if (!(await hit(`vpage:${visitor.id}`, 60)).ok) return;
       const url = String(p.url || '').slice(0, 1000); const title = String(p.title || '').slice(0, 300);
       await db('visitors').where({ id: visitor.id }).update({ current_url: url, current_title: title, page_views: db.raw('page_views + 1'), last_seen_at: now() });
+      if (visitor.source !== 'bot') recordPage(visitor, url, title).catch(() => {}); // pages they looked at, for campaign audiences
       if (socket.data.tracked) {
         presence.visitorUpdate(website.id, visitor.id, { url, title });
         agent.to(`org:${website.org_id}`).emit('visitor:page', { visitor_id: visitor.id, url, title });

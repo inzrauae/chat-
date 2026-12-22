@@ -24,6 +24,7 @@ import * as emailSvc from '../../services/email.js';
 import { hit } from '../../services/ratelimit.js';
 import * as webpush from '../../services/webpush.js';
 import * as mailboxes from '../../services/emailinbox.js';
+import * as interests from '../../services/interests.js';
 import * as adconv from '../../services/adconversions.js';
 import * as meet from '../../services/googlemeet.js';
 import * as erp from '../../services/erp.js';
@@ -855,6 +856,7 @@ const campaignSchema = z.object({
   tags: z.array(z.string().max(50)).max(20).optional(), website_id: z.string().max(36).optional().nullable(),
   website_ids: z.array(z.string().max(36)).max(50).optional(), stages: z.array(z.string().max(20)).max(10).optional(),
   sources: z.array(z.string().max(20)).max(20).optional(), exclude: z.array(z.string().max(36)).max(20000).optional(),
+  pages: z.array(z.string().max(500)).max(50).optional(), words: z.array(z.string().max(60)).max(20).optional(),
   send: z.enum(['now', 'schedule', 'draft']).optional(), scheduled_at: z.string().max(40).optional().nullable(), consent: z.boolean().optional(),
 });
 const templateSchema = z.object({
@@ -868,12 +870,18 @@ r.get(`${base}/wa-campaigns/:id`, requireRole('manager'), async (req, res) => re
 r.post(`${base}/wa-campaigns`, requireRole('manager'), requireFeature('whatsapp'), async (req, res) => res.status(201).json(await wacampaigns.createCampaign(req.org.id, validate(campaignSchema, req.body), req.user)));
 r.post(`${base}/wa-campaigns/audience`, requireRole('manager'), async (req, res) => {
   const b = validate(z.object({ tags: z.array(z.string().max(50)).max(20).optional(), website_id: z.string().max(36).optional().nullable(),
-    website_ids: z.array(z.string().max(36)).max(50).optional(), stages: z.array(z.string().max(20)).max(10).optional(), sources: z.array(z.string().max(20)).max(20).optional() }), req.body);
+    website_ids: z.array(z.string().max(36)).max(50).optional(), stages: z.array(z.string().max(20)).max(10).optional(), sources: z.array(z.string().max(20)).max(20).optional(),
+    pages: z.array(z.string().max(500)).max(50).optional(), words: z.array(z.string().max(60)).max(20).optional() }), req.body);
   // Everyone matching the filters (before any unticking), so the list can be reviewed before the campaign is created.
   const people = await wacampaigns.buildAudience(req.org.id, b);
+  // Pages these people opened, most common first, for the "Pages they visited" buttons.
+  const pageN = {}; for (const p of people) for (const pg of p.pages) pageN[pg] = (pageN[pg] || 0) + 1;
+  const top = Object.entries(pageN).sort((x, y) => y[1] - x[1]).slice(0, 40).map(([pg]) => pg);
+  const titles = await interests.pageTitles(req.org.id, top);
   const sites = Object.fromEntries((await db('websites').where({ org_id: req.org.id }).select('id', 'name')).map((w) => [w.id, w.name]));
   res.json({ count: people.length, sample: people.slice(0, 5).map((p) => ({ name: p.name, phone: `+${p.phone}` })),
-    people: people.slice(0, 5000).map((p) => ({ id: p.contact_id, name: p.name, phone: `+${p.phone}`, website_id: sites[p.website_id] ? p.website_id : null, website: sites[p.website_id] || null, stage: p.stage, source: p.source })) });
+    people: people.slice(0, 5000).map((p) => ({ id: p.contact_id, name: p.name, phone: `+${p.phone}`, website_id: sites[p.website_id] ? p.website_id : null, website: sites[p.website_id] || null, stage: p.stage, source: p.source, pages: p.pages.filter((pg) => pageN[pg]) })),
+    pages: top.map((pg) => ({ page: pg, title: titles[pg] || null, count: pageN[pg] })) });
 });
 r.post(`${base}/wa-campaigns/:id/:action(start|pause|resume|cancel)`, requireRole('manager'), requireFeature('whatsapp'), async (req, res) => {
   res.json(req.params.action === 'start' ? await wacampaigns.startCampaign(req.org.id, req.params.id) : await wacampaigns.setCampaignState(req.org.id, req.params.id, req.params.action));

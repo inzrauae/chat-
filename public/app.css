@@ -492,9 +492,7 @@ fieldset.aud>p{margin:0 0 8px}
 .cats button i{font-style:normal;font-size:11px;font-weight:700;min-width:16px;padding:0 5px;border-radius:999px;background:var(--line);color:var(--ink-2);line-height:16px;text-align:center}.cats button i:empty{display:none}
 .cats button.whatsapp.on{color:#16a34a;border-bottom-color:#16a34a}.cats button.whatsapp svg{color:#16a34a}
 .clist-head .cats{flex-wrap:wrap;overflow:visible}.clist-head .chips{flex-wrap:wrap;overflow:visible;gap:6px}.clist-head .chips button{padding-left:10px;padding-right:10px}
-.cats.mboxes{flex-wrap:wrap;gap:6px;border-bottom:0;margin:2px 0 0;padding:0}.cats.mboxes[hidden]{display:none}
-.cats.mboxes button{border:1px solid var(--line);border-radius:999px;padding:4px 10px;margin:0;font-weight:600;background:var(--surface)}.cats.mboxes button span{max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cats.mboxes button.on{color:#2563eb;border-color:#2563eb;background:color-mix(in srgb,#2563eb 8%,var(--surface))}
+.mbox-pick{display:flex;align-items:center;gap:8px;margin:0;color:var(--muted)}.mbox-pick[hidden]{display:none}.mbox-pick select{flex:1;min-width:0;margin:0;padding:7px 10px;font-size:13px;font-weight:600}
 .cats button.email.on{color:#2563eb;border-bottom-color:#2563eb}.cats button.social svg{color:#1877f2}
 .cats button[hidden]{display:none}
 .cats{gap:0;justify-content:space-between;padding:0 8px}.cats button{gap:4px;padding:7px 5px 9px;font-size:12px}.cats button svg{width:13px;height:13px}
