@@ -339,6 +339,7 @@ r.get(`${base}/conversations`, async (req, res) => {
   const catFilter = (x, cat) => (cat === 'website' ? x.whereNotIn('c.channel', NOT_WEBSITE) : cat === 'social' ? x.whereIn('c.channel', SOCIAL)
     : ['whatsapp', 'email'].includes(cat) ? x.where('c.channel', cat) : x);
   catFilter(q, String(req.query.category || ''));
+  if (req.query.mailbox_id) q.where('c.mailbox_id', String(req.query.mailbox_id)); // Email page: one connected mailbox
   if (req.query.assigned === 'me') q.where('c.assigned_user_id', req.user.id);
   if (req.query.assigned === 'unassigned') q.whereNull('c.assigned_user_id');
   if (req.query.q) q.where((x) => x.where('c.subject', 'like', `%${req.query.q}%`).orWhere('v.email', 'like', `%${req.query.q}%`).orWhere('v.name', 'like', `%${req.query.q}%`).orWhere('v.phone', 'like', `%${req.query.q}%`));
@@ -361,7 +362,14 @@ r.get(`${base}/conversations`, async (req, res) => {
     counts = { all: 0, website: 0, whatsapp: 0, email: 0, social: 0 };
     for (const { channel, n } of byCh) { const k = SOCIAL.includes(channel) ? 'social' : ['whatsapp', 'email'].includes(channel) ? channel : 'website'; counts[k] += Number(n); counts.all += Number(n); }
   }
-  res.json({ conversations: rows.map((c) => ({ ...c, tags: fromJson(c.tags, []), bot_active: !!c.bot_active })), counts });
+  // Email page: the connected mailboxes, each with its open emails, for the mailbox tabs.
+  let mailboxList;
+  if (req.query.with_counts && req.query.category === 'email') {
+    const open = Object.fromEntries((await chat.conversationScope(db('conversations as c'), req.org.id, { ...req.member, user_id: req.user.id })
+      .where({ 'c.status': 'open', 'c.channel': 'email' }).whereNotNull('c.mailbox_id').groupBy('c.mailbox_id').select('c.mailbox_id').count({ n: '*' })).map((r) => [r.mailbox_id, Number(r.n)]));
+    mailboxList = (await mailboxes.listMailboxes(req.org.id)).map((m) => ({ id: m.id, email: m.email, display_name: m.display_name || null, open: open[m.id] || 0 }));
+  }
+  res.json({ conversations: rows.map((c) => ({ ...c, tags: fromJson(c.tags, []), bot_active: !!c.bot_active })), counts, mailboxes: mailboxList });
 });
 r.get(`${base}/conversations/:id`, async (req, res) => {
   const c = await chat.getConversationFor(req.org.id, { ...req.member, user_id: req.user.id }, req.params.id);

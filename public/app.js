@@ -429,7 +429,8 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
   views.inbox = async (id) => {
     shell(`<div class="inbox ${id ? 'has-conv' : ''}" id="inbox"><div class="clist-wrap"><div class="clist-head">
 <div class="search">${ic('search', 15)}<input id="q" placeholder="${S.view === 'email' ? 'Search emails by name, address or subject' : 'Search by name, email or phone'}"></div>
-<div class="cats" id="cats">${INBOX_CATS.map(([v, icon, l]) => `<button type="button" data-c="${v}" class="${v}"${v === 'social' ? ' hidden' : ''}>${icon ? ic(icon, 14) : ''}<span>${l}</span><i></i></button>`).join('')}</div>
+<div class="cats" id="cats"${S.view === 'email' ? ' style="display:none"' : ''}>${INBOX_CATS.map(([v, icon, l]) => `<button type="button" data-c="${v}" class="${v}"${v === 'social' ? ' hidden' : ''}>${icon ? ic(icon, 14) : ''}<span>${l}</span><i></i></button>`).join('')}</div>
+<div class="cats mboxes" id="mboxes" hidden></div>
 <div class="chips" id="flt">${[['open', 'Open'], ['mine', 'Mine'], ['unassigned', 'Unassigned'], ['pending', 'Pending'], ['closed', 'Resolved'], ['', 'All']].map(([v, l]) => `<button type="button" data-v="${v}">${l}</button>`).join('')}<button type="button" id="relf" class="rel-chip" hidden title="Emails whose subject or message has one of the website's keywords (Websites & widget → widget settings)">⭐ Related only</button></div></div>
 <div class="clist" id="clist"></div></div>
 <div class="chat" id="chat"><div class="chat-empty">${ic('chat', 34)}<b>Select a conversation</b><span>Choose a chat from the list to read and reply.</span></div></div><div class="panel-side" id="pside"></div></div>`, { flush: true });
@@ -464,7 +465,16 @@ ${d.team.map((t) => `<div>${avatar(t.name, { img: t.avatar_url, online: t.channe
     const category = S.view === 'email' ? 'email' : listCat; if (category !== 'all') qs.set('category', category); qs.set('with_counts', '1');
     const q =document.getElementById('q')?.value; if (q) qs.set('q', q);
     const relOnly = category === 'email' && localStorage.getItem('al_mail_related') === '1'; if (relOnly) qs.set('related', '1');
-    const { conversations, counts } = await api(O(`/conversations?${qs}`));
+    const box = category === 'email' ? localStorage.getItem('al_mail_box') || '' : ''; if (box) qs.set('mailbox_id', box);
+    const { conversations, counts, mailboxes } = await api(O(`/conversations?${qs}`));
+    // Email: one tab per connected mailbox (All mailboxes · sales@… · info@…), with its open emails.
+    const mb = document.getElementById('mboxes');
+    if (mb) { const list = category === 'email' && mailboxes ? mailboxes : [];
+      if (box && mailboxes && !list.some((m) => m.id === box)) { localStorage.removeItem('al_mail_box'); return loadList(); } // that mailbox was removed
+      mb.hidden = list.length < 2;
+      mb.innerHTML = [['', 'All mailboxes', list.reduce((n, m) => n + m.open, 0), ''], ...list.map((m) => [m.id, m.email, m.open, m.display_name ? `${m.display_name} <${m.email}>` : m.email])]
+        .map(([v, l, n, t]) => `<button type="button" data-mb="${esc(v)}" class="${v === box ? 'on' : ''}"${t ? ` title="${esc(t)}"` : ''}>${v ? ic('mail', 14) : ic('inbox', 14)}<span>${esc(l)}</span><i>${n || ''}</i></button>`).join('');
+      mb.querySelectorAll('[data-mb]').forEach((b) => b.onclick = () => { if (b.dataset.mb) localStorage.setItem('al_mail_box', b.dataset.mb); else localStorage.removeItem('al_mail_box'); refreshList(); }); }
     if (counts) document.querySelectorAll('#cats button').forEach((b) => { const n = counts[b.dataset.c] || 0; b.querySelector('i').textContent = n || '';
       if (b.dataset.c === 'social') b.hidden = !n && category !== 'social'; });
     const statusTag = { open: ['info', 'Open'], pending: ['warn', 'Pending'], closed: ['ok', 'Resolved'] };

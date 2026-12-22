@@ -115,3 +115,20 @@ test('email inbox: emails have their own list and never appear in the website-ch
   assert.ok(inbox.includes(web.id) && !inbox.includes(m.conversation_id), 'Inbox: website chats only');
   assert.deepEqual(emails, [m.conversation_id], 'Email tab: emails only');
 });
+
+test('email page: emails can be listed per mailbox, with each mailbox\'s open emails on its tab', async () => {
+  const t = await newTenant('Boxes');
+  await subscribe(t, 'business');
+  const a = (await t.api('post', '/mailboxes').send({ email: 'sales@boxes.example', password: 'secret-pass' })).body;
+  const b = (await t.api('post', '/mailboxes').send({ email: 'info@boxes.example', password: 'secret-pass', display_name: 'Info' })).body;
+  const ia = await c.db('integrations').where({ id: a.id }).first(); const ib = await c.db('integrations').where({ id: b.id }).first();
+  await mb.ingestEmail(ia, email({ from: 'one@cust.example', subject: 'Price', text: 'Price?', messageId: '<bx1@c>' }));
+  await mb.ingestEmail(ia, email({ from: 'two@cust.example', subject: 'Demo', text: 'Demo?', messageId: '<bx2@c>' }));
+  await mb.ingestEmail(ib, email({ from: 'three@cust.example', subject: 'Invoice', text: 'Invoice?', messageId: '<bx3@c>' }));
+  const all = await t.api('get', '/conversations?category=email&with_counts=1');
+  assert.equal(all.body.conversations.length, 3);
+  assert.deepEqual(all.body.mailboxes.map((m) => [m.email, m.open, m.display_name]), [['sales@boxes.example', 2, null], ['info@boxes.example', 1, 'Info']]);
+  const onlyB = await t.api('get', `/conversations?category=email&with_counts=1&mailbox_id=${b.id}`);
+  assert.deepEqual(onlyB.body.conversations.map((x) => x.subject), ['Invoice']);
+  assert.equal((await t.api('get', '/conversations?category=whatsapp&with_counts=1')).body.mailboxes, undefined, 'mailbox tabs only on the email list');
+});
