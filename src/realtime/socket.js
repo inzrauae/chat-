@@ -154,6 +154,8 @@ export async function attachRealtime(httpServer) {
   });
   bus.on('contact.stage', ({ orgId, contact, conversationId }) => agent.to(`org:${orgId}`).emit('pipeline:changed', { ...contact, conversation_id: conversationId }));
   bus.on('website.installed', ({ orgId, websiteId }) => agent.to(`org:${orgId}`).emit('website:installed', { website_id: websiteId }));
+  // WhatsApp calls: ringing / answered / ended, to every dashboard of the workspace (wacalls.js).
+  bus.on('wacall', ({ orgId, type, call }) => agent.to(`org:${orgId}`).emit('wacall', { type, call }));
   bus.on('notification.created', ({ userId, orgId, notification }) => agent.to(`user:${userId}`).emit('notification', { ...notification, org_id: orgId || null }));
 
   return io;

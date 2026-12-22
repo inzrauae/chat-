@@ -28,6 +28,7 @@ import * as adconv from '../../services/adconversions.js';
 import * as meet from '../../services/googlemeet.js';
 import * as erp from '../../services/erp.js';
 import * as whatsapp from '../../services/whatsapp.js';
+import * as wacalls from '../../services/wacalls.js';
 import * as smsCampaigns from '../../services/smscampaigns.js';
 import * as leadFinder from '../../services/leadfinder.js';
 import * as emailCampaigns from '../../services/emailcampaigns.js';
@@ -820,6 +821,12 @@ r.get(`${base}/whatsapp`, requireRole('admin'), async (req, res) => res.json({ i
 r.post(`${base}/whatsapp`, requireRole('admin'), requireFeature('whatsapp'), async (req, res) => res.status(201).json(await whatsapp.saveNumber(req.org.id, validate(waSchema, req.body), req.user)));
 r.put(`${base}/whatsapp/:id`, requireRole('admin'), requireFeature('whatsapp'), async (req, res) => res.json(await whatsapp.saveNumber(req.org.id, validate(waSchema, req.body), req.user, req.params.id)));
 r.patch(`${base}/whatsapp/:id`, requireRole('admin'), async (req, res) => res.json(await whatsapp.setNumberActive(req.org.id, req.params.id, validate(z.object({ is_active: z.boolean() }), req.body).is_active)));
+// WhatsApp calls: ringing now, answer (the browser's WebRTC answer), hang up; calls on / off per number at Meta.
+r.get(`${base}/wa-calls/ringing`, async (req, res) => res.json({ calls: await wacalls.ringing(req.org.id) }));
+r.post(`${base}/wa-calls/:id/answer`, async (req, res) => res.json({ call: await wacalls.answer(req.org.id, req.user, req.params.id, validate(z.object({ sdp: z.string().min(10).max(20000) }), req.body).sdp) }));
+r.post(`${base}/wa-calls/:id/hangup`, async (req, res) => res.json({ call: await wacalls.hangup(req.org.id, req.user, req.params.id) }));
+r.get(`${base}/whatsapp/:id/calling`, requireRole('admin'), async (req, res) => res.json(await wacalls.callingState(req.org.id, req.params.id)));
+r.put(`${base}/whatsapp/:id/calling`, requireRole('admin'), requireFeature('whatsapp'), async (req, res) => res.json(await wacalls.setCalling(req.org.id, req.params.id, validate(z.object({ on: z.boolean() }), req.body).on, req.user)));
 r.delete(`${base}/whatsapp/:id`, requireRole('admin'), async (req, res) => { await whatsapp.deleteNumber(req.org.id, req.params.id, req.user); res.json({ ok: true }); });
 // Facebook Pages (Messenger + linked Instagram account). Same plan feature as WhatsApp. Page token and app secret are write-only.
 const metaSchema = z.object({

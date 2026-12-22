@@ -66,6 +66,7 @@
     S.visitors.clear();
     const s = window.io('/agent', { auth: { org_id: S.org.id }, withCredentials: true, transports: ['websocket', 'polling'] });
     S.socket = s;
+    window.WACall?.attach(s, O()); // customers' WhatsApp calls ring here (wacall.js)
     s.on('connect_error', (e) => { if (e.message === 'connection_quota_exceeded') toast('Too many dashboard connections for your plan. Close other tabs or upgrade.', true); });
     // Website chats → 💬 Inbox with sound. Emails → 📧 Email tab, quietly (no sound, no pop-up).
     s.on('message', ({ conversation, message }) => {
@@ -1908,7 +1909,8 @@ ${copy('Callback URL', p.webhook_url)}${copy('Verify token', p.verify_token)}</d
 ${!data.available ? '<p>WhatsApp is included in the Business plan. <a href="#/billing">Upgrade →</a></p>' : data.items.length ? data.items.map((n) => `<div class="card" style="margin:10px 0"><div class="row"><b>${esc(n.display_phone || n.phone_number_id)}</b>${n.verified_name ? `<span class="muted small">· ${esc(n.verified_name)}</span>` : ''} ${!n.is_active ? tag('paused') : n.last_error ? '<span class="tag bad">error</span>' : tag('connected', 'ok')}<span class="muted small">· 🌐 ${esc(n.website_name || '—')}</span>
 <span class="right"></span><button class="btn ghost sm" data-wae="${n.id}">Edit</button> <button class="btn ghost sm" data-wap="${n.id}" data-a="${n.is_active ? 0 : 1}">${n.is_active ? 'Pause' : 'Resume'}</button> <button class="btn ghost sm" data-wad="${n.id}">Remove</button></div>
 ${n.last_error ? `<p class="err">${esc(n.last_error)}</p>` : ''}
-<details${n.last_message_at ? '' : ' open'}><summary class="small">Webhook settings for Meta</summary><p class="small">In your Meta app open <b>WhatsApp → Configuration → Webhook → Edit</b>, paste these two values, click <b>Verify and save</b>, then under <b>Webhook fields</b> subscribe to <b>messages</b>. If this number is also used in the WhatsApp Business app on a phone, subscribe to <b>smb_message_echoes</b> too, so replies sent from the phone show here.</p>
+${n.is_active ? `<div class="row small" data-wacall="${n.id}" style="margin:6px 0">📞 <b>WhatsApp calls</b> <span class="muted">checking…</span></div>` : ''}
+<details${n.last_message_at ? '' : ' open'}><summary class="small">Webhook settings for Meta</summary><p class="small">In your Meta app open <b>WhatsApp → Configuration → Webhook → Edit</b>, paste these two values, click <b>Verify and save</b>, then under <b>Webhook fields</b> subscribe to <b>messages</b> (and <b>calls</b>, for WhatsApp calls). If this number is also used in the WhatsApp Business app on a phone, subscribe to <b>smb_message_echoes</b> too, so replies sent from the phone show here.</p>
 ${copy('Callback URL', n.webhook_url)}${copy('Verify token', n.verify_token)}</details></div>`).join('')
   : `<ol class="small"><li>Go to <b>developers.facebook.com</b> → <b>My Apps → Create app</b> → choose <b>Business</b> type, and add the <b>WhatsApp</b> product.</li>
 <li>In <b>WhatsApp → API Setup</b>, add your business phone number and verify it with the SMS code. Copy the <b>Phone number ID</b> and <b>WhatsApp Business Account ID</b> shown there.</li>
@@ -1934,6 +1936,14 @@ ${copy('Callback URL', n.webhook_url)}${copy('Verify token', n.verify_token)}</d
     card.querySelectorAll('[data-wae]').forEach((x) => x.onclick = () => { const n = data.items.find((i) => i.id === x.dataset.wae);
       formModal(`Edit ${n.display_phone || 'WhatsApp number'}`, fields(n), async (b) => { await api(O(`/whatsapp/${n.id}`), { method: 'PUT', body: clean(b) }); toast('WhatsApp number saved'); views.integrations(); }, 'Check & save'); });
     card.querySelectorAll('[data-wap]').forEach((x) => x.onclick = () => api(O(`/whatsapp/${x.dataset.wap}`), { method: 'PATCH', body: { is_active: x.dataset.a === '1' } }).then(() => views.integrations()).catch(fail));
+    // WhatsApp calls per number: customers tap the call button in WhatsApp, the dashboard rings, an agent answers in the browser.
+    const callRow = (el, st) => {
+      el.innerHTML = `📞 <b>WhatsApp calls</b> ${st.error ? `<span class="err">${esc(st.error)}</span>` : st.on ? `${tag('on', 'ok')} <span class="muted">Customers can call this number; the dashboard rings and you answer in the browser.</span>` : '<span class="muted">Off. Turn on to let customers call this number on WhatsApp (free for you). Also tick <b>calls</b> under Webhook fields in Meta.</span>'}${st.restricted ? ` <span class="err">${esc(st.restricted)}</span>` : ''}
+<span class="right"></span>${st.error ? '' : `<button class="btn ${st.on ? 'ghost ' : ''}sm" data-a="${st.on ? 0 : 1}">${st.on ? 'Turn off' : 'Turn on calls'}</button>`}`;
+      const b = el.querySelector('button'); if (b) b.onclick = () => { b.disabled = true; api(O(`/whatsapp/${el.dataset.wacall}/calling`), { method: 'PUT', body: { on: b.dataset.a === '1' } })
+        .then((s) => { callRow(el, s); toast(s.on ? '📞 WhatsApp calls are on. Keep this dashboard open to hear them ring.' : 'WhatsApp calls are off'); }).catch((e) => { b.disabled = false; fail(e); }); };
+    };
+    card.querySelectorAll('[data-wacall]').forEach((el) => api(O(`/whatsapp/${el.dataset.wacall}/calling`)).then((s) => callRow(el, s)).catch((e) => callRow(el, { error: e.message })));
     card.querySelectorAll('[data-wad]').forEach((x) => x.onclick = () => confirm('Remove this WhatsApp number? Existing chats stay in the Inbox, but new WhatsApp messages will not arrive and replies will no longer be sent on WhatsApp.') && api(O(`/whatsapp/${x.dataset.wad}`), { method: 'DELETE' }).then(() => views.integrations()).catch(fail));
     return card;
   }

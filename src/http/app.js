@@ -29,6 +29,7 @@ import { initEmailInbox } from '../services/emailinbox.js';
 import { initSalesAutomation } from '../services/salesauto.js';
 import { initLeadEvents } from '../services/adconversions.js';
 import { initWhatsApp } from '../services/whatsapp.js';
+import { initWhatsAppCalls } from '../services/wacalls.js';
 import { initMetaMessaging } from '../services/metamsg.js';
 import { initWaCampaigns } from '../services/wacampaigns.js';
 
@@ -39,6 +40,7 @@ export function createApp() {
   initEmail();
   initEmailInbox();
   initWhatsApp();
+  initWhatsAppCalls(); // customers' WhatsApp calls ring in the dashboard
   initMetaMessaging();
   initWaCampaigns();
   initSalesAutomation();

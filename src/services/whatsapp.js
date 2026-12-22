@@ -26,8 +26,8 @@ export const webhookUrl = () => `${config.appUrl}/api/webhooks/whatsapp`;
 
 /** Requests "sent" to Meta while running tests. */
 export const testOutbox = [];
-/** Other features (marketing campaigns) plug in here: `incoming(row, info)` for each customer message, `status(row, s)` for each delivery status. */
-export const waHooks = { incoming: [], status: [] };
+/** Other features (marketing campaigns) plug in here: `incoming(row, info)` for each customer message, `status(row, s)` for each delivery status, `calls(row, call, contacts)` for each WhatsApp call event (wacalls.js). */
+export const waHooks = { incoming: [], status: [], calls: [] };
 
 export async function graph(token, method, path, body) {
   if (config.isTest) {
@@ -176,13 +176,17 @@ export async function handleWebhook(raw, signature) {
   let ok = false;
   for (const entry of payload.entry || []) {
     for (const change of entry.changes || []) {
-      if (change.field !== 'messages' && change.field !== 'smb_message_echoes') continue;
+      if (change.field !== 'messages' && change.field !== 'smb_message_echoes' && change.field !== 'calls') continue;
       const v = change.value || {};
       const row = byPhoneId.get(String(v.metadata?.phone_number_id || ''));
       if (!row) continue;
       if (!validSignature(raw, signature, decryptSecret(fromJson(row.config, {}).app_secret_enc))) continue;
       ok = true;
       if (!row.is_active) continue;
+      if (change.field === 'calls') { // a customer's WhatsApp call: wacalls.js
+        for (const c of v.calls || []) for (const fn of waHooks.calls) await Promise.resolve(fn(row, c, v.contacts || [])).catch((e) => console.error('[whatsapp] call event failed:', e.message));
+        continue;
+      }
       for (const e of v.message_echoes || []) { // sent from the WhatsApp Business app on the phone (same number, "coexistence")
         try { await ingestEcho(row, e); } catch (err) { console.error('[whatsapp] phone app message failed:', err.message); }
       }
