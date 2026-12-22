@@ -280,6 +280,11 @@ a.kpi:hover{transform:none;box-shadow:none;border-color:var(--line-2)}
 .vacts{display:flex;gap:6px;justify-content:flex-end;flex-wrap:nowrap}.vacts .btn{white-space:nowrap}
 .btn.wa{background:#25D366;border-color:#25D366;color:#fff}.btn.wa:hover{filter:brightness(.95)}
 .vfilter{display:flex;gap:8px 18px;align-items:center;flex-wrap:wrap}
+.vstack{display:flex;flex-direction:column;gap:3px;min-width:0;max-width:280px}.vstack>small{font-size:12px;line-height:1.35;white-space:normal;overflow-wrap:anywhere}
+.vstack .vpage{max-width:100%}.vstack small .vpage{display:inline;font-size:12px;color:inherit;white-space:normal}
+.vname{max-width:230px}.vbadges{display:flex;flex-wrap:wrap;gap:4px;margin:5px 0 0 40px}
+.vtable table.t th,.vtable table.t td{padding:10px 12px}.vtable .vacts{flex-wrap:wrap;max-width:190px;margin-left:auto}
+@media(max-width:900px){.vstack{max-width:none;align-items:flex-end;text-align:right}.vtable .vacts{max-width:none;margin:0}.vbadges{margin:4px 0 0}.vtable table.t td:first-child{flex-direction:column;align-items:flex-start}}
 @media(max-width:900px){.vacts{justify-content:flex-start;flex-wrap:wrap}.vfilter{flex-direction:column;align-items:flex-start}}
 
 /* ---------- WhatsApp campaigns ---------- */
