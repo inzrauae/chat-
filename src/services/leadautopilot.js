@@ -25,6 +25,8 @@ import { trackingCounts, TRACK_COLS } from './emailtracking.js';
  * Never emailed either: an address any email campaign already sent to.
  * With `web_leads` ('*' = every website, or one website) it also emails the new leads from your websites (chat visitors who
  * left their email), an hour after they came in, once: not customers (won / lost), not unsubscribed, not anyone already emailed.
+ * With `web_leads_all` it also emails the website leads and customers already in Contacts (any stage, any date), still once,
+ * never the unsubscribed or anyone already emailed.
  */
 const WEB_WAIT = 3600000; // a website lead is emailed an hour after it came in (they may still be chatting)
 const MAILBOX = 'email_inbox';
@@ -55,6 +57,7 @@ function clean(input, prev = {}) {
     repeat_days: Math.min(Math.max(Math.round(Number(v.repeat_days) || 30), 7), 180),
     use_manual: v.use_manual === undefined || v.use_manual === null ? true : !!v.use_manual,
     web_leads: v.web_leads ? String(v.web_leads) : null,
+    web_leads_all: !!v.web_leads && !!v.web_leads_all && v.web_leads_all !== 0,
   };
   if (out.areas.includes('LK')) out.areas = ['LK'];
   if (!out.categories.length) throw badRequest('Choose at least one business type.');
@@ -223,8 +226,8 @@ async function queueWebLeads(ap, camp, room) {
   const q = db('contacts as c').where({ 'c.org_id': ap.org_id }).whereNotNull('c.email').where('c.email', '<>', '')
     .where((w) => w.whereNull('c.source').orWhereNot('c.source', 'lead_finder'))
     .where((w) => w.whereNull('c.email_opt_out').orWhere('c.email_opt_out', false))
-    .where((w) => w.whereNull('c.stage').orWhereNotIn('c.stage', ['won', 'lost']))
-    .where('c.created_at', '>=', ap.web_leads_since || now()).where('c.created_at', '<=', new Date(Date.now() - WEB_WAIT).toISOString())
+    .modify((x) => { if (!ap.web_leads_all) x.where((w) => w.whereNull('c.stage').orWhereNotIn('c.stage', ['won', 'lost'])).where('c.created_at', '>=', ap.web_leads_since || now()); })
+    .where('c.created_at', '<=', new Date(Date.now() - WEB_WAIT).toISOString())
     .whereNotExists(db('email_campaign_recipients as r').where('r.org_id', ap.org_id).whereRaw('r.email = lower(c.email)'))
     .orderBy('c.created_at').limit(room).select('c.id', 'c.name', 'c.email');
   if (ap.web_leads === '*') q.whereNotNull('c.website_id'); else q.where('c.website_id', ap.web_leads);
@@ -320,7 +323,7 @@ async function statsOf(ap) {
     skipped: Object.fromEntries(Object.entries(outreach).filter(([k]) => k.startsWith('skipped_'))),
   };
 }
-const pub = (ap) => ({ ...ap, use_manual: ap.use_manual !== false && ap.use_manual !== 0, categories: fromJson(ap.categories, []), areas: fromJson(ap.areas, []), state: fromJson(ap.state, {}) });
+const pub = (ap) => ({ ...ap, use_manual: ap.use_manual !== false && ap.use_manual !== 0, web_leads_all: !!ap.web_leads_all, categories: fromJson(ap.categories, []), areas: fromJson(ap.areas, []), state: fromJson(ap.state, {}) });
 export async function getAutopilot(orgId, id) { const ap = await row(orgId, id); return { ...pub(ap), stats: await statsOf(ap) }; }
 
 /** The whole page: Amazon SES status, every autopilot with its numbers, emails sent per day (last 14 days). */

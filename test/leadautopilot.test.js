@@ -249,4 +249,10 @@ test('lead autopilot: new leads from your website are emailed an hour after they
   await ap.runLeadAutopilotTick();
   assert.deepEqual((await c.db('email_campaign_recipients').where({ campaign_id: camp })).map((r) => r.email).sort(), ['nimal@web.example', 'other@web.example']);
   assert.equal((await t.api('put', `/lead-autopilot/${made.id}`).send({ categories: ['hardware'], areas: ['LK-11'], source: 'osm', mailbox_id: box.id, subject: 'x', body: 'POS', web_leads: 'not-mine' })).status, 400);
+
+  // Also those already in Contacts: the old lead and the customer too; still never the unsubscribed, Lead finder contacts or anyone twice.
+  const all = await t.api('put', `/lead-autopilot/${made.id}`).send({ categories: ['hardware'], areas: ['LK-11'], source: 'osm', mailbox_id: box.id, subject: 'Hi {name}', body: 'POS', web_leads: '*', web_leads_all: true, use_manual: false });
+  assert.equal(all.body.web_leads_all, true);
+  await ap.runLeadAutopilotTick(); await ap.runLeadAutopilotTick();
+  assert.deepEqual((await c.db('email_campaign_recipients').where({ campaign_id: camp })).map((r) => r.email).sort(), ['nimal@web.example', 'old@web.example', 'other@web.example', 'won@web.example']);
 });
