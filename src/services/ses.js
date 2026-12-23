@@ -15,6 +15,16 @@ import { encryptSecret, decryptSecret, resolveHost } from './email.js';
  */
 const TYPE = 'email_ses';
 const REGION = /^[a-z]{2}(-[a-z]+)+-\d$/;
+const DOMAIN = /^(?=.{3,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+/** The domains verified in SES, from "possystem.lk, e-sms.lk" or a list; an address like offers@possystem.lk counts as its domain. */
+export function parseDomains(v) {
+  const list = (Array.isArray(v) ? v : String(v || '').split(/[\s,;]+/)).map((d) => String(d).trim().toLowerCase().replace(/^.*@/, '').replace(/\.$/, '')).filter(Boolean);
+  const bad = list.find((d) => !DOMAIN.test(d));
+  if (bad) throw badRequest(`"${bad}" is not a domain. Enter the domains verified in SES, e.g. possystem.lk`);
+  return [...new Set(list)].slice(0, 50);
+}
+/** Is this sender's domain (or a parent domain) verified in SES? */
+export const sesCovers = (c, email) => { const d = String(email || '').toLowerCase().split('@')[1] || ''; return !!d && (c.domains || []).some((x) => d === x || d.endsWith(`.${x}`)); };
 export const sesHost = (region) => `email-smtp.${region}.amazonaws.com`;
 
 export const testOutbox = []; // tests: emails "sent" through SES
@@ -62,7 +72,9 @@ export async function saveSesSettings(orgId, input, actor) {
     ...prev, region, username: String(input.username || '').trim(),
     password_enc: input.password ? encryptSecret(input.password) : prev.password_enc,
     config_set: String(input.config_set || '').trim(), use_for_campaigns: input.use_for_campaigns !== false,
+    domains: input.domains !== undefined ? parseDomains(input.domains) : prev.domains || [],
   };
+  if (!c.domains.length) throw badRequest('Enter the domains you verified in SES (SES → Identities), e.g. possystem.lk. Only mailboxes on these domains send through SES.');
   if (!c.username) throw badRequest('Enter the SES SMTP username.');
   if (!c.password_enc) throw badRequest('Enter the SES SMTP password.');
   if (prev.region && prev.region !== region) c.topic_arn = null; // a new region means a new SNS topic
@@ -83,12 +95,15 @@ export async function deleteSesSettings(orgId, actor) {
   await audit({ orgId, actorId: actor.id, action: 'integration.email_ses_removed', targetType: 'integration' });
 }
 
-/** The SES settings campaigns should send through, or null (then they use the mailbox's own server). */
-export async function sesForCampaigns(orgId) {
+/** The SES settings campaigns from this address should send through, or null (then they use the mailbox's own server).
+ * Only addresses on a domain verified in SES go through it: SES refuses any other sender. Without an address: SES is on at all. */
+export async function sesForCampaigns(orgId, fromEmail) {
   const r = await row(orgId);
   if (!r || !r.is_active) return null;
   const c = fromJson(r.config, {});
-  return c.use_for_campaigns === false ? null : { id: r.id, ...c };
+  if (c.use_for_campaigns === false) return null;
+  if (fromEmail !== undefined && !sesCovers(c, fromEmail)) return null;
+  return { id: r.id, ...c };
 }
 export async function recordSesError(id, message) {
   const r = await db('integrations').where({ id }).first(); if (!r) return;

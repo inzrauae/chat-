@@ -32,6 +32,7 @@ import * as whatsapp from '../../services/whatsapp.js';
 import * as wacalls from '../../services/wacalls.js';
 import * as smsCampaigns from '../../services/smscampaigns.js';
 import * as leadFinder from '../../services/leadfinder.js';
+import * as autopilot from '../../services/leadautopilot.js';
 import * as emailCampaigns from '../../services/emailcampaigns.js';
 import * as sesSvc from '../../services/ses.js';
 import * as metamsg from '../../services/metamsg.js';
@@ -789,13 +790,14 @@ r.delete(`${base}/email-settings`, requireRole('admin'), async (req, res) => { a
 
 // Amazon SES for email campaigns (SMTP credentials from SES; the password is write-only). Bounces come back on the SNS URL shown.
 const sesSchema = z.object({ region: z.string().min(6).max(30), username: z.string().min(1).max(255), password: z.string().max(500).optional(),
-  config_set: z.string().max(64).regex(/^[A-Za-z0-9_-]*$/, 'Use the configuration set name as shown in SES').optional(), use_for_campaigns: z.boolean().optional() });
+  config_set: z.string().max(64).regex(/^[A-Za-z0-9_-]*$/, 'Use the configuration set name as shown in SES').optional(), use_for_campaigns: z.boolean().optional(),
+  domains: z.union([z.string().max(2000), z.array(z.string().max(253)).max(50)]).optional() });
 r.get(`${base}/email-ses`, requireRole('admin'), async (req, res) => res.json(await sesSvc.getSesSettings(req.org.id)));
 r.put(`${base}/email-ses`, requireRole('admin'), async (req, res) => res.json(await sesSvc.saveSesSettings(req.org.id, validate(sesSchema, req.body), req.user)));
 r.patch(`${base}/email-ses`, requireRole('admin'), async (req, res) => res.json(await sesSvc.setSesActive(req.org.id, validate(z.object({ is_active: z.boolean() }), req.body).is_active)));
 r.delete(`${base}/email-ses`, requireRole('admin'), async (req, res) => { await sesSvc.deleteSesSettings(req.org.id, req.user); res.json({ ok: true }); });
-/** For the campaign form: are campaigns sent through Amazon SES? */
-r.get(`${base}/email-sending`, requireRole('manager'), async (req, res) => { const s = await sesSvc.sesForCampaigns(req.org.id); res.json({ ses: !!s, region: s?.region || null }); });
+/** For the campaign form: are campaigns sent through Amazon SES, and for which sender domains? */
+r.get(`${base}/email-sending`, requireRole('manager'), async (req, res) => { const s = await sesSvc.sesForCampaigns(req.org.id); res.json({ ses: !!s, region: s?.region || null, domains: s?.domains || [] }); });
 
 // Email inboxes (IMAP in, SMTP out). Any agent can answer; admins manage the mailboxes. Passwords are write-only.
 const mailboxSchema = z.object({
@@ -921,7 +923,7 @@ r.post(`${base}/sms/campaigns`, requireRole('manager'), async (req, res) => {
 });
 // Email marketing campaigns from a connected mailbox.
 const emailAud = { ...audFilters, contact_ids: z.array(z.string().max(36)).max(5000).optional() };
-const emailCampaignSchema = z.object({ name: z.string().max(200).optional(), mailbox_id: z.string().min(1).max(36), subject: z.string().min(1).max(300), body: z.string().min(1).max(20000),
+const emailCampaignSchema = z.object({ name: z.string().max(200).optional(), mailbox_id: z.string().min(1).max(36), subject: z.string().min(1).max(300), body: z.string().min(1).max(100000),
   per_hour: z.number().int().min(10).max(1000).optional(), start: z.boolean().optional(), ...emailAud });
 r.get(`${base}/email-campaigns`, requireRole('manager'), async (req, res) => res.json({ items: await emailCampaigns.listCampaigns(req.org.id),
   mailboxes: (await mailboxes.listMailboxes(req.org.id)).filter((m) => m.is_active).map((m) => ({ id: m.id, email: m.email, display_name: m.display_name || null, website_name: m.website_name })) }));
@@ -931,7 +933,7 @@ r.post(`${base}/email-campaigns/audience`, requireRole('manager'), async (req, r
   res.json({ count: people.length, people: audiencePeople(people, await siteNamesOf(req.org.id), 'email') });
 });
 r.post(`${base}/email-campaigns/test`, requireRole('manager'), async (req, res) => res.json(await emailCampaigns.sendTest(req.org.id,
-  validate(z.object({ mailbox_id: z.string().min(1).max(36), subject: z.string().min(1).max(300), body: z.string().min(1).max(20000), to: z.string().max(320) }).passthrough(), req.body))));
+  validate(z.object({ mailbox_id: z.string().min(1).max(36), subject: z.string().min(1).max(300), body: z.string().min(1).max(100000), to: z.string().max(320) }).passthrough(), req.body))));
 r.post(`${base}/email-campaigns`, requireRole('manager'), async (req, res) => res.status(201).json(await emailCampaigns.createCampaign(req.org.id, validate(emailCampaignSchema, req.body), req.user)));
 r.post(`${base}/email-campaigns/:id/:action(start|pause|resume|cancel)`, requireRole('manager'), async (req, res) => {
   res.json(req.params.action === 'start' ? await emailCampaigns.startCampaign(req.org.id, req.params.id) : await emailCampaigns.setCampaignState(req.org.id, req.params.id, req.params.action));
@@ -962,6 +964,18 @@ r.post(`${base}/lead-finder/leads/email`, requireRole('manager'), async (req, re
   const contactIds = [...new Set((await db('found_leads').where({ org_id: req.org.id }).whereIn('id', withEmail).whereNotNull('contact_id').select('contact_id')).map((l) => l.contact_id))];
   res.json({ ...r, contact_ids: contactIds, without_email: b.ids.length - withEmail.length });
 });
+// Lead autopilot: searches for new businesses and emails each one that publishes an address, through Amazon SES (own dashboard).
+const autopilotSchema = z.object({ name: z.string().max(200).optional(), categories: z.array(z.string().max(40)).min(1).max(30), areas: z.array(z.string().max(10)).min(1).max(30),
+  source: z.string().max(20), keyword: z.string().max(120).optional().nullable(), mailbox_id: z.string().min(1).max(36), website_id: z.string().max(36).optional().nullable(),
+  design: z.string().max(40).optional().nullable(), subject: z.string().min(1).max(300), body: z.string().min(1).max(100000),
+  per_day: z.number().int().min(10).max(5000).optional(), per_hour: z.number().int().min(10).max(1000).optional(), repeat_days: z.number().int().min(7).max(180).optional(), start: z.boolean().optional() });
+r.get(`${base}/lead-autopilot`, requireRole('manager'), async (req, res) => res.json(await autopilot.overview(req.org.id)));
+r.post(`${base}/lead-autopilot`, requireRole('manager'), async (req, res) => res.status(201).json(await autopilot.createAutopilot(req.org.id, validate(autopilotSchema, req.body), req.user)));
+r.get(`${base}/lead-autopilot/:id`, requireRole('manager'), async (req, res) => res.json(await autopilot.getAutopilot(req.org.id, req.params.id)));
+r.put(`${base}/lead-autopilot/:id`, requireRole('manager'), async (req, res) => res.json(await autopilot.updateAutopilot(req.org.id, req.params.id, validate(autopilotSchema, req.body), req.user)));
+r.get(`${base}/lead-autopilot/:id/activity`, requireRole('manager'), async (req, res) => res.json({ items: await autopilot.activity(req.org.id, req.params.id,
+  { filter: ['emailed', 'skipped', 'no_email', 'reading'].includes(req.query.filter) ? req.query.filter : '' }) }));
+r.post(`${base}/lead-autopilot/:id/:action(pause|resume|run|delete)`, requireRole('manager'), async (req, res) => res.json(await autopilot.setAutopilotState(req.org.id, req.params.id, req.params.action, req.user)));
 r.get(`${base}/wa-templates`, requireRole('manager'), async (req, res) => res.json({ items: await wacampaigns.listTemplates(req.org.id, String(req.query.integration_id || '')) }));
 r.post(`${base}/wa-templates`, requireRole('manager'), requireFeature('whatsapp'), async (req, res) => res.status(201).json(await wacampaigns.createTemplate(req.org.id, validate(templateSchema, req.body), req.user)));
 r.post(`${base}/contacts/import`, requireRole('manager'), async (req, res) => {

@@ -31,13 +31,16 @@ test('Amazon SES: the login is checked before saving and the password never retu
 
   assert.equal((await t.api('put', '/email-ses').send({ region: 'ap-south-1', username: 'fail', password: 'x' })).status, 400, 'a login SES refuses is not saved');
   assert.equal((await t.api('put', '/email-ses').send({ region: 'mars', username: 'AKIAGOOD', password: 'smtp-secret-pw' })).status, 400, 'region checked');
-  const saved = await t.api('put', '/email-ses').send({ region: 'ap-south-1', username: 'AKIAGOOD', password: 'smtp-secret-pw', config_set: 'campaigns' });
+  assert.equal((await t.api('put', '/email-ses').send({ region: 'ap-south-1', username: 'AKIAGOOD', password: 'smtp-secret-pw' })).status, 400, 'the verified domains are needed');
+  assert.equal((await t.api('put', '/email-ses').send({ region: 'ap-south-1', username: 'AKIAGOOD', password: 'smtp-secret-pw', domains: 'not a domain!' })).status, 400);
+  const saved = await t.api('put', '/email-ses').send({ region: 'ap-south-1', username: 'AKIAGOOD', password: 'smtp-secret-pw', config_set: 'campaigns', domains: 'POS.example, offers@pos.example' });
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
   assert.equal(saved.body.host, 'email-smtp.ap-south-1.amazonaws.com');
+  assert.deepEqual(saved.body.domains, ['pos.example'], 'lower case, an address counts as its domain, no repeats');
   assert.match(saved.body.sns_url, /\/api\/webhooks\/ses\//);
   assert.ok(!JSON.stringify(saved.body).includes('smtp-secret') && !JSON.stringify(saved.body).includes('password_enc'), 'the password is never returned');
   assert.ok(!JSON.stringify((await t.api('get', '/integrations')).body).includes('email_ses'), 'not in the generic integrations list');
-  assert.deepEqual((await t.api('get', '/email-sending')).body, { ses: true, region: 'ap-south-1' });
+  assert.deepEqual((await t.api('get', '/email-sending')).body, { ses: true, region: 'ap-south-1', domains: ['pos.example'] });
   // Saving again without a password keeps the saved one.
   assert.equal((await t.api('put', '/email-ses').send({ region: 'ap-south-1', username: 'AKIAGOOD', config_set: 'campaigns' })).status, 200);
 
@@ -59,6 +62,13 @@ test('Amazon SES: the login is checked before saving and the password never retu
   assert.equal(kasun.headers['X-SES-CONFIGURATION-SET'], 'campaigns');
   assert.match(kasun.headers['List-Unsubscribe'], /\/unsubscribe\//);
 
+  // A mailbox on a domain not verified in SES keeps sending from its own server (SES would refuse it).
+  const other = await t.api('post', '/mailboxes').send({ email: 'hello@other.example', password: 'secret-pass' });
+  assert.equal(other.status, 201);
+  ses.testOutbox.length = 0; mb.testOutbox.length = 0;
+  assert.equal((await t.api('post', '/email-campaigns/test').send({ mailbox_id: other.body.id, subject: 'Hi', body: 'Offer', to: 'me@pos.example' })).status, 200);
+  assert.equal(mb.testOutbox.length, 1, 'through its own mailbox server'); assert.equal(ses.testOutbox.length, 0);
+
   // Paused: campaigns use the mailbox server again.
   assert.equal((await t.api('patch', '/email-ses').send({ is_active: false })).body.is_active, false);
   assert.equal((await t.api('get', '/email-sending')).body.ses, false);
@@ -72,7 +82,7 @@ test('Amazon SES: the login is checked before saving and the password never retu
 test('Amazon SES: SNS subscription is confirmed once (signed, AWS links only); permanent bounces and complaints are never emailed again; forged or other-topic messages are refused', async () => {
   const t = await newTenant('SesSns');
   await subscribe(t, 'business');
-  const s = (await t.api('put', '/email-ses').send({ region: 'ap-south-1', username: 'AKIAGOOD', password: 'pw' })).body;
+  const s = (await t.api('put', '/email-ses').send({ region: 'ap-south-1', username: 'AKIAGOOD', password: 'pw', domains: 'ses.example' })).body;
   const path = new URL(s.sns_url).pathname;
   ses.http.fetch = async (url) => { fetched.push(url); return url === CERT ? { ok: true, text: async () => publicKey.export({ type: 'spki', format: 'pem' }) } : { ok: true, text: async () => '' }; };
   for (const [name, email] of [['Bounce Me', 'gone@ses.example'], ['Angry', 'angry@ses.example'], ['Full Box', 'full@ses.example']]) await t.api('post', '/contacts').send({ name, email, stage: 'new' });

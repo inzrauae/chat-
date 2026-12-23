@@ -63,9 +63,30 @@ export async function buildAudience(orgId, input = {}) {
 const esc = (s) => String(s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 const firstName = (n) => String(n || '').trim().split(/\s+/)[0] || '';
 export const fill = (text, r) => String(text || '').replace(/\{business\}/g, String(r.name || '').trim() || 'there').replace(/\{name\}/g, firstName(r.name) || 'there').replace(/ +([!,.?])/g, '$1');
-/** Text and HTML versions: paragraphs, links and *bold* as in WhatsApp, with the unsubscribe footer. */
+/** A designed email: the message is a whole HTML page (one of the ready designs, or pasted). */
+export const isHtml = (body) => /^\s*(<!doctype html|<html[\s>]|<table[\s>])/i.test(String(body || ''));
+/** The words of a designed email, for mail apps that show text only: headings and paragraphs on their own lines, links kept. */
+export function htmlToText(html) {
+  return String(html).replace(/<(head|style|script)[\s\S]*?<\/\1>/gi, '').replace(/<div style="display:none[^>]*>[\s\S]*?<\/div>/i, '')
+    .replace(/<a\s[^>]*href="(https?:[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, (_, href, t) => `${t.replace(/<[^>]+>/g, '').trim()} (${href})`)
+    .replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|h[1-6]|tr|div|li)>/gi, '\n').replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+    .replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+const fillHtml = (html, r) => String(html).replace(/\{(name|business)\}/g, (m) => esc(fill(m, r))).replace(/ +([!,.?])/g, '$1');
+/** Text and HTML versions: paragraphs, links and *bold* as in WhatsApp, with the unsubscribe footer. A designed email is sent as it is, with the unsubscribe line under it. */
 export function buildMail(c, mailbox, brand, r) {
-  const body = fill(c.body, r); const unsub = unsubscribeUrl(c.org_id, r.email);
+  const unsub = unsubscribeUrl(c.org_id, r.email);
+  if (isHtml(c.body)) {
+    const page = fillHtml(c.body, r);
+    const line = `<p style="margin:16px auto 24px;max-width:600px;text-align:center;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#6b7280">${esc(brand)} · <a href="${esc(unsub)}" style="color:#6b7280">Unsubscribe</a></p>`;
+    return {
+      from: { name: brand, address: mailbox.email }, to: r.name ? { name: r.name, address: r.email } : r.email,
+      subject: fill(c.subject, r), text: `${htmlToText(page)}\n\n--\n${brand}\nUnsubscribe: ${unsub}`, html: /<\/body\s*>/i.test(page) ? page.replace(/<\/body\s*>/i, () => `${line}</body>`) : page + line,
+      headers: { 'List-Unsubscribe': `<${unsub}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' },
+    };
+  }
+  const body = fill(c.body, r);
   const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.55;color:#1f2937;max-width:600px">${
     body.split(/\n{2,}/).map((p) => `<p style="margin:0 0 14px">${esc(p).replace(/(^|[\s(])\*(\S(?:[^*\n]*?\S)?)\*(?=$|[\s.,!?:;)])/gm, '$1<b>$2</b>').replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" style="color:#0d9488">$1</a>').replace(/\n/g, '<br>')}</p>`).join('')
   }<p style="margin:24px 0 0;font-size:12px;color:#6b7280">${esc(brand)} · <a href="${esc(unsub)}" style="color:#6b7280">Unsubscribe</a></p></div>`;
@@ -75,9 +96,9 @@ export function buildMail(c, mailbox, brand, r) {
     headers: { 'List-Unsubscribe': `<${unsub}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' },
   };
 }
-/** How a campaign's emails leave: through Amazon SES when connected, else the mailbox's own SMTP. */
+/** How a campaign's emails leave: through Amazon SES when connected and the mailbox's domain is verified there, else the mailbox's own SMTP. */
 async function delivery(orgId, mailbox) {
-  const ses = await sesForCampaigns(orgId);
+  const ses = await sesForCampaigns(orgId, mailbox.email || '');
   if (!ses) return { transport: await smtpTransport(mailbox), why: friendly, ses: null };
   const transport = await sesTransport(ses);
   const sendMail = (m) => transport.sendMail(ses.config_set ? { ...m, headers: { ...m.headers, 'X-SES-CONFIGURATION-SET': ses.config_set } } : m);
@@ -98,7 +119,8 @@ async function campaignRow(orgId, id) {
   if (!c) throw notFound('Campaign not found');
   return c;
 }
-export async function listCampaigns(orgId) { return (await db('email_campaigns').where({ org_id: orgId }).orderBy('created_at', 'desc').limit(200)).map(pub); }
+// Lead autopilot campaigns have their own dashboard (leadautopilot.js), so they are not listed here.
+export async function listCampaigns(orgId) { return (await db('email_campaigns').where({ org_id: orgId }).whereNull('autopilot_id').orderBy('created_at', 'desc').limit(200)).map(pub); }
 export async function getCampaign(orgId, id) {
   const c = await campaignRow(orgId, id);
   const recipients = await db('email_campaign_recipients').where({ campaign_id: id }).orderBy('sent_at', 'desc').limit(1000).select('email', 'name', 'status', 'error', 'sent_at');
@@ -109,7 +131,7 @@ function cleanInput(input) {
   const out = { name: String(input.name || '').trim().slice(0, 200), subject: String(input.subject || '').trim().slice(0, 300), body: String(input.body || '').trim() };
   if (!out.subject) throw badRequest('Write the subject.');
   if (!out.body) throw badRequest('Write the message.');
-  if (out.body.length > 20000) throw badRequest('The message is too long.');
+  if (out.body.length > (isHtml(out.body) ? 100000 : 20000)) throw badRequest('The message is too long.');
   return out;
 }
 
@@ -143,7 +165,7 @@ export async function startCampaign(orgId, id) {
   const people = await buildAudience(orgId, fromJson(c.audience, {}));
   if (!people.length) throw badRequest('No contacts with an email address match this audience.');
   for (let i = 0; i < people.length; i += 200) {
-    await db('email_campaign_recipients').insert(people.slice(i, i + 200).map((p) => ({ id: uuid(), org_id: orgId, campaign_id: id, contact_id: p.contact_id, email: p.email, name: p.name, status: 'queued' })));
+    await db('email_campaign_recipients').insert(people.slice(i, i + 200).map((p) => ({ id: uuid(), org_id: orgId, campaign_id: id, contact_id: p.contact_id, email: p.email, name: p.name, status: 'queued', created_at: now() })));
   }
   await db('email_campaigns').where({ id }).update({ status: 'sending', total_count: people.length, started_at: now(), updated_at: now() });
   return pub(await campaignRow(orgId, id));
@@ -178,6 +200,17 @@ export async function runEmailCampaignTick() {
   try {
     for (const c of await db('email_campaigns').where({ status: 'sending' })) {
       if ((holdUntil.get(c.id) || 0) > Date.now()) continue;
+      // Lead autopilot emails businesses that never asked: only through Amazon SES (bounces and complaints handled), never the mailbox's own server.
+      const fromEmail = c.autopilot_id ? fromJson((await db('integrations').where({ org_id: c.org_id, type: MAILBOX, id: c.mailbox_id }).first('config'))?.config, {}).email || '' : '';
+      if (c.autopilot_id && !(await sesForCampaigns(c.org_id, fromEmail))) {
+        const dom = fromEmail.split('@')[1];
+        const wait = (await sesForCampaigns(c.org_id)) && dom
+          ? `Waiting: connect Amazon SES for ${dom} (verify it in SES → Identities, then add it to Integrations → Amazon SES → Sender domains). Lead autopilot only sends through SES.`
+          : 'Waiting: connect Amazon SES (Integrations → Amazon SES) and turn it on for campaigns. Lead autopilot only sends through SES.';
+        if (c.last_error !== wait) await db('email_campaigns').where({ id: c.id }).update({ last_error: wait, updated_at: now() });
+        continue;
+      }
+      if (c.autopilot_id && String(c.last_error || '').startsWith('Waiting: connect Amazon SES')) { c.last_error = null; await db('email_campaigns').where({ id: c.id }).update({ last_error: null }); }
       const s = await sender(c.org_id, c.mailbox_id);
       if (!s) { await db('email_campaigns').where({ id: c.id }).update({ status: 'paused', last_error: 'The mailbox of this campaign was removed.', updated_at: now() }); continue; }
       const hourAgo = new Date(Date.now() - 3600000).toISOString();
@@ -185,7 +218,7 @@ export async function runEmailCampaignTick() {
       const room = Math.min(PER_TICK, c.per_hour - Number(n));
       if (room <= 0) continue;
       const batch = await db('email_campaign_recipients').where({ campaign_id: c.id, status: 'queued' }).limit(room);
-      if (!batch.length) { await db('email_campaigns').where({ id: c.id }).update({ status: 'done', finished_at: now(), updated_at: now() }); continue; }
+      if (!batch.length) { if (!c.autopilot_id) await db('email_campaigns').where({ id: c.id }).update({ status: 'done', finished_at: now(), updated_at: now() }); continue; } // an autopilot's campaign stays open for the next businesses
       const { transport, why: whyOf, ses } = await delivery(c.org_id, s.c);
       for (const r of batch) {
         if ((await db('email_campaigns').where({ id: c.id }).first())?.status !== 'sending') break; // paused or cancelled meanwhile

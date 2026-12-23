@@ -185,7 +185,7 @@ async function placesSearch(key, textQuery, pageToken, pageSize = 20) {
 }
 
 // ------------------------------------------------------------------ searches
-export async function createSearch(orgId, { category, area, source, keyword }, actor) {
+export async function createSearch(orgId, { category, area, source, keyword }, actor, { autopilot_id = null } = {}) {
   if (!CATEGORIES[category]) throw badRequest('Choose a business type.');
   if (!AREAS[area]) throw badRequest('Choose a district.');
   if (!SOURCES[source]) throw badRequest('Choose where to search.');
@@ -195,7 +195,7 @@ export async function createSearch(orgId, { category, area, source, keyword }, a
   if (['overture', 'all'].includes(source)) syncOverture().catch((e) => console.error('[lead finder] Overture', e.message)); // first time: copy the data in
   const dup = await db('lead_searches').where({ org_id: orgId, category, area, source, keyword: clip(keyword, 120) }).whereIn('status', ['running', 'paused']).first();
   if (dup) throw badRequest('This search is already running.');
-  const s = { id: uuid(), org_id: orgId, category, keyword: clip(keyword, 120), area, source, status: 'running', state: toJson({ fetched: false }), found_count: 0, created_by: actor?.id || null, created_at: now(), updated_at: now() };
+  const s = { id: uuid(), org_id: orgId, category, keyword: clip(keyword, 120), area, source, status: 'running', state: toJson({ fetched: false }), found_count: 0, created_by: actor?.id || null, created_at: now(), updated_at: now(), ...(autopilot_id ? { autopilot_id } : {}) };
   await db('lead_searches').insert(s);
   kick();
   return s;
@@ -430,7 +430,7 @@ export async function overview(orgId) {
     sources: SOURCES,
     categories: Object.entries(CATEGORIES).map(([k, v]) => ({ key: k, label: v.label })), areas: Object.entries(AREAS).map(([k, v]) => ({ key: k, label: v })),
     totals: { leads: Number(tot?.n || 0), with_email: Number(tot?.withEmail || 0), added: Number(tot?.added || 0) },
-    searches: searches.map((s) => ({ id: s.id, category: s.category, category_label: CATEGORIES[s.category]?.label || s.category, keyword: s.keyword, area: s.area, area_label: AREAS[s.area], source: s.source, status: s.status,
+    searches: searches.map((s) => ({ id: s.id, category: s.category, category_label: CATEGORIES[s.category]?.label || s.category, keyword: s.keyword, area: s.area, area_label: AREAS[s.area], source: s.source, status: s.status, autopilot_id: s.autopilot_id || null,
       found: Number(by[s.id]?.n || 0), read: Number(by[s.id]?.crawled || 0), with_email: Number(by[s.id]?.withEmail || 0), last_error: s.last_error, created_at: s.created_at, updated_at: s.updated_at })),
   };
 }

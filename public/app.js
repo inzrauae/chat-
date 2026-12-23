@@ -156,7 +156,7 @@
   // ------------------------------------------------------------------ shell
   const NAV = [
     ['Conversations', [['overview', 'home', 'Overview'], ['inbox', 'inbox', 'Inbox'], ['email', 'mail', 'Email'], ['visitors', 'eye', 'Visitors'], ['contacts', 'users', 'Contacts'], ['pipeline', 'kanban', 'Sales pipeline'], ['tasks', 'task', 'Follow-ups'], ['calls', 'phone', 'Need call'], ['analytics', 'chart', 'Analytics']]],
-    ['Engage', [['campaigns', 'target', 'Campaigns'], ['wacampaigns', 'whatsapp', 'WhatsApp campaigns'], ['smscampaigns', 'phone', 'SMS campaigns'], ['emailcampaigns', 'mail', 'Email campaigns'], ['leadfinder', 'search', 'Lead finder'], ['automations', 'flow', 'Automation'], ['canned', 'quote', 'Canned responses'], ['ai', 'bot', 'AI chatbot']]],
+    ['Engage', [['campaigns', 'target', 'Campaigns'], ['wacampaigns', 'whatsapp', 'WhatsApp campaigns'], ['smscampaigns', 'phone', 'SMS campaigns'], ['emailcampaigns', 'mail', 'Email campaigns'], ['leadfinder', 'search', 'Lead finder'], ['autopilot', 'rocket', 'Lead autopilot'], ['automations', 'flow', 'Automation'], ['canned', 'quote', 'Canned responses'], ['ai', 'bot', 'AI chatbot']]],
     ['Account', [['billing', 'card', 'Billing & plan'], ['support', 'help', 'Help & support'], ['affiliate', 'gift', 'Affiliate'], ['settings', 'settings', 'Settings']]],
   ];
   // Phone: the most used pages sit in a bottom tab bar; everything else is under "More" (the sidebar as a drawer).
@@ -1578,7 +1578,7 @@ ${d.google ? `<p class="small" style="margin:10px 0 0">Google this month: <b>${n
 <p class="small muted">In <a href="https://console.cloud.google.com/apis/library/places.googleapis.com" target="_blank" rel="noopener">Google Cloud</a>: turn on <b>Places API (New)</b>, create an API key (restrict it to that API) and paste it here. Google gives 1,000 free requests a month. To keep it free, this page stops Google searches at ${num(d.google_usage.limit)} requests a month (each search makes up to 3 requests, 60 businesses) and carries on next month. For extra safety, also set a daily quota of 30 in Google Cloud → Places API (New) → Quotas.</p>
 <form id="lf-key" class="row"><input name="key" type="password" autocomplete="off" placeholder="${d.google ? 'Paste a new key to replace it' : 'AIza…'}" style="flex:1"><button class="btn">${d.google ? 'Replace' : 'Save key'}</button>${d.google ? '<button type="button" class="btn ghost" id="lf-key-off">Remove</button>' : ''}</form></details></div>
 <div class="card"><h3>Searches</h3>${d.searches.length ? table([
-      ['Search', (s) => `<b>${esc(s.category_label)}</b>${s.keyword ? ` · “${esc(s.keyword)}”` : ''}<div class="muted small">${esc(s.area_label)} · ${SRCN[s.source]}</div>`],
+      ['Search', (s) => `<b>${esc(s.category_label)}</b>${s.keyword ? ` · “${esc(s.keyword)}”` : ''}${s.autopilot_id ? ' <a class="tag info" href="#/autopilot" title="Started by Lead autopilot">Autopilot</a>' : ''}<div class="muted small">${esc(s.area_label)} · ${SRCN[s.source]}</div>`],
       ['Status', (s) => `<span class="tag ${STN[s.status]?.[0] || ''}">${s.status === 'running' ? '<i class="pulse-dot"></i>' : ''}${STN[s.status]?.[1] || s.status}</span>${s.last_error ? `<div class="muted small err">${esc(s.last_error)}</div>` : ''}`],
       ['Found', (s) => num(s.found)], ['Websites read', (s) => (s.found ? `${num(s.read)} / ${num(s.found)}` : '—')], ['With email', (s) => num(s.with_email)],
       ['', (s) => `<span class="row" style="gap:6px;flex-wrap:nowrap"><button class="btn ghost sm" data-show="${s.id}">Show</button>${s.status === 'running' ? `<button class="btn ghost sm" data-act="pause" data-id="${s.id}">Pause</button>` : s.status !== 'done' ? `<button class="btn ghost sm" data-act="resume" data-id="${s.id}">Resume</button>` : ''}<button class="btn ghost sm" data-act="delete" data-id="${s.id}" title="Delete the search and its leads not added to contacts">${ic('trash', 14)}</button></span>`]],
@@ -1669,6 +1669,133 @@ ${d.google ? `<p class="small" style="margin:10px 0 0">Google this month: <b>${n
     if (running) lfTimer = setInterval(() => { if (S.view !== 'leadfinder') return clearInterval(lfTimer); if (!picked().length && document.activeElement?.id !== 'lf-q') views.leadfinder(); }, 30000);
   };
 
+  // Lead autopilot: keeps finding new businesses and emails each one that publishes an address, through Amazon SES.
+  let apTimer = null;
+  const apState = { open: '', filter: '' };
+  const AP_OUT = { queued: ['ok', 'Emailed'], skipped_unsubscribed: ['', 'Skipped: unsubscribed or bounced'], skipped_emailed: ['', 'Skipped: already emailed'], skipped_customer: ['', 'Skipped: already a contact'], skipped_bad_email: ['', 'Skipped: email not usable'] };
+  views.autopilot = async () => {
+    const [d, sites] = await Promise.all([api(O('/lead-autopilot')), siteOpts().catch(() => [])]);
+    if (S.view !== 'autopilot') return;
+    const T = d.totals; const sesOk = d.ses.configured && d.ses.active;
+    const boxName = (id) => { const m = d.mailboxes.find((x) => x.id === id); return m ? m.email : 'removed mailbox'; };
+    const designName = (k) => (EMAIL_DESIGNS.find(([v]) => v === k) || [, 'Plain message'])[1];
+    const label = (list, keys) => keys.map((k) => list.find((x) => x.key === k)?.label || k);
+    const short = (arr, n = 3) => (arr.length > n ? `${arr.slice(0, n).join(', ')} +${arr.length - n} more` : arr.join(', '));
+    const sesCard = !d.ses.configured
+      ? `<div class="card" style="border-color:var(--warn,#d97706)"><h3>${ic('alert', 16)}Connect Amazon SES first</h3><p class="muted">Lead autopilot emails businesses that never wrote to you, so it only sends through Amazon SES, where bounces and complaints are handled (those addresses are never emailed again). Until SES is connected, businesses are found and queued but nothing is sent.</p><a class="btn" href="#/integrations">${ic('plug', 16)}Integrations → Amazon SES</a></div>`
+      : !d.ses.active ? `<div class="card"><p class="err" style="margin:0">${ic('alert', 14)} Amazon SES is paused or not used for campaigns, so autopilot emails wait. Turn it on under <a href="#/integrations">Integrations → Amazon SES</a>.</p></div>`
+        : `<p class="small" style="margin:-4px 0 12px">${ic('check', 14)} Sending through <b>Amazon SES</b> (${esc(d.ses.region)}) · ${num(d.ses.bounced)} bounced · ${num(d.ses.complaints)} complaints${d.ses.feedback ? '' : ' · <span class="err">bounce and complaint feedback (SNS) is not connected yet</span>'}${d.ses.last_error ? ` · <span class="err">${esc(d.ses.last_error)}</span>` : ''}</p>`;
+    const card = (a) => {
+      const s = a.stats; const r = s.round; const camp = s.campaign || {};
+      const errs = [a.last_error, camp.last_error, s.current?.last_error].filter(Boolean);
+      return `<div class="card ap-card"><div class="row" style="flex-wrap:wrap;gap:8px"><h3 style="margin:0">${ic('rocket', 16)}${esc(a.name)}</h3>
+${a.status === 'running' ? `<span class="tag info"><i class="pulse-dot"></i>Running</span>` : '<span class="tag">Paused</span>'}${camp.status === 'paused' && a.status === 'running' ? '<span class="tag bad">Sending paused</span>' : ''}<span class="right"></span>
+<span class="row" style="gap:6px;flex-wrap:wrap">${a.status === 'running' ? `<button class="btn ghost sm" data-ap="pause" data-id="${a.id}">Pause</button><button class="btn ghost sm" data-ap="run" data-id="${a.id}" title="Do the next step now instead of waiting a minute">Run now</button>` : `<button class="btn sm" data-ap="resume" data-id="${a.id}">Resume</button>`}
+<button class="btn ghost sm" data-ap-edit="${a.id}">Edit</button><button class="btn ghost sm" data-ap-show="${a.id}">${apState.open === a.id ? 'Hide businesses' : 'Businesses'}</button><button class="btn ghost sm" data-ap="delete" data-id="${a.id}" title="Delete">${ic('trash', 14)}</button></span></div>
+<p class="muted small" style="margin:6px 0 10px">From <b>${esc(boxName(a.mailbox_id))}</b> · ${esc(designName(a.design))} · “${esc(a.subject)}”<br>${esc(short(label(d.categories, a.categories)))} in ${esc(short(label(d.areas, a.areas)))} · ${esc(d.sources[a.source] || a.source)}${a.keyword ? ` · “${esc(a.keyword)}”` : ''} · up to ${num(a.per_day)} new businesses a day, ${num(a.per_hour)}/hour</p>
+${errs.map((e) => `<p class="small err" style="margin:0 0 8px">${esc(e)}</p>`).join('')}
+<div class="grid g4 wa-stats" style="margin-bottom:10px">${stat('Businesses found', num(s.found), `${num(s.with_email)} with an email`)}${stat('Emailed', num(s.sent), `${num(s.sent_24h)} in the last 24 h`)}${stat('Waiting to send', num(s.queued), s.failed ? `${num(s.failed)} failed` : 'none failed')}${stat('Replies', num(s.replies), `${pct(s.replies, s.sent)} · ${num(s.unsubscribed)} unsubscribed`)}</div>
+<div class="small"><b>Round ${num(r.number)}</b>: ${num(Math.max(0, r.done_pairs))} of ${num(r.total_pairs)} searches done <div class="meter" style="display:inline-block;width:140px;vertical-align:middle;margin:0 6px"><i style="width:${r.total_pairs ? Math.round((Math.max(0, r.done_pairs) / r.total_pairs) * 100) : 0}%"></i></div>
+${s.current ? `· now: <b>${esc(s.current.label)}</b> (${num(s.current.found)} found, ${num(s.current.read)} websites read, ${num(s.current.with_email)} with email)${s.current.status === 'paused' ? ' <span class="tag">search paused</span>' : ''}` : r.done_at ? `· round finished; the next round (new businesses only) starts ${dt(r.next_round_at)}` : r.next_search ? `· next: ${esc(r.next_search)}` : ''}</div>
+${Object.keys(s.skipped).length ? `<p class="muted small" style="margin:6px 0 0">Not emailed: ${Object.entries(s.skipped).map(([k, n]) => `${num(n)} ${esc((AP_OUT[k] || ['', k])[1].replace('Skipped: ', ''))}`).join(' · ')}</p>` : ''}
+${apState.open === a.id ? `<div id="ap-act" style="margin-top:12px"><div class="chips" id="ap-filter">${[['', 'All'], ['emailed', 'Emailed'], ['skipped', 'Skipped'], ['no_email', 'No email found'], ['reading', 'Reading website']].map(([v, l]) => `<button type="button" data-f="${v}" class="${apState.filter === v ? 'on' : ''}">${l}</button>`).join('')}</div><div id="ap-list" style="margin-top:10px"><p class="muted">Loading…</p></div></div>` : ''}</div>`;
+    };
+    shell(`<div class="row"><h1>${ic('rocket', 22)} Lead autopilot</h1><span class="right"></span>${d.mailboxes.length ? `<button class="btn" id="ap-new">${ic('plus', 16)}New autopilot</button>` : ''}</div>
+<p class="muted" style="margin-top:-6px">Runs by itself: searches for new businesses by type and district (Lead finder), reads their websites for the email address they publish, adds them to Contacts and emails each one your designed email through Amazon SES, at a safe pace, from your own address (replies come to the Inbox). When the list is done it starts again later and emails only businesses it has not found before.</p>
+${sesCard}
+<div class="grid g4 wa-stats" style="margin-bottom:14px">${stat('Businesses found', num(T.found), `${num(T.with_email)} with an email`)}${stat('Emails sent', num(T.sent), `${num(T.sent_24h)} in the last 24 h`)}${stat('Waiting to send', num(T.queued), T.failed ? `${num(T.failed)} failed` : '')}${stat('Replies', num(T.replies), `${pct(T.replies, T.sent)} of emailed · ${num(T.unsubscribed)} unsubscribed`)}</div>
+${!d.mailboxes.length ? `<div class="card"><h3>Connect a mailbox first</h3><p class="muted">Autopilot emails are sent from one of your own addresses (for example contact@possystem.lk). Connect it under Integrations → Email inboxes.</p><a class="btn" href="#/integrations">${ic('plug', 16)}Go to Integrations</a></div>` : ''}
+${d.daily.some((x) => x.sent) ? `<div class="card"><h3>Emails sent per day</h3>${timeChart(d.daily.map((x) => ({ label: x.day.slice(5), value: x.sent })), { kind: 'bar', color: 'var(--brand)', values: true, labelHead: 'Day', valueHead: 'Emails sent', height: 150 })}</div>` : ''}
+${d.autopilots.map(card).join('') || (d.mailboxes.length ? `<div class="card"><h3>No autopilot yet</h3><p class="muted">Make one per product: pick the business types and districts to look for, the mailbox to send from and the designed email. It then works by itself.</p><button class="btn" id="ap-new2">${ic('plus', 16)}New autopilot</button></div>` : '')}`);
+    const reload = () => views.autopilot();
+    const openNew = () => autopilotModal(d, sites, null, reload);
+    document.getElementById('ap-new')?.addEventListener('click', openNew);
+    document.getElementById('ap-new2')?.addEventListener('click', openNew);
+    document.querySelectorAll('[data-ap]').forEach((b) => { b.onclick = async () => {
+      if (b.dataset.ap === 'delete' && !confirm('Delete this autopilot? Its search stops and emails not sent yet are dropped. Businesses it found stay in Lead finder and Contacts, and the ones it emailed are never emailed again.')) return;
+      b.disabled = true;
+      try { await api(O(`/lead-autopilot/${b.dataset.id}/${b.dataset.ap}`), { method: 'POST' }); if (b.dataset.ap === 'run') toast('Done: next step taken'); if (b.dataset.ap === 'delete' && apState.open === b.dataset.id) apState.open = ''; reload(); } catch (x) { b.disabled = false; fail(x); }
+    }; });
+    document.querySelectorAll('[data-ap-edit]').forEach((b) => { b.onclick = () => autopilotModal(d, sites, d.autopilots.find((a) => a.id === b.dataset.apEdit), reload); });
+    document.querySelectorAll('[data-ap-show]').forEach((b) => { b.onclick = () => { apState.open = apState.open === b.dataset.apShow ? '' : b.dataset.apShow; apState.filter = ''; reload(); }; });
+    const loadAct = async () => {
+      const el = document.getElementById('ap-list'); if (!el) return;
+      const r = await api(O(`/lead-autopilot/${apState.open}/activity${apState.filter ? `?filter=${apState.filter}` : ''}`)); if (S.view !== 'autopilot') return;
+      el.innerHTML = table([
+        ['Business', (l) => `${l.contact_id ? `<a href="#/contacts/${l.contact_id}"><b>${esc(l.name)}</b></a>` : `<b>${esc(l.name)}</b>`}<div class="muted small">${esc([l.kind, l.city].filter(Boolean).join(' · ') || l.search)}</div>`],
+        ['Email', (l) => (l.email ? `${esc(l.email)}${l.found_on ? ` <a class="muted small" href="${esc(l.found_on)}" target="_blank" rel="noopener" title="Where this email was found">source ↗</a>` : ''}` : `<span class="muted small">${l.reading ? 'Reading website…' : esc(l.crawl_error || 'None published')}</span>`)],
+        ['What happened', (l) => { const o = AP_OUT[l.outreach]; const sd = l.send;
+          if (!o) return `<span class="muted small">${l.reading ? 'Waiting for the website' : l.email ? 'Waiting (daily limit)' : 'No email: not emailed'}</span>`;
+          if (l.outreach !== 'queued') return `<span class="tag">${esc(o[1])}</span>`;
+          return `${sd?.status === 'sent' ? `<span class="tag ok">Sent</span> <span class="muted small">${dt(sd.sent_at)}</span>` : sd?.status === 'failed' ? `<span class="tag bad">Failed</span><div class="muted small">${esc(sd.error || '')}</div>` : '<span class="tag info">Waiting to send</span>'}${l.replied ? ' <span class="tag ok">Replied</span>' : ''}`; }],
+        ['Found', (l) => `<span class="small">${dt(l.created_at)}</span><div class="muted small">${esc(l.search)}</div>`]],
+      r.items, { empty: 'Nothing here yet.' });
+    };
+    document.querySelectorAll('#ap-filter [data-f]').forEach((b) => { b.onclick = () => { apState.filter = b.dataset.f; document.querySelectorAll('#ap-filter [data-f]').forEach((x) => x.classList.toggle('on', x === b)); loadAct(); }; });
+    loadAct().catch(fail);
+    clearInterval(apTimer);
+    if (d.autopilots.some((a) => a.status === 'running')) apTimer = setInterval(() => { if (S.view !== 'autopilot') return clearInterval(apTimer); if (!document.querySelector('.modal')) views.autopilot(); }, 30000);
+  };
+  /** New / edit autopilot: what to look for, who it is from, the email, and the pace. */
+  function autopilotModal(d, sites, a, done) {
+    const pick = (k, list, on) => `<div class="aud-chips" data-k="${k}">${list.map((x) => `<button type="button" data-v="${x.key}" class="${on.includes(x.key) ? 'on' : ''}">${esc(x.label)}</button>`).join('')}</div>`;
+    const v = a || { categories: [], areas: [], source: 'all', per_day: 100, per_hour: 50, repeat_days: 30, mailbox_id: d.mailboxes[0]?.id };
+    modal(a ? 'Edit autopilot' : 'New lead autopilot', `<form id="apf">
+<div class="grid g2"><label>Name<input name="name" maxlength="200" value="${esc(v.name || '')}" placeholder="POS to shops in Western Province"></label>
+<label>Send from<select name="mailbox_id">${d.mailboxes.map((m) => `<option value="${m.id}" ${m.id === v.mailbox_id ? 'selected' : ''}>${esc(m.display_name ? `${m.display_name} <${m.email}>` : m.email)}</option>`).join('')}</select></label></div>
+<fieldset class="aud"><legend>Businesses to find</legend>
+<div class="aud-row"><span>Business types</span>${pick('categories', d.categories, v.categories)}</div>
+<div class="aud-row"><span>Districts</span>${pick('areas', d.areas, v.areas)}</div>
+<div class="grid g2"><label>Search in<select name="source">${Object.entries(d.sources).map(([k, l]) => `<option value="${k}" ${k === v.source ? 'selected' : ''} ${k === 'google' && !d.google ? 'disabled' : ''}>${esc(l)}${k === 'all' ? ' (recommended)' : ''}${k === 'google' && !d.google ? ' (add the key in Lead finder)' : ''}</option>`).join('')}</select></label>
+<label>Words <span class="muted small">(optional)</span><input name="keyword" maxlength="120" value="${esc(v.keyword || '')}" placeholder="e.g. garment factory"></label></div>
+<p class="muted small" data-pairs style="margin:0"></p></fieldset>
+<label>Design<select name="design">${EMAIL_DESIGNS.map(([k, l]) => `<option value="${k}" ${k === (v.design || '') ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+<label>Subject<input name="subject" required maxlength="300" value="${esc(v.subject || '')}" placeholder="A better till for {business}"></label>
+<div id="ap-prev" class="mail-prev" hidden></div>
+<label>Message<textarea name="body" rows="7" required placeholder="Dear {business} team,&#10;&#10;…">${esc(v.body || '')}</textarea><span class="muted small" style="font-weight:400">{business} = the business name, {name} = its first word. An unsubscribe link is added at the bottom.</span></label>
+<div class="row" style="gap:8px;align-items:flex-end"><label style="flex:1;margin:0">Send a test to<input name="test_to" type="email" placeholder="you@example.com"></label><button type="button" class="btn ghost" id="ap-test">Send test</button></div>
+<div class="grid g4" style="margin-top:12px"><label>New businesses a day<input name="per_day" type="number" min="10" max="5000" value="${v.per_day}"></label>
+<label>Emails per hour<input name="per_hour" type="number" min="10" max="1000" value="${v.per_hour}"></label>
+<label>Search again after (days)<input name="repeat_days" type="number" min="7" max="180" value="${v.repeat_days}"></label>
+<label>New contacts' website<select name="website_id">${sites.map(([k, l]) => `<option value="${k}" ${k === (v.website_id || '') ? 'selected' : ''}>${k ? esc(l) : 'No website'}</option>`).join('')}</select></label></div>
+<p class="muted small">Keep the daily number inside your Amazon SES sending quota (a new SES account in the sandbox sends only to verified addresses: request production access first). Never emailed: unsubscribed or bounced addresses, addresses any autopilot already emailed, and your existing contacts.</p>
+${a ? '' : '<label class="inline"><input type="checkbox" name="start" checked> Start now</label>'}
+<div class="row"><button class="btn">${a ? 'Save' : 'Create autopilot'}</button></div></form>`, (body, close) => {
+      const f = body.querySelector('#apf');
+      const chosen = (k) => [...f.querySelectorAll(`.aud-chips[data-k="${k}"] button.on`)].map((b) => b.dataset.v);
+      const pairs = () => { const c = chosen('categories').length; const ar = chosen('areas'); const n = c * (ar.includes('LK') ? 1 : ar.length); f.querySelector('[data-pairs]').textContent = n ? `${n} search${n === 1 ? '' : 'es'} per round, one at a time.${ar.includes('LK') && ar.length > 1 ? ' All Sri Lanka covers every district, so the districts are left out.' : ''}` : 'Pick at least one business type and one district.'; };
+      f.querySelectorAll('.aud-chips button').forEach((b) => { b.onclick = () => { b.classList.toggle('on'); pairs(); }; });
+      pairs();
+      const prev = body.querySelector('#ap-prev');
+      const drawPrev = () => { const html = isHtmlMail(f.body.value); prev.hidden = !html; f.body.rows = html ? 3 : 7; if (html) mailPreview(prev, f.body.value.replace(/\{name\}/g, 'Ruwan').replace(/\{business\}/g, 'Ruwan Stores')); };
+      f.body.addEventListener('input', drawPrev); drawPrev();
+      f.design.onchange = async () => {
+        const dz = EMAIL_DESIGNS.find(([k]) => k === f.design.value); if (!dz || !dz[0]) return;
+        if (f.body.value.trim() && !confirm('Replace the message with this design?')) return;
+        try { f.body.value = await (await fetch(`/email/designs/${dz[0]}.html?v=2`)).text(); } catch { return toast('Could not load the design'); }
+        if (!f.subject.value.trim() || EMAIL_DESIGNS.some(([, , subj]) => subj === f.subject.value)) f.subject.value = dz[2];
+        const mbx = d.mailboxes.find((m) => m.email.endsWith(`@${dz[3]}`) && /^(contact|info|sales|support)@/.test(m.email)) || d.mailboxes.find((m) => m.email.endsWith(`@${dz[3]}`));
+        if (mbx) f.mailbox_id.value = mbx.id;
+        if (!f.name.value.trim()) f.name.value = `${dz[1].split(':')[0]} autopilot`;
+        drawPrev();
+      };
+      body.querySelector('#ap-test').onclick = async (e) => {
+        if (!f.subject.value.trim() || !f.body.value.trim()) return toast('Write the subject and message first');
+        e.target.disabled = true;
+        try { await api(O('/email-campaigns/test'), { method: 'POST', body: { mailbox_id: f.mailbox_id.value, subject: f.subject.value.trim(), body: f.body.value.trim(), to: f.test_to.value.trim(), test_name: 'Ruwan Stores' } }); toast('Test email sent'); }
+        catch (x) { fail(x); } finally { e.target.disabled = false; }
+      };
+      f.onsubmit = async (e) => {
+        e.preventDefault(); const b = f.querySelector('button:not([type])') || f.querySelector('.row:last-child .btn'); b.disabled = true;
+        const payload = { name: f.name.value.trim() || undefined, mailbox_id: f.mailbox_id.value, categories: chosen('categories'), areas: chosen('areas'), source: f.source.value, keyword: f.keyword.value.trim() || null,
+          design: f.design.value || null, subject: f.subject.value.trim(), body: f.body.value.trim(), per_day: Number(f.per_day.value) || 100, per_hour: Number(f.per_hour.value) || 50,
+          repeat_days: Number(f.repeat_days.value) || 30, website_id: f.website_id.value || null, ...(a ? {} : { start: f.start.checked }) };
+        try { await api(O(a ? `/lead-autopilot/${a.id}` : '/lead-autopilot'), { method: a ? 'PUT' : 'POST', body: payload }); toast(a ? 'Saved' : 'Autopilot created: it starts within a minute'); close(); done(); }
+        catch (x) { b.disabled = false; fail(x); }
+      };
+    });
+  }
+
   views.emailcampaigns = async (param) => {
     if (param) return emailCampaign(param);
     const [d, siteNames] = await Promise.all([api(O('/email-campaigns')), siteOpts().then((o) => Object.fromEntries(o)).catch(() => ({}))]);
@@ -1690,11 +1817,28 @@ ${table([['Campaign', (c) => `<a href="#/emailcampaigns/${c.id}"><b>${esc(c.name
     document.querySelectorAll('[data-act]').forEach((b) => b.onclick = () => api(O(`/email-campaigns/${b.dataset.id}/${b.dataset.act}`), { method: 'POST' }).then(() => views.emailcampaigns()).catch(fail));
     document.querySelectorAll('[data-del]').forEach((b) => b.onclick = () => { if (confirm('Delete this campaign and its report?')) api(O(`/email-campaigns/${b.dataset.del}`), { method: 'DELETE' }).then(() => views.emailcampaigns()).catch(fail); });
   };
+  // Ready-made designed emails (public/email/designs): [file, name, subject, sender domain].
+  const EMAIL_DESIGNS = [['', 'Plain message (write your own)'],
+    ['possystem', 'POSSystem.lk: POS packages and Christmas offer', '{name}, run your whole shop from one smart screen 🎄', 'possystem.lk'],
+    ['esms', 'e-SMS.lk: bulk SMS from Rs 0.49', 'Reach every customer\'s phone in seconds, from Rs 0.49 per SMS', 'e-sms.lk'],
+    ['attendancesystem', 'AttendanceSystem.lk: attendance and payroll', '{name}, payroll day done in one click (EPF, ETF & APIT included)', 'attendancesystem.lk']];
+  /** Shows a designed email inside a box, its styles kept apart from the dashboard's (scripts and event handlers removed). */
+  function mailPreview(el, html) {
+    const root = el.shadowRoot || el.attachShadow({ mode: 'open' });
+    const doc = new DOMParser().parseFromString(String(html), 'text/html');
+    doc.querySelectorAll('script,iframe,object,embed,form,link,meta,base').forEach((x) => x.remove());
+    doc.querySelectorAll('*').forEach((x) => [...x.attributes].forEach((a) => { if (/^on/i.test(a.name) || /^\s*javascript:/i.test(a.value)) x.removeAttribute(a.name); }));
+    doc.querySelectorAll('a').forEach((a) => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
+    root.innerHTML = `<div style="${(doc.body.getAttribute('style') || '').replace(/"/g, '')}">${doc.body.innerHTML}</div>`;
+  }
+  const isHtmlMail = (b) => /^\s*(<!doctype html|<html[\s>]|<table[\s>])/i.test(String(b || ''));
   function emailCampaignModal(mailboxes, preset = null) {
     modal(preset ? 'Email campaign to Lead finder businesses' : 'New email campaign', `<form id="ecf">
 <div class="grid g2"><label>Campaign name<input name="name" placeholder="Year-end offer"></label>
 <label>Send from<select name="mailbox_id">${mailboxes.map((m) => `<option value="${m.id}">${esc(m.display_name ? `${m.display_name} <${m.email}>` : m.email)}</option>`).join('')}</select></label></div>
+<label>Design<select name="design">${EMAIL_DESIGNS.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('')}</select><span class="muted small" style="font-weight:400">A ready-made designed email fills the message below, and the matching mailbox is picked. You can still edit the subject and the HTML.</span></label>
 <label>Subject<input name="subject" required maxlength="300" placeholder="Hi {name}, our year-end offer is here 🎉"></label>
+<div id="ec-prev" class="mail-prev" hidden></div>
 <label>Message<textarea name="body" rows="9" required placeholder="${preset ? 'Dear {business} team,' : 'Hi {name},'}&#10;&#10;…&#10;&#10;Thank you!"></textarea><span class="muted small" style="font-weight:400">{name} = the customer's first name, {business} = the full business name. A blank line starts a new paragraph, *text* is bold, links work. An unsubscribe link is added at the bottom.</span></label>
 <div class="row" style="gap:8px;align-items:flex-end"><label style="flex:1;margin:0">Send a test to<input name="test_to" type="email" placeholder="you@example.com"></label><button type="button" class="btn ghost" id="ec-test">Send test</button></div>
 <div id="ec-aud" style="margin-top:12px"></div>
@@ -1706,6 +1850,19 @@ ${table([['Campaign', (c) => `<a href="#/emailcampaigns/${c.id}"><b>${esc(c.name
       const aud = await audiencePicker(body.querySelector('#ec-aud'), '/email-campaigns/audience', 'email', preset || {});
       sesHint(f);
       const msg = () => ({ mailbox_id: f.mailbox_id.value, subject: f.subject.value.trim(), body: f.body.value.trim() });
+      // Designed email: preview it (with a sample name) whenever the message is an HTML page.
+      const prev = body.querySelector('#ec-prev');
+      const drawPrev = () => { const html = isHtmlMail(f.body.value); prev.hidden = !html; f.body.rows = html ? 4 : 9; if (html) mailPreview(prev, f.body.value.replace(/\{name\}/g, 'Ruwan').replace(/\{business\}/g, 'Ruwan Stores')); };
+      f.body.addEventListener('input', drawPrev);
+      f.design.onchange = async () => {
+        const d = EMAIL_DESIGNS.find(([v]) => v === f.design.value); if (!d || !d[0]) return;
+        if (f.body.value.trim() && !confirm('Replace the message with this design?')) { f.design.value = ''; return; }
+        try { f.body.value = await (await fetch(`/email/designs/${d[0]}.html?v=2`)).text(); } catch { return toast('Could not load the design'); }
+        if (!f.subject.value.trim() || EMAIL_DESIGNS.some(([, , subj]) => subj === f.subject.value)) f.subject.value = d[2];
+        const mb = mailboxes.find((m) => m.email.endsWith(`@${d[3]}`) && /^(contact|info|sales|support)@/.test(m.email)) || mailboxes.find((m) => m.email.endsWith(`@${d[3]}`));
+        if (mb) f.mailbox_id.value = mb.id;
+        drawPrev();
+      };
       body.querySelector('#ec-test').onclick = async (e) => {
         if (!f.subject.value.trim() || !f.body.value.trim()) return toast('Write the subject and message first');
         e.target.disabled = true;
@@ -1728,8 +1885,9 @@ ${table([['Campaign', (c) => `<a href="#/emailcampaigns/${c.id}"><b>${esc(c.name
     shell(`<a href="#/emailcampaigns">← Email campaigns</a><div class="row"><h1>${esc(c.name)}</h1><span class="right"></span>${ctag(c.status)}</div>
 ${c.last_error ? `<div class="card"><p class="err">${esc(c.last_error)}</p></div>` : ''}
 <div class="grid g4 wa-stats" style="margin-bottom:14px">${stat('Recipients', num(c.total_count))}${stat('Sent', num(c.sent_count), pct(c.sent_count, c.total_count))}${stat('Failed', num(c.failed_count))}${stat('Pace', `${num(c.per_hour)}/hour`)}</div>
-<div class="card"><h3>${esc(c.subject)}</h3><div class="small" style="white-space:pre-wrap">${esc(c.body)}</div></div>
+<div class="card"><h3>${esc(c.subject)}</h3>${isHtmlMail(c.body) ? '<div class="mail-prev" id="ec-show"></div>' : `<div class="small" style="white-space:pre-wrap">${esc(c.body)}</div>`}</div>
 <div class="card"><h3>Recipients</h3>${table([['Email', 'email'], ['Name', (r) => esc(r.name || '')], ['Status', (r) => `${ctag(r.status, RS)}${r.error ? `<div class="muted small">${esc(r.error)}</div>` : ''}`], ['Sent', (r) => (r.sent_at ? dt(r.sent_at) : '—')]], c.recipients, { empty: 'Recipients are added when the campaign starts.' })}</div>`);
+    const shown = document.getElementById('ec-show'); if (shown) mailPreview(shown, c.body);
   }
 
   views.automations = () => collectionView({
@@ -2079,6 +2237,7 @@ ${s.last_error ? `<p class="small" style="color:var(--bad)">⚠️ ${esc(s.last_
 ${s.configured ? `<div class="kv" style="max-width:620px">
 <div><span>Region</span><b>${esc(regionName(s.region))} · ${esc(s.host)}:587</b></div>
 <div><span>Used for email campaigns</span><b>${s.use_for_campaigns !== false && s.is_active ? '✅' : '— (campaigns use the mailbox servers)'}</b></div>
+<div><span>Sender domains (verified in SES)</span><b>${(s.domains || []).length ? esc(s.domains.join(', ')) : '⚠️ none yet: click Edit settings'}</b></div>
 ${s.config_set ? `<div><span>Configuration set</span><b>${esc(s.config_set)}</b></div>` : ''}
 <div><span>Bounces and complaints (SNS)</span><b>${s.topic_arn ? `✅ connected · ${num(s.bounced_count || 0)} bounced, ${num(s.complaint_count || 0)} complaints (never emailed again)` : 'not connected yet (see below)'}</b></div></div>
 ${s.last_error ? `<p class="small" style="color:var(--bad)">⚠️ ${esc(s.last_error)}</p>` : ''}
@@ -2095,6 +2254,7 @@ ${s.last_error ? `<p class="small" style="color:var(--bad)">⚠️ ${esc(s.last_
       { name: 'region', label: 'SES region', type: 'select', value: s.region || 'ap-south-1', options: SES_REGIONS.map(([v, l]) => [v, `${l} · ${v}`]), help: 'The region where your domains are verified (top right of the SES console).' },
       { name: 'username', label: 'SMTP username', value: s.username || '', required: true, placeholder: 'AKIA…', help: 'From SES → SMTP settings → Create SMTP credentials. Not your AWS access key.' },
       { name: 'password', label: s.has_password ? 'SMTP password (leave empty to keep the saved one)' : 'SMTP password', type: 'password', value: '' },
+      { name: 'domains', label: 'Sender domains verified in SES', value: (s.domains || []).join(', '), required: true, placeholder: 'possystem.lk, e-sms.lk', help: 'Only mailboxes on these domains send through SES (SES → Identities must show them Verified). Mailboxes on other domains keep sending from their own server.' },
       { name: 'config_set', label: 'Configuration set (optional)', value: s.config_set || '', allowEmpty: true, placeholder: 'campaigns', help: 'For SES event tracking. Leave empty if you have not made one.' },
       { name: 'use_for_campaigns', label: 'Send email campaigns through Amazon SES', type: 'checkbox', value: s.use_for_campaigns !== false },
     ];
@@ -2109,12 +2269,21 @@ ${s.last_error ? `<p class="small" style="color:var(--bad)">⚠️ ${esc(s.last_
     document.getElementById('ses-pause').onclick = () => api(O('/email-ses'), { method: 'PATCH', body: { is_active: !s.is_active } }).then(() => views.integrations()).catch(fail);
     document.getElementById('ses-del').onclick = () => confirm('Remove Amazon SES? Email campaigns will be sent from the mailbox servers again.') && api(O('/email-ses'), { method: 'DELETE' }).then(() => views.integrations()).catch(fail);
   }
-  /** Campaign form: say when emails go through Amazon SES, and allow a faster pace. */
+  /** Campaign form: say when the chosen mailbox's emails go through Amazon SES (its domain is verified there), and allow a faster pace then. */
   async function sesHint(f) {
     const d = await api(O('/email-sending')).catch(() => null); if (!d?.ses) return;
-    f.mailbox_id.closest('label').insertAdjacentHTML('beforeend', `<span class="muted small" style="font-weight:400">Delivered through Amazon SES (${esc(d.region)}); replies still come to this mailbox.</span>`);
-    if (![...f.per_hour.options].some((o) => o.value === '1000')) f.per_hour.add(new Option('1000 per hour (Amazon SES)', '1000'));
-    for (const o of f.per_hour.options) if (o.value === '500') o.text = '500 per hour';
+    const note = document.createElement('span'); note.className = 'muted small'; note.style.fontWeight = '400';
+    f.mailbox_id.closest('label').append(note);
+    const fast = new Option('1000 per hour (Amazon SES)', '1000');
+    const show = () => {
+      const o = f.mailbox_id.selectedOptions[0]; const email = ((o?.text || '').match(/<([^>]+)>/)?.[1] || o?.text || '').trim().toLowerCase();
+      const dom = email.split('@')[1] || '';
+      const on = !!dom && (d.domains || []).some((x) => dom === x || dom.endsWith(`.${x}`));
+      note.textContent = on ? `Delivered through Amazon SES (${d.region}); replies still come to this mailbox.` : `Sent from this mailbox's own server (${dom || 'this domain'} is not set up in Amazon SES).`;
+      if (on && !fast.parentNode) f.per_hour.add(fast);
+      if (!on && fast.parentNode) { if (f.per_hour.value === '1000') f.per_hour.value = '100'; fast.remove(); }
+    };
+    f.mailbox_id.addEventListener('change', show); show();
   }
   const integrationsList = () => collectionView({
     title: 'Integrations', path: 'integrations', intro: 'Connect WhatsApp, Facebook Messenger and Instagram (Business plan), Shopify/WooCommerce (Professional), Slack and more.', reload: () => views.integrations(),

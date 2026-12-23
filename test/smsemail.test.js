@@ -131,3 +131,26 @@ test('email campaigns: from a connected mailbox, to the chosen stage, {name} fil
   got = (await t.api('get', `/email-campaigns/${lim.body.id}`)).body;
   assert.ok(got.total_count > 3); assert.equal(mb.testOutbox.length, got.total_count); assert.equal(got.sent_count, got.total_count); assert.equal(got.status, 'done'); assert.equal(got.failed_count, 0); assert.equal(got.last_error, null);
 });
+
+test('email campaigns: a designed email (one of the ready designs) is sent as HTML, {name} filled and escaped, with unsubscribe and a text version', async () => {
+  const fs = await import('node:fs');
+  const t = await newTenant('Designed');
+  await subscribe(t, 'business');
+  const box = await t.api('post', '/mailboxes').send({ email: 'contact@possystem.lk', password: 'secret-pass', display_name: 'POSSystem.lk' });
+  assert.equal((await t.api('post', '/contacts').send({ name: 'Kasun <b>Perera', email: 'kasun@d.example', stage: 'interested' })).status, 201);
+  const html = fs.readFileSync(new URL('../public/email/designs/possystem.html', import.meta.url), 'utf8');
+  const camp = await t.api('post', '/email-campaigns').send({ mailbox_id: box.body.id, subject: '{name}, run your shop from one screen', body: html, per_hour: 10, stages: ['interested'], start: true });
+  assert.equal(camp.status, 201, JSON.stringify(camp.body));
+  mb.testOutbox.length = 0;
+  await ec.runEmailCampaignTick();
+  const [m] = mb.testOutbox;
+  assert.equal(m.subject, 'Kasun, run your shop from one screen');
+  assert.match(m.html, /Hi Kasun, billing, stock/);
+  assert.match(m.html, /Visit website &rarr;/);
+  assert.match(m.html, /Unsubscribe<\/a><\/p>/, 'unsubscribe line');
+  assert.equal((m.html.match(/<!-- possystem\.lk-footer -->/g) || []).length, 1, 'the mailbox footer, once');
+  assert.ok(m.html.indexOf('Unsubscribe') < m.html.lastIndexOf('</body>'));
+  assert.match(m.text, /WhatsApp \(https:\/\/wa\.me\/94772718001/);
+  assert.doesNotMatch(m.text, /<td|<table/);
+  assert.equal(ec.isHtml('Hello {name},\n\n<b>hi</b>'), false, 'a plain message with a tag in it stays plain');
+});

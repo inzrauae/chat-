@@ -1,0 +1,170 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { setup, teardown, newTenant, subscribe } from './helpers.js';
+
+let c; let lf; let ap; let ec; let ses; let mb;
+before(async () => {
+  c = await setup();
+  lf = await import('../src/services/leadfinder.js'); ap = await import('../src/services/leadautopilot.js');
+  ec = await import('../src/services/emailcampaigns.js'); ses = await import('../src/services/ses.js'); mb = await import('../src/services/emailinbox.js');
+});
+after(teardown);
+
+// A pretend OpenStreetMap: 12 hardware shops with an email (short names: no website to guess), one already a customer,
+// one that unsubscribed, one with no email; pharmacies: one shop.
+function fakeOsm() {
+  const queries = [];
+  lf.http.fetch = async (url, opts) => {
+    const q = decodeURIComponent(String(opts.body)); queries.push(q);
+    const hw = /hardware/.test(q);
+    const elements = hw ? [
+      { type: 'node', id: 200, tags: { name: 'Old Co', shop: 'hardware', email: 'old@x.example' } },
+      { type: 'node', id: 201, tags: { name: 'Gone', shop: 'hardware', email: 'gone@x.example' } },
+      ...Array.from({ length: 12 }, (_, i) => ({ type: 'node', id: 100 + i, tags: { name: `HW ${i}`, shop: 'hardware', email: `shop${i}@hw.example` } })),
+      { type: 'node', id: 202, tags: { name: 'NoMl', shop: 'hardware', phone: '0771234567' } },
+    ] : [{ type: 'node', id: 300, tags: { name: 'Pharm', amenity: 'pharmacy', email: 'rx@ph.example' } }];
+    return { ok: true, status: 200, json: async () => ({ elements }) };
+  };
+  lf.http.get = async () => { throw new Error('offline'); };
+  return queries;
+}
+async function finishSearches() { for (let i = 0; i < 10; i++) await lf.runLeadFinderTick({ force: true }); }
+
+test('lead autopilot: searches each type × district, queues new businesses with an email (daily limit, customers / unsubscribed skipped), sends only through Amazon SES, stays open', async () => {
+  const t = await newTenant('Autopilot');
+  await subscribe(t, 'business');
+  const queries = fakeOsm();
+  const box = await t.api('post', '/mailboxes').send({ email: 'contact@pos.example', password: 'secret-pass', display_name: 'POSSystem.lk' });
+  assert.equal(box.status, 201, JSON.stringify(box.body));
+  assert.equal((await t.api('post', '/contacts').send({ name: 'Old Customer', email: 'old@x.example', stage: 'won' })).status, 201);
+  assert.equal((await t.api('post', '/contacts').send({ name: 'Gone', email: 'gone@x.example' })).status, 201);
+  await c.db('contacts').where({ org_id: t.org.id, email: 'gone@x.example' }).update({ email_opt_out: true });
+
+  const bad = await t.api('post', '/lead-autopilot').send({ categories: ['nope'], areas: ['LK-21'], source: 'osm', mailbox_id: box.body.id, subject: 'Hi', body: 'x' });
+  assert.equal(bad.status, 400, 'business type checked');
+  const made = await t.api('post', '/lead-autopilot').send({ name: 'POS to shops', categories: ['hardware', 'pharmacies'], areas: ['LK-21'], source: 'osm', mailbox_id: box.body.id,
+    subject: 'A better till for {business}', body: 'Dear {business} team,\n\nOur POS…', per_day: 10, per_hour: 100 });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  const id = made.body.id;
+  assert.equal(made.body.status, 'running'); assert.equal(made.body.stats.round.total_pairs, 2);
+  assert.equal((await t.api('get', '/email-campaigns')).body.items.length, 0, 'its campaign is not on the Email campaigns page');
+
+  // 1st step: the first search starts (hardware · Kandy), tied to the autopilot.
+  await ap.runLeadAutopilotTick();
+  let searches = await c.db('lead_searches').where({ org_id: t.org.id });
+  assert.equal(searches.length, 1); assert.equal(searches[0].autopilot_id, id); assert.equal(searches[0].category, 'hardware'); assert.equal(searches[0].area, 'LK-21');
+  await ap.runLeadAutopilotTick();
+  assert.equal((await c.db('lead_searches').where({ org_id: t.org.id })).length, 1, 'one search at a time');
+  await finishSearches();
+  assert.match(queries[0], /LK-21/);
+
+  // 2nd step: the next search starts, and 10 (the daily limit) businesses are queued; the customer and the unsubscribed address are skipped.
+  await ap.runLeadAutopilotTick();
+  searches = await c.db('lead_searches').where({ org_id: t.org.id }).orderBy('created_at');
+  assert.equal(searches.length, 2); assert.equal(searches[1].category, 'pharmacies');
+  let o = (await t.api('get', `/lead-autopilot/${id}`)).body;
+  assert.equal(o.stats.queued, 10, JSON.stringify(o.stats));
+  assert.equal(o.stats.skipped.skipped_customer, 1); assert.equal(o.stats.skipped.skipped_unsubscribed, 1);
+  assert.equal(o.stats.found, 15); assert.equal(o.stats.with_email, 14);
+  const contacts = await c.db('contacts').where({ org_id: t.org.id, source: 'lead_finder' });
+  assert.equal(contacts.length, 10, 'queued businesses became contacts');
+
+  // Without Amazon SES nothing is sent: the campaign waits.
+  ses.testOutbox.length = 0; mb.testOutbox.length = 0;
+  await ec.runEmailCampaignTick();
+  assert.equal(ses.testOutbox.length + mb.testOutbox.length, 0, 'never through the mailbox server');
+  o = (await t.api('get', `/lead-autopilot/${id}`)).body;
+  assert.match(o.stats.campaign.last_error, /Amazon SES/);
+
+  // SES for another domain only: the mailbox's domain (pos.example) is not verified there, so still nothing is sent.
+  assert.equal((await t.api('put', '/email-ses').send({ region: 'ap-south-1', username: 'AKIAGOOD', password: 'smtp-secret-pw', domains: 'other.example' })).status, 200);
+  await ec.runEmailCampaignTick();
+  assert.equal(ses.testOutbox.length + mb.testOutbox.length, 0, 'not through SES for an unverified domain, nor the mailbox server');
+  assert.match((await t.api('get', `/lead-autopilot/${id}`)).body.stats.campaign.last_error, /for pos\.example/);
+  assert.equal((await t.api('put', '/email-ses').send({ region: 'ap-south-1', username: 'AKIAGOOD', domains: 'other.example, pos.example' })).status, 200);
+  await ec.runEmailCampaignTick();
+  assert.equal(ses.testOutbox.length, 10); assert.equal(mb.testOutbox.length, 0);
+  const m = ses.testOutbox.find((x) => x.to.address === 'shop0@hw.example');
+  assert.equal(m.subject, 'A better till for HW 0'); assert.equal(m.from.address, 'contact@pos.example');
+  assert.match(m.headers['List-Unsubscribe'], /\/unsubscribe\//);
+  await ec.runEmailCampaignTick();
+  o = (await t.api('get', `/lead-autopilot/${id}`)).body;
+  assert.equal(o.stats.campaign.status, 'sending', 'stays open for the next businesses'); assert.equal(o.stats.campaign.last_error, null);
+  assert.equal(o.stats.sent, 10); assert.equal(o.stats.sent_24h, 10);
+
+  // The daily limit holds the other 3 back (2 hardware shops and the pharmacy).
+  await finishSearches(); await ap.runLeadAutopilotTick();
+  assert.equal((await t.api('get', `/lead-autopilot/${id}`)).body.stats.queued, 0);
+  const day = new Date(Date.now() - 25 * 3600000).toISOString();
+  await c.db('email_campaign_recipients').where({ campaign_id: o.stats.campaign.id }).update({ created_at: day }); // a day later
+  await ap.runLeadAutopilotTick();
+  o = (await t.api('get', `/lead-autopilot/${id}`)).body;
+  assert.equal(o.stats.queued, 3);
+  assert.equal(o.stats.round.done_pairs, 2); assert.ok(o.stats.round.done_at, 'round finished'); assert.ok(o.stats.round.next_round_at);
+
+  // A reply from one of the businesses is counted.
+  const contact = await c.db('contacts').where({ org_id: t.org.id, email: 'shop0@hw.example' }).first();
+  const web = await c.db('websites').where({ org_id: t.org.id }).first();
+  const later = new Date(Date.now() + 1000).toISOString();
+  await c.db('visitors').insert({ id: 'v-reply', org_id: t.org.id, website_id: web.id, token_hash: 'tok-reply', email: 'Shop0@hw.example', contact_id: contact.id, created_at: later });
+  await c.db('conversations').insert({ id: 'cv-reply', org_id: t.org.id, website_id: web.id, visitor_id: 'v-reply', status: 'open', channel: 'email', created_at: later });
+  await c.db('messages').insert({ id: 'm-reply', org_id: t.org.id, conversation_id: 'cv-reply', sender_type: 'visitor', body: 'How much?', created_at: later });
+  const dash = (await t.api('get', '/lead-autopilot')).body;
+  assert.equal(dash.ses.configured, true); assert.equal(dash.autopilots.length, 1);
+  assert.equal(dash.totals.replies, 1); assert.equal(dash.totals.sent, 10);
+  assert.equal(dash.daily.length, 14); assert.equal(dash.daily[13].sent, 10);
+  const act = (await t.api('get', `/lead-autopilot/${id}/activity?filter=emailed`)).body.items;
+  assert.equal(act.length, 13);
+  const a0 = act.find((x) => x.email === 'shop0@hw.example');
+  assert.equal(a0.send.status, 'sent'); assert.equal(a0.replied, true); assert.equal(a0.outreach_label, 'Emailed');
+  assert.equal((await t.api('get', `/lead-autopilot/${id}/activity?filter=skipped`)).body.items.length, 2);
+
+  // Pause stops the sending; resume carries on; the Lead finder page shows its searches.
+  assert.equal((await t.api('post', `/lead-autopilot/${id}/pause`)).body.stats.campaign.status, 'paused');
+  ses.testOutbox.length = 0; await ec.runEmailCampaignTick(); assert.equal(ses.testOutbox.length, 0);
+  assert.equal((await t.api('post', `/lead-autopilot/${id}/resume`)).body.stats.campaign.status, 'sending');
+  await ec.runEmailCampaignTick(); assert.equal(ses.testOutbox.length, 3);
+  assert.ok((await t.api('get', '/lead-finder')).body.searches.every((s) => s.autopilot_id === id));
+
+  // Another autopilot never emails an address the first one emailed.
+  const two = await t.api('post', '/lead-autopilot').send({ categories: ['electronics'], areas: ['LK-11'], source: 'osm', mailbox_id: box.body.id, subject: 'SMS for {business}', body: 'Hello' });
+  assert.equal(two.status, 201, JSON.stringify(two.body));
+  await ap.runLeadAutopilotTick();
+  const s2 = await c.db('lead_searches').where({ autopilot_id: two.body.id }).first();
+  await c.db('found_leads').insert({ id: 'dup-lead', org_id: t.org.id, search_id: s2.id, source: 'osm', source_ref: 'node/999', name: 'HW 0 again', category: 'electronics',
+    emails: JSON.stringify([{ email: 'shop0@hw.example' }]), status: 'new', crawled_at: new Date().toISOString(), created_at: new Date().toISOString() });
+  await ap.runLeadAutopilotTick();
+  assert.equal((await c.db('found_leads').where({ id: 'dup-lead' }).first()).outreach, 'skipped_emailed');
+
+  // Delete: the campaign is cancelled but kept (its addresses stay "already emailed").
+  const campId = o.stats.campaign.id;
+  assert.equal((await t.api('post', `/lead-autopilot/${id}/delete`)).status, 200);
+  assert.equal((await c.db('email_campaigns').where({ id: campId }).first()).status, 'cancelled');
+  assert.equal((await t.api('get', `/lead-autopilot/${id}`)).status, 404);
+  assert.equal((await t.api('get', '/lead-autopilot')).body.autopilots.length, 1);
+});
+
+test('lead autopilot: a designed email is kept as the campaign body; editing the business types starts the list again', async () => {
+  const t = await newTenant('AutoDesign');
+  await subscribe(t, 'business');
+  fakeOsm();
+  const box = await t.api('post', '/mailboxes').send({ email: 'contact@possystem.lk', password: 'secret-pass', display_name: 'POSSystem.lk' });
+  const html = '<!DOCTYPE html><html><body><table><tr><td>Hi {name}, see our POS</td></tr></table></body></html>';
+  const made = await t.api('post', '/lead-autopilot').send({ categories: ['hardware'], areas: ['LK', 'LK-21'], source: 'osm', mailbox_id: box.body.id, design: 'possystem', subject: '{name}, run your shop', body: html, start: false });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  assert.deepEqual(made.body.areas, ['LK'], 'All Sri Lanka stands alone');
+  assert.equal(made.body.status, 'paused');
+  const camp = await c.db('email_campaigns').where({ id: made.body.campaign_id }).first();
+  assert.equal(camp.body, html); assert.equal(camp.status, 'paused');
+  await ap.runLeadAutopilotTick();
+  assert.equal((await c.db('lead_searches').where({ org_id: t.org.id })).length, 0, 'a paused autopilot does nothing');
+  assert.equal((await t.api('post', `/lead-autopilot/${made.body.id}/resume`)).status, 200);
+  await ap.runLeadAutopilotTick();
+  assert.equal((await c.db('lead_searches').where({ org_id: t.org.id, status: 'running' })).length, 1);
+  const ed = await t.api('put', `/lead-autopilot/${made.body.id}`).send({ categories: ['pharmacies', 'bakeries'], areas: ['LK-11'], source: 'osm', mailbox_id: box.body.id, subject: 'New subject', body: html, per_hour: 200 });
+  assert.equal(ed.status, 200, JSON.stringify(ed.body));
+  assert.equal(ed.body.state.next, 0); assert.equal(ed.body.stats.round.total_pairs, 2);
+  assert.equal((await c.db('lead_searches').where({ org_id: t.org.id, status: 'running' })).length, 0, 'the old search stopped');
+  const camp2 = await c.db('email_campaigns').where({ id: made.body.campaign_id }).first();
+  assert.equal(camp2.subject, 'New subject'); assert.equal(camp2.per_hour, 200);
+});
