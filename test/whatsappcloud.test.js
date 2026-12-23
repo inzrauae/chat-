@@ -67,6 +67,25 @@ test('whatsapp: connect a number, receive a message in the inbox, agent reply is
   await post(delivery('1112223334445', { type: 'image', extra: { image: { id: 'm1', caption: 'My invoice', mime_type: 'image/jpeg' } } }));
   assert.ok(await c.db('messages').where({ conversation_id: conv.id }).where('body', 'like', 'My invoice%📷 Photo%').first());
 
+  // A photo / file Meta lets us download is saved and shown in the chat as the file itself.
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
+  wa.testMedia.set('m2', { mime: 'image/jpeg', buffer: jpeg });
+  wa.testMedia.set('m3', { mime: 'application/pdf', buffer: Buffer.from('%PDF-1.4 test') });
+  await post(delivery('1112223334445', { id: 'wamid.photo', type: 'image', extra: { image: { id: 'm2', caption: 'Payment slip', mime_type: 'image/jpeg' } } }));
+  await post(delivery('1112223334445', { id: 'wamid.doc', type: 'document', extra: { document: { id: 'm3', filename: 'Quote.PDF', mime_type: 'application/pdf' } } }));
+  await post(delivery('1112223334445', { id: 'wamid.photo2', type: 'image', extra: { image: { id: 'm2', mime_type: 'image/jpeg' } } }));
+  const withFile = async (id) => { const r = await c.db('messages').where({ wa_message_id: id }).first(); return { ...r, attachments: JSON.parse(r.attachments) }; };
+  const photo = await withFile('wamid.photo');
+  assert.equal(photo.body, 'Payment slip', 'the caption only; the photo shows below it');
+  assert.equal(photo.attachments.length, 1); assert.equal(photo.attachments[0].type, 'image/jpeg'); assert.equal(photo.attachments[0].name, 'photo.jpg');
+  const img = await c.request.get(photo.attachments[0].url);
+  assert.equal(img.status, 200); assert.deepEqual(Buffer.from(img.body), jpeg);
+  const doc = await withFile('wamid.doc');
+  assert.equal(doc.attachments[0].name, 'Quote.pdf'); assert.equal(doc.attachments[0].type, 'application/pdf');
+  assert.equal((await withFile('wamid.photo2')).body, '📷 Photo');
+  const listed = await t.api('get', `/conversations/${conv.id}`);
+  assert.ok(JSON.stringify(listed.body).includes(photo.attachments[0].url), 'the dashboard gets the photo');
+
   // Agent replies from the dashboard → sent on WhatsApp to the customer.
   wa.testOutbox.length = 0;
   const reply = await t.api('post', `/conversations/${conv.id}/messages`).send({ body: 'Yes! Packages start at Rs. 1,000.' });

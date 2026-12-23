@@ -24,6 +24,12 @@ const MAGIC = { 'image/jpeg': [[0xff, 0xd8, 0xff]], 'image/png': [[0x89, 0x50, 0
 const dir = () => path.resolve(process.env.UPLOAD_DIR || './data/uploads');
 export const ALLOWED_EXTENSIONS = Object.keys(TYPES);
 
+/** The extension this inbox stores a file type under (e.g. 'audio/ogg; codecs=opus' → 'ogg'), or null when it does not take that type. */
+export function extensionFor(mime) {
+  const m = String(mime || '').split(';')[0].trim().toLowerCase();
+  return Object.keys(TYPES).find((ext) => TYPES[ext] === m) || null;
+}
+
 /** A clean file name: no folders, no odd characters, keeps the extension. */
 function cleanName(name) {
   const base = path.basename(String(name || 'file')).replace(/[\u0000-\u001f<>:"/\\|?*]+/g, '').replace(/\s+/g, ' ').trim();

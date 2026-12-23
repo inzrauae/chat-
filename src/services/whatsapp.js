@@ -7,9 +7,9 @@ import { badRequest, notFound } from '../lib/errors.js';
 import { audit } from '../lib/audit.js';
 import { bus } from '../lib/bus.js';
 import { encryptSecret, decryptSecret } from './email.js';
-import { publicMessage, postMessage, postReplyParts, updateVisitorIdentity, sendAutoReply, inChatHistory, fillReply, DEFAULT_WIDGET, AUTO_REPLY_ID } from './chat.js';
+import { publicMessage, postMessage, postReplyParts, updateVisitorIdentity, sendAutoReply, inChatHistory, fillReply, asksForDetails, DEFAULT_WIDGET, AUTO_REPLY_ID } from './chat.js';
 import { connectionAlert } from './notifications.js';
-import { fileForDownload, filesAsText } from './files.js';
+import { fileForDownload, filesAsText, saveUpload, extensionFor, MAX_BYTES } from './files.js';
 import { formReply, formText, onFormSubmitted, sendReplyWithForm } from './waforms.js';
 
 /**
@@ -218,15 +218,60 @@ export function messageText(m) {
     case 'button': return m.button?.text || '';
     case 'interactive': return formText(m) || m.interactive?.button_reply?.title || m.interactive?.list_reply?.title || '';
     case 'reaction': return m.reaction?.emoji ? `Reacted ${m.reaction.emoji}` : '';
-    default: return '(A message type this inbox cannot show. Open WhatsApp on your phone to see it.)';
+    default:
+      console.log(`[whatsapp] message type "${m.type}" is not shown in the inbox`);
+      return '(A message type this inbox cannot show. Open WhatsApp on your phone to see it.)';
   }
 }
+
+/** Media "stored at Meta" while running tests: media id → { mime, buffer }. */
+export const testMedia = new Map();
+const MEDIA_NAMES = { image: 'photo', video: 'video', audio: 'voice-message', voice: 'voice-message', document: 'document', sticker: 'sticker' };
+
+/**
+ * Fetch the photo / file of an incoming WhatsApp message from Meta and save it like a chat upload, so it shows in the chat.
+ * Meta gives a short-lived download link per media id (needs the access token). Returns the attachments, or [] when it
+ * cannot be fetched (then the message keeps the "open WhatsApp on your phone" text).
+ */
+async function downloadMedia(row, m, uploader) {
+  const media = MEDIA[m.type] ? m[m.type] : null;
+  if (!media?.id) return [];
+  try {
+    let mime, buffer;
+    if (config.isTest) {
+      const t = testMedia.get(media.id);
+      if (!t) throw new Error('no test media');
+      ({ mime, buffer } = t);
+    } else {
+      const token = decryptSecret(fromJson(row.config, {}).access_token_enc);
+      const info = await graph(token, 'GET', `/${encodeURIComponent(media.id)}`);
+      if (!info.url) throw new Error('WhatsApp returned no download link');
+      if (info.file_size > MAX_BYTES) throw new Error('file too large');
+      const res = await fetch(info.url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30000) });
+      if (!res.ok) throw new Error(`download failed (${res.status})`);
+      buffer = Buffer.from(await res.arrayBuffer());
+      mime = info.mime_type || media.mime_type || res.headers.get('content-type');
+    }
+    const ext = extensionFor(mime || media.mime_type);
+    if (!ext) throw new Error(`file type ${mime} is not kept`);
+    // The customer's file name when there is one, always with the extension of its real type (that decides how it is served).
+    const base = String(media.filename || '').trim().replace(/\.[^.]*$/, '') || MEDIA_NAMES[m.type];
+    const name = `${base}.${ext}`;
+    return [await saveUpload(row.org_id, uploader, { name, buffer })];
+  } catch (e) {
+    console.error('[whatsapp] could not fetch the message file:', e.message);
+    return [];
+  }
+}
+
+/** The text of a message whose file was saved: the caption, or just "📷 Photo" (the file shows below it). */
+const textWithFile = (m) => { const media = m[m.type] || {}; return String(media.caption || '').trim() || `${MEDIA[m.type]}${media.filename ? `: ${media.filename}` : ''}`; };
 
 /** Turn one incoming WhatsApp message into a conversation message. Returns the message, or null when skipped. */
 export async function ingestMessage(row, m, profileName) {
   if (!m?.id || !m.from) return null;
   if (await db('messages').where({ org_id: row.org_id, wa_message_id: m.id }).first()) return null; // Meta retries deliveries
-  const body = messageText(m).trim().slice(0, 10000);
+  let body = messageText(m).trim().slice(0, 10000);
   if (!body) return null;
   const website = await db('websites').where({ id: row.website_id }).first();
   if (!website) return null;
@@ -249,7 +294,9 @@ export async function ingestMessage(row, m, profileName) {
     await db('conversations').insert(conv);
     created = true;
   }
-  const msg = { id: uuid(), org_id: row.org_id, conversation_id: conv.id, sender_type: 'visitor', sender_id: visitor.id, sender_name: name, body, attachments: toJson([]), wa_message_id: m.id, created_at: now() };
+  const files = await downloadMedia(row, m, { type: 'visitor', id: visitor.id });
+  if (files.length) body = textWithFile(m).slice(0, 10000);
+  const msg = { id: uuid(), org_id: row.org_id, conversation_id: conv.id, sender_type: 'visitor', sender_id: visitor.id, sender_name: name, body, attachments: toJson(files), wa_message_id: m.id, created_at: now() };
   await db('messages').insert(msg);
   await db('conversations').where({ id: conv.id }).update({ last_message_at: now(), status: 'open', closed_at: null });
   await db('visitors').where({ id: visitor.id }).update({ last_seen_at: now() });
@@ -269,6 +316,22 @@ export const LANG_BUTTONS = [['lang_si', 'සිංහල'], ['lang_en', 'Englis
 /** A typed answer to the language question: the button text, the language's name, or 1 / 2 / 3. */
 const TYPED_LANG = { si: ['සිංහල', 'sinhala', 'sinhalese', 'singhala', '1'], en: ['english', 'ඉංග්‍රීසි', 'ஆங்கிலம்', '2'], ta: ['தமிழ்', 'tamil', 'දෙමළ', '3'] };
 const typedLang = (text) => { const t = String(text || '').trim().toLowerCase().replace(/[.!]+$/, ''); return Object.keys(TYPED_LANG).find((k) => TYPED_LANG[k].includes(t)) || null; };
+
+/**
+ * Does a first message in this inbox look like a new customer's enquiry? Customers who chatted on the phone before the number was
+ * connected here have no history in the inbox, so their first message here is often "Thank you for the update", "Any update?",
+ * a photo or a reply to an old message: those must not get the language question. New customers write "Hello! Can I get more info
+ * on this?" (a Facebook ad), the website's WhatsApp button text, a greeting, or ask for prices / details.
+ */
+const GREETING = /^(h+i+|h+e+l+o+|helo|hey+|hai|hy|dear|good (morning|afternoon|evening|day)|ayubowan|ආයුබෝවන්|හලෝ|வணக்கம்)(\s+(there|sir|madam|team|all))?[\s!.,?🙏😊👋]*$/iu;
+const ENQUIRY = /\b(info|information|know more|more about|details?|interested|inquiry|enquiry)\b|තොරතුරු|විස්තර|දැනගන්න|தகவல்|விவரம்/i;
+export function looksLikeNewEnquiry(m, text, cfg = {}) {
+  if (m.context?.id || m.context?.from) return false; // a reply to an earlier message (one this inbox has never seen)
+  if (m.referral) return true; // came from a click-to-WhatsApp ad
+  if (m.type !== 'text') return false; // a photo, voice message, reaction…: the team looks first
+  const t = String(text || '').trim();
+  return GREETING.test(t) || ENQUIRY.test(t) || asksForDetails(t, cfg.auto_reply_words);
+}
 
 /**
  * The website's automatic reply on WhatsApp. With language buttons on: a new customer's first message (nothing earlier in the chat
@@ -296,6 +359,7 @@ async function whatsappAutoReply(conv, website, visitor, m, msg) {
   }
   // A new customer's first message: ask for the language.
   if (await inChatHistory(conv, visitor, { customerMessagesExcept: msg.id })) return null;
+  if (!looksLikeNewEnquiry(m, msg.body, cfg)) return null; // maybe a customer from before the number was connected here: the team answers
   const prompt = await bot(`${LANG_PROMPT}\n\n${LANG_BUTTONS.map(([, t]) => `[${t}]`).join(' ')}`, 'auto_reply_lang');
   return sendWhatsAppReply(conv, prompt, { interactive: { type: 'button', body: { text: LANG_PROMPT }, action: { buttons: LANG_BUTTONS.map(([bid, title]) => ({ type: 'reply', reply: { id: bid, title } })) } } });
 }
@@ -329,7 +393,8 @@ export async function ingestEcho(row, e) {
       await db('conversations').insert(conv); created = true;
     }
   }
-  const msg = { id: uuid(), org_id: row.org_id, conversation_id: conv.id, sender_type: 'agent', sender_id: null, sender_name: 'WhatsApp app', body, attachments: toJson([]), wa_message_id: e.id, created_at: now() };
+  const files = await downloadMedia(row, e, { type: 'agent', id: null });
+  const msg = { id: uuid(), org_id: row.org_id, conversation_id: conv.id, sender_type: 'agent', sender_id: null, sender_name: 'WhatsApp app', body: files.length ? textWithFile(e).slice(0, 10000) : body, attachments: toJson(files), wa_message_id: e.id, created_at: now() };
   await db('messages').insert(msg);
   await db('conversations').where({ id: conv.id }).update({ last_message_at: now() });
   const fresh = await db('conversations').where({ id: conv.id }).first();

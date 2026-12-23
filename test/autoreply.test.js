@@ -126,4 +126,20 @@ test('WhatsApp language buttons: a new customer gets සිංහල / English /
   await post(delivery(PID, { from: '94711000003', name: 'Old', text: 'price?' }));
   await new Promise((r) => setTimeout(r, 100));
   assert.equal(wa.testOutbox.filter((r) => r.body?.to === '94711000003').length, 0, 'already in the chat history: nothing automatic');
+
+  // 4. A customer from before the number was connected (no history here): their first message is not a new enquiry → no buttons.
+  await post(delivery(PID, { from: '94711000004', name: 'Danushka', text: 'Thank you for the update. Shall we proceed next step' }));
+  await post(delivery(PID, { from: '94711000005', name: 'Kamal', text: 'Any update?' }));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(wa.testOutbox.filter((r) => ['94711000004', '94711000005'].includes(r.body?.to)).length, 0, 'an old customer gets no language question');
+  assert.ok(await c.db('messages').where({ body: 'Any update?' }).first(), 'the message is still in the inbox for the team');
+});
+
+test('whatsapp: which first messages count as a new enquiry', async () => {
+  const text = (body, extra = {}) => wa.looksLikeNewEnquiry({ type: 'text', text: { body }, ...extra }, body);
+  for (const t of ['Hi', 'Hii', 'Good morning', 'Hello! Can I get more info on this?', "Hi, I'd like to know more about your POS system", 'ආයුබෝවන්! මට මේ ගැන වැඩිදුර තොරතුරු ලබා ගත හැකි ද?', 'Details please', 'price?']) assert.ok(text(t), t);
+  for (const t of ['Thank you for the update. Shall we proceed next step', 'Any update?', 'Hello.. gentle reminder pls', 'Ok dannam', 'Meeting link eka ewanna puluwanda']) assert.ok(!text(t), t);
+  assert.ok(!text('Hi', { context: { id: 'wamid.old', from: '94700000000' } }), 'a reply to an old message');
+  assert.ok(!wa.looksLikeNewEnquiry({ type: 'image', image: { id: 'm1' } }, '📷 Photo'), 'a photo first');
+  assert.ok(wa.looksLikeNewEnquiry({ type: 'text', referral: { source_type: 'ad' } }, 'Ok'), 'a click on a WhatsApp ad');
 });
