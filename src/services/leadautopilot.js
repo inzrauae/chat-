@@ -23,7 +23,10 @@ import { trackingCounts, TRACK_COLS } from './emailtracking.js';
  * With `use_manual` (on by default) it also takes the businesses found in Lead finder by hand (searches no autopilot started)
  * of its business types, in any district; each business is taken by one autopilot only (found_leads.autopilot_id).
  * Never emailed either: an address any email campaign already sent to.
+ * With `web_leads` ('*' = every website, or one website) it also emails the new leads from your websites (chat visitors who
+ * left their email), an hour after they came in, once: not customers (won / lost), not unsubscribed, not anyone already emailed.
  */
+const WEB_WAIT = 3600000; // a website lead is emailed an hour after it came in (they may still be chatting)
 const MAILBOX = 'email_inbox';
 const QUEUE_PER_TICK = 50;
 const EMAIL = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
@@ -51,6 +54,7 @@ function clean(input, prev = {}) {
     per_hour: Math.min(Math.max(Math.round(Number(v.per_hour) || 50), 10), 1000),
     repeat_days: Math.min(Math.max(Math.round(Number(v.repeat_days) || 30), 7), 180),
     use_manual: v.use_manual === undefined || v.use_manual === null ? true : !!v.use_manual,
+    web_leads: v.web_leads ? String(v.web_leads) : null,
   };
   if (out.areas.includes('LK')) out.areas = ['LK'];
   if (!out.categories.length) throw badRequest('Choose at least one business type.');
@@ -67,13 +71,14 @@ async function checkRefs(orgId, a) {
   const box = await db('integrations').where({ org_id: orgId, type: MAILBOX, id: a.mailbox_id }).first();
   if (!box) throw badRequest('Choose the mailbox to send from.');
   if (a.website_id && !(await db('websites').where({ org_id: orgId, id: a.website_id }).first('id'))) throw badRequest('Website not found.');
+  if (a.web_leads && a.web_leads !== '*' && !(await db('websites').where({ org_id: orgId, id: a.web_leads }).first('id'))) throw badRequest('Website not found.');
   if (a.source === 'google' && !(await db('integrations').where({ org_id: orgId, type: 'google_places', is_active: true }).first('id'))) throw badRequest('Add your Google Places API key in Lead finder first, or search the free sources.');
 }
 const row = async (orgId, id) => { const ap = await db('lead_autopilots').where({ org_id: orgId, id }).first(); if (!ap) throw notFound('Autopilot not found'); return ap; };
 
 export async function createAutopilot(orgId, input, actor) {
   const a = clean(input); await checkRefs(orgId, a);
-  const ap = { id: uuid(), org_id: orgId, ...a, categories: toJson(a.categories), areas: toJson(a.areas), status: input.start === false ? 'paused' : 'running',
+  const ap = { id: uuid(), org_id: orgId, ...a, web_leads_since: a.web_leads ? now() : null, categories: toJson(a.categories), areas: toJson(a.areas), status: input.start === false ? 'paused' : 'running',
     state: toJson({ next: 0, round: 1, round_started_at: now() }), created_by: actor?.id || null, created_at: now(), updated_at: now() };
   await db('lead_autopilots').insert(ap);
   await ensureCampaign(ap);
@@ -86,7 +91,7 @@ export async function updateAutopilot(orgId, id, input, actor) {
   const a = clean(input, { ...prev, categories: fromJson(prev.categories, []), areas: fromJson(prev.areas, []) }); await checkRefs(orgId, a);
   const target = (x) => JSON.stringify([x.categories, x.areas, x.source, x.keyword || null]);
   const retarget = target(a) !== target({ categories: fromJson(prev.categories, []), areas: fromJson(prev.areas, []), source: prev.source, keyword: prev.keyword || null });
-  const patch = { ...a, categories: toJson(a.categories), areas: toJson(a.areas), updated_at: now(), last_error: null,
+  const patch = { ...a, web_leads_since: a.web_leads ? (prev.web_leads ? prev.web_leads_since : now()) : null, categories: toJson(a.categories), areas: toJson(a.areas), updated_at: now(), last_error: null,
     ...(retarget ? { state: toJson({ next: 0, round: (fromJson(prev.state, {}).round || 1) + 1, round_started_at: now() }) } : {}) };
   await db('lead_autopilots').where({ id }).update(patch);
   if (retarget) { // the old list's search stops; the new list starts from the top (businesses already found are not found again)
@@ -209,7 +214,30 @@ async function queueLeads(ap) {
     await mark('queued');
     queued++; room--;
   }
+  if (room > 0 && ap.web_leads) queued += await queueWebLeads(ap, camp, room);
   return queued;
+}
+
+/** New leads from your websites (chat visitors who left their email), an hour after they came in, within the room left today. */
+async function queueWebLeads(ap, camp, room) {
+  const q = db('contacts as c').where({ 'c.org_id': ap.org_id }).whereNotNull('c.email').where('c.email', '<>', '')
+    .where((w) => w.whereNull('c.source').orWhereNot('c.source', 'lead_finder'))
+    .where((w) => w.whereNull('c.email_opt_out').orWhere('c.email_opt_out', false))
+    .where((w) => w.whereNull('c.stage').orWhereNotIn('c.stage', ['won', 'lost']))
+    .where('c.created_at', '>=', ap.web_leads_since || now()).where('c.created_at', '<=', new Date(Date.now() - WEB_WAIT).toISOString())
+    .whereNotExists(db('email_campaign_recipients as r').where('r.org_id', ap.org_id).whereRaw('r.email = lower(c.email)'))
+    .orderBy('c.created_at').limit(room).select('c.id', 'c.name', 'c.email');
+  if (ap.web_leads === '*') q.whereNotNull('c.website_id'); else q.where('c.website_id', ap.web_leads);
+  let n = 0;
+  for (const c of await q) {
+    const email = String(c.email).trim().toLowerCase();
+    if (!EMAIL.test(email)) continue;
+    try { await db('email_campaign_recipients').insert({ id: uuid(), org_id: ap.org_id, campaign_id: camp.id, contact_id: c.id, email, name: c.name, status: 'queued', created_at: now() }); }
+    catch { continue; }
+    await db('email_campaigns').where({ id: camp.id }).increment('total_count', 1);
+    n++;
+  }
+  return n;
 }
 
 /** One step of one autopilot: keep a search going, queue what was found. */
@@ -288,6 +316,7 @@ async function statsOf(ap) {
     current, searches: searches.length,
     found: num(leads?.n), read: num(leads?.read), with_email: num(leads?.with_email),
     queued: num(rec.queued), sent: num(rec.sent), failed: num(rec.failed), sent_24h: sent24, queued_24h: queued24, unsubscribed: unsub, replies, ...tr, from_lead_finder: fromManual,
+    from_websites: camp ? num((await db('email_campaign_recipients as r').join('contacts as c', 'c.id', 'r.contact_id').where({ 'r.campaign_id': camp.id }).where((w) => w.whereNull('c.source').orWhereNot('c.source', 'lead_finder')).count({ n: '*' }))[0].n) : 0,
     skipped: Object.fromEntries(Object.entries(outreach).filter(([k]) => k.startsWith('skipped_'))),
   };
 }

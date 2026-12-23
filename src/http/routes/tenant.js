@@ -968,7 +968,7 @@ r.post(`${base}/lead-finder/leads/email`, requireRole('manager'), async (req, re
 const autopilotSchema = z.object({ name: z.string().max(200).optional(), categories: z.array(z.string().max(40)).min(1).max(30), areas: z.array(z.string().max(10)).min(1).max(30),
   source: z.string().max(20), keyword: z.string().max(120).optional().nullable(), mailbox_id: z.string().min(1).max(36), website_id: z.string().max(36).optional().nullable(),
   design: z.string().max(40).optional().nullable(), subject: z.string().min(1).max(300), body: z.string().min(1).max(100000),
-  per_day: z.number().int().min(10).max(5000).optional(), per_hour: z.number().int().min(10).max(1000).optional(), repeat_days: z.number().int().min(7).max(180).optional(), use_manual: z.boolean().optional(), start: z.boolean().optional() });
+  per_day: z.number().int().min(10).max(5000).optional(), per_hour: z.number().int().min(10).max(1000).optional(), repeat_days: z.number().int().min(7).max(180).optional(), use_manual: z.boolean().optional(), web_leads: z.string().max(36).nullable().optional(), start: z.boolean().optional() });
 r.get(`${base}/lead-autopilot`, requireRole('manager'), async (req, res) => res.json(await autopilot.overview(req.org.id)));
 r.post(`${base}/lead-autopilot`, requireRole('manager'), async (req, res) => res.status(201).json(await autopilot.createAutopilot(req.org.id, validate(autopilotSchema, req.body), req.user)));
 r.get(`${base}/lead-autopilot/:id`, requireRole('manager'), async (req, res) => res.json(await autopilot.getAutopilot(req.org.id, req.params.id)));

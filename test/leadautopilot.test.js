@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { setup, teardown, newTenant, subscribe } from './helpers.js';
+import { setup, teardown, newTenant, subscribe, addWebsite } from './helpers.js';
 
 let c; let lf; let ap; let ec; let ses; let mb;
 before(async () => {
@@ -211,4 +211,42 @@ test('lead autopilot: also emails the businesses found in Lead finder by hand (s
   await ap.runLeadAutopilotTick();
   assert.equal((await c.db('found_leads').where({ id: 'm1' }).first()).autopilot_id, on.id);
   assert.equal((await t.api('get', `/lead-autopilot/${two.id}`)).body.stats.from_lead_finder, 0);
+});
+
+test('lead autopilot: new leads from your website are emailed an hour after they came in, once; older leads, customers, unsubscribed, other websites and anyone already emailed are left out', async () => {
+  const t = await newTenant('AutoWeb');
+  await subscribe(t, 'business');
+  fakeOsm();
+  await t.api('put', '/email-ses').send({ region: 'ap-south-1', username: 'AKIAGOOD', password: 'pw', domains: 'pos.example' });
+  const box = (await t.api('post', '/mailboxes').send({ email: 'contact@pos.example', password: 'secret-pass' })).body;
+  const site = (await addWebsite(t, 'POS site', 'https://pos.example')).body.website; const other = (await addWebsite(t, 'SMS site', 'https://sms.example')).body.website;
+  assert.ok(site.id && other.id);
+  const before = new Date(Date.now() - 5 * 3600000).toISOString();
+  await c.db('contacts').insert({ id: 'w-old', org_id: t.org.id, website_id: site.id, name: 'Old Lead', email: 'old@web.example', source: 'organic', stage: 'new', created_at: before, updated_at: before });
+  const made = (await t.api('post', '/lead-autopilot').send({ categories: ['hardware'], areas: ['LK-11'], source: 'osm', mailbox_id: box.id, subject: 'Hi {name}', body: 'POS', web_leads: site.id, use_manual: false })).body;
+  assert.equal(made.web_leads, site.id); assert.ok(made.web_leads_since);
+  const since = made.web_leads_since;
+  const add = (id, extra) => c.db('contacts').insert({ id, org_id: t.org.id, website_id: site.id, name: id, stage: 'new', source: 'direct', created_at: since, updated_at: since, ...extra });
+  await add('w-new', { name: 'Nimal Perera', email: 'Nimal@Web.example' });
+  await add('w-won', { email: 'won@web.example', stage: 'won' });
+  await add('w-unsub', { email: 'unsub@web.example', email_opt_out: true });
+  await add('w-other', { email: 'other@web.example', website_id: other.id });
+  await add('w-lf', { email: 'lf@web.example', source: 'lead_finder' });
+  await add('w-noemail', { email: null });
+
+  await ap.runLeadAutopilotTick();
+  const camp = made.campaign_id;
+  assert.equal((await c.db('email_campaign_recipients').where({ campaign_id: camp })).length, 0, 'not yet: they came in less than an hour ago');
+  await c.db('contacts').where({ org_id: t.org.id }).whereNot({ id: 'w-old' }).update({ created_at: new Date(Date.now() - 2 * 3600000).toISOString() });
+  await c.db('lead_autopilots').where({ id: made.id }).update({ web_leads_since: new Date(Date.now() - 3 * 3600000).toISOString() }); // switched on 3 hours ago; the old lead came in 5 hours ago
+  await ap.runLeadAutopilotTick(); await ap.runLeadAutopilotTick();
+  const rec = await c.db('email_campaign_recipients').where({ campaign_id: camp });
+  assert.deepEqual(rec.map((r) => r.email).sort(), ['nimal@web.example'], 'only the new lead from this website, once');
+  assert.equal((await t.api('get', `/lead-autopilot/${made.id}`)).body.stats.from_websites, 1);
+
+  // Switched to every website: the other website's lead too, and nobody twice.
+  await t.api('put', `/lead-autopilot/${made.id}`).send({ categories: ['hardware'], areas: ['LK-11'], source: 'osm', mailbox_id: box.id, subject: 'Hi {name}', body: 'POS', web_leads: '*', use_manual: false });
+  await ap.runLeadAutopilotTick();
+  assert.deepEqual((await c.db('email_campaign_recipients').where({ campaign_id: camp })).map((r) => r.email).sort(), ['nimal@web.example', 'other@web.example']);
+  assert.equal((await t.api('put', `/lead-autopilot/${made.id}`).send({ categories: ['hardware'], areas: ['LK-11'], source: 'osm', mailbox_id: box.id, subject: 'x', body: 'POS', web_leads: 'not-mine' })).status, 400);
 });
