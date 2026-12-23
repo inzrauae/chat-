@@ -20,6 +20,9 @@ import { trackingCounts, TRACK_COLS } from './emailtracking.js';
  * Never emailed: an address that unsubscribed or bounced, an address any autopilot already emailed, and an address that
  * already belongs to a contact who did not come from Lead finder (a customer or someone who wrote to you).
  * At most `per_day` new businesses are queued in any 24 hours.
+ * With `use_manual` (on by default) it also takes the businesses found in Lead finder by hand (searches no autopilot started)
+ * of its business types, in any district; each business is taken by one autopilot only (found_leads.autopilot_id).
+ * Never emailed either: an address any email campaign already sent to.
  */
 const MAILBOX = 'email_inbox';
 const QUEUE_PER_TICK = 50;
@@ -47,6 +50,7 @@ function clean(input, prev = {}) {
     per_day: Math.min(Math.max(Math.round(Number(v.per_day) || 100), 10), 5000),
     per_hour: Math.min(Math.max(Math.round(Number(v.per_hour) || 50), 10), 1000),
     repeat_days: Math.min(Math.max(Math.round(Number(v.repeat_days) || 30), 7), 180),
+    use_manual: v.use_manual === undefined || v.use_manual === null ? true : !!v.use_manual,
   };
   if (out.areas.includes('LK')) out.areas = ['LK'];
   if (!out.categories.length) throw badRequest('Choose at least one business type.');
@@ -168,19 +172,31 @@ async function queueLeads(ap) {
   const [{ n }] = await db('email_campaign_recipients').where({ campaign_id: camp.id }).where('created_at', '>=', dayAgo).count({ n: '*' });
   let room = Math.min(QUEUE_PER_TICK, ap.per_day - Number(n));
   if (room <= 0) return 0;
+  const cats = fromJson(ap.categories, []).filter((k) => k !== 'custom');
+  const custom = fromJson(ap.categories, []).includes('custom') && ap.keyword ? String(ap.keyword).trim().toLowerCase() : null;
   const leads = await db('found_leads as l').join('lead_searches as s', 's.id', 'l.search_id')
-    .where({ 's.autopilot_id': ap.id, 'l.org_id': ap.org_id }).whereNull('l.outreach').whereNot('l.status', 'ignored')
+    .where({ 'l.org_id': ap.org_id }).whereNull('l.outreach').whereNull('l.autopilot_id').whereNot('l.status', 'ignored')
+    .where((w) => {
+      w.where('s.autopilot_id', ap.id);
+      // Businesses found in Lead finder by hand, of this autopilot's business types (any district).
+      if (ap.use_manual !== false && ap.use_manual !== 0) w.orWhere((m) => m.whereNull('s.autopilot_id').where((k) => {
+        if (cats.length) k.whereIn('s.category', cats);
+        if (custom) k.orWhere((x) => x.where('s.category', 'custom').whereRaw('lower(trim(s.keyword)) = ?', [custom]));
+        if (!cats.length && !custom) k.whereRaw('1 = 0');
+      }));
+    })
     .whereNotNull('l.crawled_at').whereNotNull('l.emails').where('l.emails', '<>', '[]')
     .orderBy('l.created_at').limit(QUEUE_PER_TICK * 2).select('l.*');
   let queued = 0;
   for (const l of leads) {
     if (room <= 0) break;
-    const mark = (outreach, extra = {}) => db('found_leads').where({ id: l.id }).update({ outreach, ...extra });
+    const mark = (outreach, extra = {}) => db('found_leads').where({ id: l.id }).update({ outreach, autopilot_id: ap.id, ...extra });
     const email = String(fromJson(l.emails, [])[0]?.email || '').trim().toLowerCase();
     if (!EMAIL.test(email)) { await mark('skipped_bad_email'); continue; }
     if (await db('contacts').where({ org_id: ap.org_id, email_opt_out: true }).whereRaw('lower(email) = ?', [email]).first('id')) { await mark('skipped_unsubscribed'); continue; }
+    // Emailed before by an autopilot, or by any email campaign (e.g. a hand-made campaign to Lead finder businesses).
     const emailed = await db('email_campaign_recipients as r').join('email_campaigns as c', 'c.id', 'r.campaign_id')
-      .where({ 'r.org_id': ap.org_id, 'r.email': email }).whereNotNull('c.autopilot_id').first('r.id');
+      .where({ 'r.org_id': ap.org_id, 'r.email': email }).where((w) => w.whereNotNull('c.autopilot_id').orWhere('r.status', 'sent')).first('r.id');
     if (emailed) { await mark('skipped_emailed'); continue; }
     const existing = await db('contacts').where({ org_id: ap.org_id }).whereRaw('lower(email) = ?', [email]).first('id', 'source');
     if (existing && existing.source !== 'lead_finder') { await mark('skipped_customer', { status: 'added', contact_id: existing.id }); continue; }
@@ -241,7 +257,10 @@ async function statsOf(ap) {
   const ids = searches.map((s) => s.id);
   const [leads] = ids.length ? await db('found_leads').whereIn('search_id', ids).count({ n: '*' })
     .sum({ read: db.raw('case when crawled_at is null then 0 else 1 end') }).sum({ with_email: db.raw("case when emails is not null and emails <> '[]' then 1 else 0 end") }) : [{}];
-  const outreach = ids.length ? Object.fromEntries((await db('found_leads').whereIn('search_id', ids).whereNotNull('outreach').select('outreach').count({ n: '*' }).groupBy('outreach')).map((r) => [r.outreach, num(r.n)])) : {};
+  const mine = (q) => q.where((w) => { w.where('autopilot_id', ap.id); if (ids.length) w.orWhereIn('search_id', ids); });
+  const outreach = Object.fromEntries((await mine(db('found_leads')).whereNotNull('outreach').select('outreach').count({ n: '*' }).groupBy('outreach')).map((r) => [r.outreach, num(r.n)]));
+  // Businesses it took from Lead finder searches made by hand.
+  const fromManual = num((await db('found_leads').where({ autopilot_id: ap.id, outreach: 'queued' }).modify((q) => { if (ids.length) q.whereNotIn('search_id', ids); }).count({ n: '*' }))[0].n);
   const camp = ap.campaign_id ? await db('email_campaigns').where({ id: ap.campaign_id }).first() : null;
   let rec = {}; let sent24 = 0; let queued24 = 0; let unsub = 0; let replies = 0;
   if (camp) {
@@ -268,11 +287,11 @@ async function statsOf(ap) {
       next_search: nextPair ? `${CATEGORIES[nextPair[0]]?.label} · ${AREAS[nextPair[1]]}` : null },
     current, searches: searches.length,
     found: num(leads?.n), read: num(leads?.read), with_email: num(leads?.with_email),
-    queued: num(rec.queued), sent: num(rec.sent), failed: num(rec.failed), sent_24h: sent24, queued_24h: queued24, unsubscribed: unsub, replies, ...tr,
+    queued: num(rec.queued), sent: num(rec.sent), failed: num(rec.failed), sent_24h: sent24, queued_24h: queued24, unsubscribed: unsub, replies, ...tr, from_lead_finder: fromManual,
     skipped: Object.fromEntries(Object.entries(outreach).filter(([k]) => k.startsWith('skipped_'))),
   };
 }
-const pub = (ap) => ({ ...ap, categories: fromJson(ap.categories, []), areas: fromJson(ap.areas, []), state: fromJson(ap.state, {}) });
+const pub = (ap) => ({ ...ap, use_manual: ap.use_manual !== false && ap.use_manual !== 0, categories: fromJson(ap.categories, []), areas: fromJson(ap.areas, []), state: fromJson(ap.state, {}) });
 export async function getAutopilot(orgId, id) { const ap = await row(orgId, id); return { ...pub(ap), stats: await statsOf(ap) }; }
 
 /** The whole page: Amazon SES status, every autopilot with its numbers, emails sent per day (last 14 days). */
@@ -301,8 +320,8 @@ export async function overview(orgId) {
 /** The businesses an autopilot found, with what happened to each (newest first). */
 export async function activity(orgId, id, { filter = '' } = {}) {
   const ap = await row(orgId, id);
-  const q = db('found_leads as l').join('lead_searches as s', 's.id', 'l.search_id').where({ 's.autopilot_id': ap.id, 'l.org_id': orgId })
-    .orderBy('l.created_at', 'desc').limit(300).select('l.id', 'l.name', 'l.kind', 'l.city', 'l.website', 'l.host', 'l.emails', 'l.phone', 'l.outreach', 'l.contact_id', 'l.crawled_at', 'l.crawl_error', 'l.created_at', 's.category', 's.area');
+  const q = db('found_leads as l').join('lead_searches as s', 's.id', 'l.search_id').where({ 'l.org_id': orgId }).where((w) => w.where('s.autopilot_id', ap.id).orWhere('l.autopilot_id', ap.id))
+    .orderBy('l.created_at', 'desc').limit(300).select('l.id', 'l.name', 'l.kind', 'l.city', 'l.website', 'l.host', 'l.emails', 'l.phone', 'l.outreach', 'l.contact_id', 'l.crawled_at', 'l.crawl_error', 'l.created_at', 's.category', 's.area', 's.autopilot_id as search_autopilot');
   if (filter === 'emailed') q.where('l.outreach', 'queued');
   else if (filter === 'skipped') q.where('l.outreach', 'like', 'skipped_%');
   else if (filter === 'no_email') q.whereNotNull('l.crawled_at').where((w) => w.whereNull('l.emails').orWhere('l.emails', '[]'));
@@ -320,7 +339,7 @@ export async function activity(orgId, id, { filter = '' } = {}) {
   return leads.map((l) => {
     const email = String(fromJson(l.emails, [])[0]?.email || '').toLowerCase() || null; const r = email ? rec[email] : null;
     return { id: l.id, name: l.name, kind: l.kind, city: l.city, website: l.website, host: l.host, phone: l.phone, email, found_on: fromJson(l.emails, [])[0]?.found_on || null,
-      search: `${CATEGORIES[l.category]?.label || l.category} · ${AREAS[l.area] || l.area}`, contact_id: l.contact_id, created_at: l.created_at,
+      search: `${CATEGORIES[l.category]?.label || l.category} · ${AREAS[l.area] || l.area}${l.search_autopilot ? '' : ' · from Lead finder'}`, by_hand: !l.search_autopilot, contact_id: l.contact_id, created_at: l.created_at,
       reading: !l.crawled_at, crawl_error: l.crawl_error, outreach: l.outreach, outreach_label: OUTREACH[l.outreach] || null,
       send: r ? { status: r.status, error: r.error, sent_at: r.sent_at, via_ses: !!r.ses_message_id, ...Object.fromEntries(TRACK_COLS.map((k) => [k, r[k] ?? null])) } : null, replied: email ? replied.has(email) : false };
   });

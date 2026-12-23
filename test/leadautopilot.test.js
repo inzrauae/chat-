@@ -168,3 +168,47 @@ test('lead autopilot: a designed email is kept as the campaign body; editing the
   const camp2 = await c.db('email_campaigns').where({ id: made.body.campaign_id }).first();
   assert.equal(camp2.subject, 'New subject'); assert.equal(camp2.per_hour, 200);
 });
+
+test('lead autopilot: also emails the businesses found in Lead finder by hand (same business types, any district), each once; not if switched off or already emailed by a campaign', async () => {
+  const t = await newTenant('AutoManual');
+  await subscribe(t, 'business');
+  fakeOsm();
+  await t.api('put', '/email-ses').send({ region: 'ap-south-1', username: 'AKIAGOOD', password: 'pw', domains: 'pos.example' });
+  const box = (await t.api('post', '/mailboxes').send({ email: 'contact@pos.example', password: 'secret-pass' })).body;
+  const at = new Date().toISOString();
+  await c.db('lead_searches').insert({ id: 'hand-1', org_id: t.org.id, category: 'hardware', area: 'LK-31', source: 'osm', status: 'done', created_at: at, updated_at: at });
+  const lead = (id, name, email, crawled = true) => ({ id, org_id: t.org.id, search_id: 'hand-1', source: 'osm', source_ref: `node/${id}`, name, category: 'hardware',
+    emails: JSON.stringify([{ email }]), status: 'new', crawled_at: crawled ? at : null, created_at: at });
+  await c.db('found_leads').insert([lead('m1', 'Galle Hardware', 'galle@hand.example'), lead('m2', 'Mailed Before', 'mailed@hand.example'), lead('m3', 'Still Reading', 'later@hand.example', false)]);
+  await c.db('lead_searches').insert({ id: 'hand-2', org_id: t.org.id, category: 'pharmacies', area: 'LK-31', source: 'osm', status: 'done', created_at: at, updated_at: at });
+  await c.db('found_leads').insert({ ...lead('m4', 'Galle Pharmacy', 'rx@hand.example'), search_id: 'hand-2' });
+  // A campaign made by hand already emailed one of them.
+  await t.api('post', '/contacts').send({ name: 'Mailed Before', email: 'mailed@hand.example', stage: 'interested' });
+  const old = (await t.api('post', '/email-campaigns').send({ mailbox_id: box.id, subject: 'Hi', body: 'x', stages: ['interested'], start: true })).body;
+  ec._clearHolds(); await ec.runEmailCampaignTick();
+  assert.equal((await c.db('email_campaign_recipients').where({ campaign_id: old.id }).first()).status, 'sent');
+
+  const off = (await t.api('post', '/lead-autopilot').send({ categories: ['hardware'], areas: ['LK-11'], source: 'osm', mailbox_id: box.id, subject: 'Hi {business}', body: 'POS', use_manual: false })).body;
+  assert.equal(off.use_manual, false);
+  await ap.runLeadAutopilotTick(); await ap.runLeadAutopilotTick();
+  assert.equal((await c.db('found_leads').where({ id: 'm1' }).first()).outreach, null, 'switched off: hand-found businesses are left alone');
+  await t.api('post', `/lead-autopilot/${off.id}/delete`);
+
+  const on = (await t.api('post', '/lead-autopilot').send({ categories: ['hardware'], areas: ['LK-11'], source: 'osm', mailbox_id: box.id, subject: 'Hi {business}', body: 'POS' })).body;
+  assert.equal(on.use_manual, true, 'on by default');
+  await ap.runLeadAutopilotTick();
+  const m = Object.fromEntries((await c.db('found_leads').whereIn('id', ['m1', 'm2', 'm3', 'm4'])).map((l) => [l.id, l]));
+  assert.equal(m.m1.outreach, 'queued'); assert.equal(m.m1.autopilot_id, on.id, 'a hardware shop found by hand in another district is emailed');
+  assert.equal(m.m2.outreach, 'skipped_emailed', 'already emailed by a campaign');
+  assert.equal(m.m3.outreach, null, 'waits until its website is read');
+  assert.equal(m.m4.outreach, null, 'another business type is not this autopilot\'s');
+  const o = (await t.api('get', `/lead-autopilot/${on.id}`)).body;
+  assert.equal(o.stats.from_lead_finder, 1); assert.equal(o.stats.queued, 1);
+  const act = (await t.api('get', `/lead-autopilot/${on.id}/activity?filter=emailed`)).body.items;
+  assert.ok(act.some((x) => x.name === 'Galle Hardware' && x.by_hand && /from Lead finder/.test(x.search)));
+  // A second autopilot for the same type does not take it again.
+  const two = (await t.api('post', '/lead-autopilot').send({ categories: ['hardware'], areas: ['LK-21'], source: 'osm', mailbox_id: box.id, subject: 'Again', body: 'POS' })).body;
+  await ap.runLeadAutopilotTick();
+  assert.equal((await c.db('found_leads').where({ id: 'm1' }).first()).autopilot_id, on.id);
+  assert.equal((await t.api('get', `/lead-autopilot/${two.id}`)).body.stats.from_lead_finder, 0);
+});
