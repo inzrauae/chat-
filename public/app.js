@@ -1747,6 +1747,7 @@ ${d.autopilots.map(card).join('') || (d.mailboxes.length ? `<div class="card"><h
 <div class="grid g2"><label>Name<input name="name" maxlength="200" value="${esc(v.name || '')}" placeholder="POS to shops in Western Province"></label>
 <label>Send from<select name="mailbox_id">${d.mailboxes.map((m) => `<option value="${m.id}" ${m.id === v.mailbox_id ? 'selected' : ''}>${esc(m.display_name ? `${m.display_name} <${m.email}>` : m.email)}</option>`).join('')}</select></label></div>
 <fieldset class="aud"><legend>Businesses to find</legend>
+<p class="muted small" style="margin:0 0 6px">Click the business types and districts to choose them (chosen ones turn green).</p>
 <div class="aud-row"><span>Business types</span>${pick('categories', d.categories, v.categories)}</div>
 <div class="aud-row"><span>Districts</span>${pick('areas', d.areas, v.areas)}</div>
 <div class="grid g2"><label>Search in<select name="source">${Object.entries(d.sources).map(([k, l]) => `<option value="${k}" ${k === v.source ? 'selected' : ''} ${k === 'google' && !d.google ? 'disabled' : ''}>${esc(l)}${k === 'all' ? ' (recommended)' : ''}${k === 'google' && !d.google ? ' (add the key in Lead finder)' : ''}</option>`).join('')}</select></label>
@@ -1764,7 +1765,7 @@ ${d.autopilots.map(card).join('') || (d.mailboxes.length ? `<div class="card"><h
 <label class="inline"><input type="checkbox" name="use_manual" ${v.use_manual === false ? '' : 'checked'}> Also email the businesses I find in Lead finder myself (same business types, any district)</label>
 <label>Also email new leads from my websites<select name="web_leads"><option value="">No</option><option value="*" ${v.web_leads === '*' ? 'selected' : ''}>Yes: from all my websites</option>${sites.filter(([k]) => k).map(([k, l]) => `<option value="${k}" ${k === v.web_leads ? 'selected' : ''}>Yes: from ${esc(l)}</option>`).join('')}</select><span class="muted small" style="font-weight:400">People who leave their email in your website chat get this email an hour later, once. Unsubscribed people and anyone already emailed are always left out.</span></label>
 <label class="inline"><input type="checkbox" name="web_leads_all" ${v.web_leads_all ? 'checked' : ''}> Also the website leads and customers already in Contacts (otherwise only new leads, and not customers)</label>
-<p class="muted small">Keep the daily number inside your Amazon SES sending quota (a new SES account in the sandbox sends only to verified addresses: request production access first). Never emailed: unsubscribed or bounced addresses, addresses any autopilot already emailed, and your existing contacts.</p>
+<p class="muted small">Keep the daily number inside your Amazon SES sending quota (SES → Account dashboard). Never emailed: unsubscribed or bounced addresses, addresses any autopilot already emailed, and your existing contacts.</p>
 ${a ? '' : '<label class="inline"><input type="checkbox" name="start" checked> Start now</label>'}
 <div class="row"><button class="btn">${a ? 'Save' : 'Create autopilot'}</button></div></form>`, (body, close) => {
       const f = body.querySelector('#apf');
@@ -1792,7 +1793,15 @@ ${a ? '' : '<label class="inline"><input type="checkbox" name="start" checked> S
         catch (x) { fail(x); } finally { e.target.disabled = false; }
       };
       f.onsubmit = async (e) => {
-        e.preventDefault(); const b = f.querySelector('button:not([type])') || f.querySelector('.row:last-child .btn'); b.disabled = true;
+        e.preventDefault();
+        // Business types and districts are buttons: say so plainly when none is chosen, and show where.
+        for (const [k, what] of [['categories', 'at least one business type (e.g. Restaurants)'], ['areas', 'at least one district (or All Sri Lanka)']]) {
+          if (chosen(k).length) continue;
+          const box = f.querySelector(`.aud-chips[data-k="${k}"]`); box.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          box.style.outline = '2px solid var(--bad)'; box.style.borderRadius = '8px'; setTimeout(() => { box.style.outline = ''; }, 2500);
+          return toast(`Click ${what} so it turns green`);
+        }
+        const b = f.querySelector('button:not([type])') || f.querySelector('.row:last-child .btn'); b.disabled = true;
         const payload = { name: f.name.value.trim() || undefined, mailbox_id: f.mailbox_id.value, categories: chosen('categories'), areas: chosen('areas'), source: f.source.value, keyword: f.keyword.value.trim() || null,
           design: f.design.value || null, subject: f.subject.value.trim(), body: f.body.value.trim(), per_day: Number(f.per_day.value) || 100, per_hour: Number(f.per_hour.value) || 50,
           repeat_days: Number(f.repeat_days.value) || 30, website_id: f.website_id.value || null, use_manual: f.use_manual.checked, web_leads: f.web_leads.value || null, web_leads_all: !!f.web_leads.value && f.web_leads_all.checked, ...(a ? {} : { start: f.start.checked }) };
