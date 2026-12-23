@@ -248,6 +248,12 @@ export async function runEmailCampaignTick() {
             await db('email_campaigns').where({ id: c.id }).update({ last_error: `Waiting: the mail server's sending limit was reached (${String(e.response || e.message || '').slice(0, 200)}). Sending continues by itself in 20 minutes.`.slice(0, 500), updated_at: now() });
             break;
           }
+          // Lead autopilot runs by itself: while SES is in the sandbox (or the domain is not verified yet) it waits and tries again every hour, instead of stopping.
+          if (c.autopilot_id && ses && /not verified/i.test(raw)) {
+            holdUntil.set(c.id, Date.now() + 3600000);
+            await db('email_campaigns').where({ id: c.id }).update({ last_error: `Waiting: Amazon SES refused (${String(e.response || e.message || '').slice(0, 160)}). While SES is in the sandbox it only sends to verified addresses: request production access in SES → Account dashboard. Tried again every hour; sending starts by itself once SES allows it.`.slice(0, 500), updated_at: now() });
+            break;
+          }
           if (AUTH.test(`${e.code || ''} ${e.responseCode || ''} ${e.message || ''}`) || e.code === 'ECONNECTION' || e.code === 'ETIMEDOUT' || (ses && SES_STOP.test(raw))) {
             if (ses) await recordSesError(ses.id, why);
             await db('email_campaigns').where({ id: c.id }).update({ status: 'paused', last_error: `Paused: ${why}`.slice(0, 500), updated_at: now() }); break;

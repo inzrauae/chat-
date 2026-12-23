@@ -374,16 +374,21 @@ export async function crawlLead(lead) {
 
 // ------------------------------------------------------------------ background work, only while the server is idle
 const loopDelay = monitorEventLoopDelay({ resolution: 20 }); loopDelay.enable();
-export function serverBusy() {
+/** How much of the server is free right now: 0 = busy (background work waits) … 1 = idle. CPU load per core, event-loop delay, memory. */
+export function serverRoom() {
   const load = os.loadavg()[0] / Math.max(1, os.cpus().length);
   const lag = loopDelay.mean / 1e6; loopDelay.reset();
   const mem = 1 - os.freemem() / os.totalmem();
-  return load > 0.6 || lag > 60 || mem > 0.92;
+  if (load > 0.6 || lag > 60 || mem > 0.92) return 0;
+  return Math.max(0, Math.min(1 - load / 0.6, 1 - lag / 60, (0.92 - mem) / 0.5, 1));
 }
+export const serverBusy = () => serverRoom() === 0;
+const CRAWL_MIN = 3; const CRAWL_MAX = 8; const CRAWL_PARALLEL = 4;
 let working = false;
 /** One small unit of work: a fetch step of one search, or reading a few websites. Returns what it did. */
 export async function runLeadFinderTick({ force = false } = {}) {
-  if (working) return 'busy-self'; if (!force && serverBusy()) return 'server-busy';
+  if (working) return 'busy-self';
+  const room = force ? 1 : serverRoom(); if (!room) return 'server-busy';
   working = true;
   try {
     const s = await db('lead_searches').where({ status: 'running' }).orderBy('updated_at');
@@ -399,8 +404,12 @@ export async function runLeadFinderTick({ force = false } = {}) {
       return 'fetched';
     }
     const ids = s.map((x) => x.id); if (!ids.length) return 'idle';
-    const batch = await db('found_leads').whereIn('search_id', ids).whereNull('crawled_at').orderBy('created_at').limit(3);
-    for (const l of batch) { if (!force && serverBusy()) break; await crawlLead(l).catch((e) => db('found_leads').where({ id: l.id }).update({ crawled_at: now(), crawl_error: clip(e.message, 300) })); }
+    // More websites at a time when the server is idle, fewer when it is working (balanced with chats and everything else).
+    const batch = await db('found_leads').whereIn('search_id', ids).whereNull('crawled_at').orderBy('created_at').limit(force ? CRAWL_MIN : Math.round(CRAWL_MIN + (CRAWL_MAX - CRAWL_MIN) * room));
+    for (let i = 0; i < batch.length; i += CRAWL_PARALLEL) {
+      if (i && !force && serverBusy()) break;
+      await Promise.all(batch.slice(i, i + CRAWL_PARALLEL).map((l) => crawlLead(l).catch((e) => db('found_leads').where({ id: l.id }).update({ crawled_at: now(), crawl_error: clip(e.message, 300) }))));
+    }
     for (const x of s) {
       if (fromJson(x.state, {}).fetched && !(await db('found_leads').where({ search_id: x.id }).whereNull('crawled_at').first('id'))) await db('lead_searches').where({ id: x.id }).update({ status: 'done', updated_at: now() });
     }
@@ -408,10 +417,18 @@ export async function runLeadFinderTick({ force = false } = {}) {
   } finally { working = false; }
 }
 let timer = null;
-function kick() { if (timer && !config.isTest) setTimeout(() => runLeadFinderTick().catch((e) => console.error('[lead finder]', e.message)), 2000).unref(); }
+function kick() { if (timer && !config.isTest) setTimeout(tickLoop, 2000).unref(); }
+// While websites are waiting to be read and the server has room, the next batch follows after a few seconds instead of 30.
+let soon = null;
+function tickLoop() {
+  runLeadFinderTick().then((r) => {
+    if (r !== 'crawled' || soon || serverBusy()) return;
+    soon = setTimeout(() => { soon = null; tickLoop(); }, 5000); soon.unref();
+  }).catch((e) => console.error('[lead finder]', e.message));
+}
 export function startLeadFinder() {
   if (timer || config.isTest) return;
-  timer = setInterval(() => runLeadFinderTick().catch((e) => console.error('[lead finder]', e.message)), 30000);
+  timer = setInterval(tickLoop, 30000);
   timer.unref();
   // New Overture Maps release (monthly): checked twice a day, copied in while the server is not busy.
   const refresh = () => { if (!serverBusy()) syncOverture().catch((e) => console.error('[lead finder] Overture', e.message)); };

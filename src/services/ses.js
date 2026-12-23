@@ -53,7 +53,7 @@ export function sesFriendly(e) {
 }
 
 export async function sesTransport(c) {
-  if (config.isTest) return footerTransport({ sendMail: async (m) => { if (c.username === 'fail') throw Object.assign(new Error('535 Authentication Credentials Invalid'), { responseCode: 535 }); testOutbox.push(m); return { messageId: m.messageId, response: `250 Ok ses-test-${testOutbox.length}` }; }, verify: async () => { if (c.username === 'fail') throw new Error('535 Authentication Credentials Invalid'); return true; } });
+  if (config.isTest) return footerTransport({ sendMail: async (m) => { if (/sandbox/.test(m.to?.address || m.to)) throw Object.assign(new Error('Message rejected: Email address is not verified. The following identities failed the check in region AP-SOUTH-1: x'), { responseCode: 554, response: '554 Message rejected: Email address is not verified.' }); if (c.username === 'fail') throw Object.assign(new Error('535 Authentication Credentials Invalid'), { responseCode: 535 }); testOutbox.push(m); return { messageId: m.messageId, response: `250 Ok ses-test-${testOutbox.length}` }; }, verify: async () => { if (c.username === 'fail') throw new Error('535 Authentication Credentials Invalid'); return true; } });
   const nodemailer = (await import('nodemailer')).default;
   const host = sesHost(c.region);
   const { address } = await resolveHost(host, 587);

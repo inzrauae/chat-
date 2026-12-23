@@ -162,3 +162,19 @@ test('Campaign report: Amazon SES delivered / bounced per email, opens (image) a
   assert.equal(b.bounce_type, 'permanent'); assert.match(b.bounce_reason, /user unknown/); assert.equal(b.opened_at, null);
   assert.ok(!('ses_message_id' in a), 'SES ids stay on the server');
 });
+
+test('Lead autopilot campaign: while Amazon SES is in the sandbox it waits (tries again later) instead of stopping; an ordinary campaign pauses', async () => {
+  const t = await newTenant('SesSandbox');
+  await subscribe(t, 'business');
+  await t.api('put', '/email-ses').send({ region: 'ap-south-1', username: 'AKIAGOOD', password: 'pw', domains: 'sand.example' });
+  const box = (await t.api('post', '/mailboxes').send({ email: 'offers@sand.example', password: 'secret-pass' })).body;
+  await t.api('post', '/contacts').send({ name: 'Shop', email: 'shop@sandbox.example', stage: 'interested' });
+  const mk = async () => (await t.api('post', '/email-campaigns').send({ mailbox_id: box.id, subject: 'Hi', body: 'Offer', stages: ['interested'], start: true })).body;
+  const auto = await mk(); const plain = await mk();
+  await c.db('email_campaigns').where({ id: auto.id }).update({ autopilot_id: 'ap-test' });
+  ec._clearHolds(); await ec.runEmailCampaignTick();
+  const a = await c.db('email_campaigns').where({ id: auto.id }).first(); const p = await c.db('email_campaigns').where({ id: plain.id }).first();
+  assert.equal(a.status, 'sending', 'the autopilot keeps going'); assert.match(a.last_error, /^Waiting: .*production access/);
+  assert.equal((await c.db('email_campaign_recipients').where({ campaign_id: auto.id }).first()).status, 'queued', 'the business is tried again later, not failed');
+  assert.equal(p.status, 'paused'); assert.match(p.last_error, /^Paused: /);
+});
