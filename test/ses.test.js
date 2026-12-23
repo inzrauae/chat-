@@ -1,0 +1,105 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { setup, teardown, newTenant, subscribe } from './helpers.js';
+
+let c; let ses; let ec; let mb;
+before(async () => {
+  c = await setup();
+  ses = await import('../src/services/ses.js'); ec = await import('../src/services/emailcampaigns.js'); mb = await import('../src/services/emailinbox.js');
+});
+after(teardown);
+
+// A pretend Amazon SNS: signs messages with our own key; the "certificate" link returns its public key.
+const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const CERT = 'https://sns.ap-south-1.amazonaws.com/SimpleNotificationService-test.pem';
+const TOPIC = 'arn:aws:sns:ap-south-1:123456789012:ses-feedback';
+function snsMessage(fields, key = privateKey) {
+  const m = { MessageId: crypto.randomUUID(), Timestamp: new Date().toISOString(), TopicArn: TOPIC, SignatureVersion: '2', SigningCertURL: CERT, ...fields };
+  const keys = m.Type === 'Notification' ? ['Message', 'MessageId', 'Subject', 'Timestamp', 'TopicArn', 'Type'] : ['Message', 'MessageId', 'SubscribeURL', 'Timestamp', 'Token', 'TopicArn', 'Type'];
+  m.Signature = crypto.sign('sha256', Buffer.from(keys.filter((k) => m[k] !== undefined).map((k) => `${k}\n${m[k]}\n`).join('')), key).toString('base64');
+  return m;
+}
+const fetched = [];
+const post = (path, m) => c.request.post(path).set('content-type', 'text/plain; charset=UTF-8').send(JSON.stringify(m));
+
+test('Amazon SES: the login is checked before saving and the password never returned; campaigns go through SES from the mailbox address; paused SES falls back to the mailbox', async () => {
+  const t = await newTenant('SesMkt');
+  await subscribe(t, 'business');
+  assert.deepEqual((await t.api('get', '/email-ses')).body, { configured: false });
+  assert.equal((await t.api('get', '/email-sending')).body.ses, false);
+
+  assert.equal((await t.api('put', '/email-ses').send({ region: 'ap-south-1', username: 'fail', password: 'x' })).status, 400, 'a login SES refuses is not saved');
+  assert.equal((await t.api('put', '/email-ses').send({ region: 'mars', username: 'AKIAGOOD', password: 'smtp-secret-pw' })).status, 400, 'region checked');
+  const saved = await t.api('put', '/email-ses').send({ region: 'ap-south-1', username: 'AKIAGOOD', password: 'smtp-secret-pw', config_set: 'campaigns' });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.equal(saved.body.host, 'email-smtp.ap-south-1.amazonaws.com');
+  assert.match(saved.body.sns_url, /\/api\/webhooks\/ses\//);
+  assert.ok(!JSON.stringify(saved.body).includes('smtp-secret') && !JSON.stringify(saved.body).includes('password_enc'), 'the password is never returned');
+  assert.ok(!JSON.stringify((await t.api('get', '/integrations')).body).includes('email_ses'), 'not in the generic integrations list');
+  assert.deepEqual((await t.api('get', '/email-sending')).body, { ses: true, region: 'ap-south-1' });
+  // Saving again without a password keeps the saved one.
+  assert.equal((await t.api('put', '/email-ses').send({ region: 'ap-south-1', username: 'AKIAGOOD', config_set: 'campaigns' })).status, 200);
+
+  const box = await t.api('post', '/mailboxes').send({ email: 'contact@pos.example', password: 'secret-pass', display_name: 'POSSystem.lk' });
+  assert.equal(box.status, 201);
+  for (const [name, email] of [['Kasun Perera', 'kasun@ses.example'], ['Nimal', 'nimal@ses.example']]) assert.equal((await t.api('post', '/contacts').send({ name, email, stage: 'interested' })).status, 201);
+
+  ses.testOutbox.length = 0; mb.testOutbox.length = 0;
+  assert.equal((await t.api('post', '/email-campaigns/test').send({ mailbox_id: box.body.id, subject: 'Hi {name}', body: 'Offer', to: 'me@pos.example' })).status, 200);
+  assert.equal(ses.testOutbox.length, 1, 'the test email goes through SES too'); assert.equal(mb.testOutbox.length, 0);
+
+  ses.testOutbox.length = 0;
+  const camp = await t.api('post', '/email-campaigns').send({ mailbox_id: box.body.id, subject: 'Hi {name}', body: 'Hello {name}', per_hour: 1000, stages: ['interested'], start: true });
+  assert.equal(camp.status, 201, JSON.stringify(camp.body));
+  await ec.runEmailCampaignTick();
+  assert.equal(ses.testOutbox.length, 2); assert.equal(mb.testOutbox.length, 0, 'not through the mailbox server');
+  const kasun = ses.testOutbox.find((m) => m.to.address === 'kasun@ses.example');
+  assert.equal(kasun.from.address, 'contact@pos.example', 'still from the mailbox address, so replies come back to it');
+  assert.equal(kasun.headers['X-SES-CONFIGURATION-SET'], 'campaigns');
+  assert.match(kasun.headers['List-Unsubscribe'], /\/unsubscribe\//);
+
+  // Paused: campaigns use the mailbox server again.
+  assert.equal((await t.api('patch', '/email-ses').send({ is_active: false })).body.is_active, false);
+  assert.equal((await t.api('get', '/email-sending')).body.ses, false);
+  ses.testOutbox.length = 0; mb.testOutbox.length = 0;
+  await t.api('post', '/email-campaigns/test').send({ mailbox_id: box.body.id, subject: 'Hi', body: 'Offer', to: 'me@pos.example' });
+  assert.equal(mb.testOutbox.length, 1); assert.equal(ses.testOutbox.length, 0);
+  assert.equal((await t.api('delete', '/email-ses')).status, 200);
+  assert.equal((await t.api('get', '/email-ses')).body.configured, false);
+});
+
+test('Amazon SES: SNS subscription is confirmed once (signed, AWS links only); permanent bounces and complaints are never emailed again; forged or other-topic messages are refused', async () => {
+  const t = await newTenant('SesSns');
+  await subscribe(t, 'business');
+  const s = (await t.api('put', '/email-ses').send({ region: 'ap-south-1', username: 'AKIAGOOD', password: 'pw' })).body;
+  const path = new URL(s.sns_url).pathname;
+  ses.http.fetch = async (url) => { fetched.push(url); return url === CERT ? { ok: true, text: async () => publicKey.export({ type: 'spki', format: 'pem' }) } : { ok: true, text: async () => '' }; };
+  for (const [name, email] of [['Bounce Me', 'gone@ses.example'], ['Angry', 'angry@ses.example'], ['Full Box', 'full@ses.example']]) await t.api('post', '/contacts').send({ name, email, stage: 'new' });
+  const optedOut = async () => (await c.db('contacts').where({ org_id: t.org.id, email_opt_out: true }).select('email')).map((r) => r.email).sort();
+
+  assert.equal((await post('/api/webhooks/ses/nope.bad', snsMessage({ Type: 'SubscriptionConfirmation', Message: 'x', Token: 't', SubscribeURL: 'https://sns.ap-south-1.amazonaws.com/?Action=ConfirmSubscription' }))).status, 403, 'a forged webhook token');
+  const evil = snsMessage({ Type: 'SubscriptionConfirmation', Message: 'x', Token: 't', SubscribeURL: 'https://evil.example/confirm' });
+  assert.equal((await post(path, evil)).status, 403, 'only AWS subscription links are opened');
+  const forged = snsMessage({ Type: 'SubscriptionConfirmation', Message: 'x', Token: 't', SubscribeURL: 'https://sns.ap-south-1.amazonaws.com/?Action=ConfirmSubscription' }, crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey);
+  assert.equal((await post(path, forged)).status, 403, 'a bad signature');
+  assert.ok(!fetched.some((u) => u.includes('evil') || u.includes('ConfirmSubscription')));
+
+  const sub = 'https://sns.ap-south-1.amazonaws.com/?Action=ConfirmSubscription&Token=abc';
+  assert.equal((await post(path, snsMessage({ Type: 'SubscriptionConfirmation', Message: 'You have chosen to subscribe', Token: 'abc', SubscribeURL: sub }))).status, 200);
+  assert.ok(fetched.includes(sub), 'the subscription was confirmed');
+  assert.equal((await t.api('get', '/email-ses')).body.topic_arn, TOPIC);
+
+  const note = (n, extra = {}) => snsMessage({ Type: 'Notification', Message: JSON.stringify(n), ...extra });
+  assert.equal((await post(path, note({ notificationType: 'Bounce', bounce: { bounceType: 'Transient', bouncedRecipients: [{ emailAddress: 'full@ses.example' }] } }))).status, 200);
+  assert.deepEqual(await optedOut(), [], 'a full mailbox (transient) is tried again later');
+  assert.equal((await post(path, note({ notificationType: 'Bounce', bounce: { bounceType: 'Permanent', bouncedRecipients: [{ emailAddress: 'GONE@ses.example' }] } }))).status, 200);
+  assert.equal((await post(path, note({ eventType: 'Complaint', complaint: { complainedRecipients: [{ emailAddress: 'angry@ses.example' }] } }))).status, 200);
+  assert.deepEqual(await optedOut(), ['angry@ses.example', 'gone@ses.example']);
+  const after1 = (await t.api('get', '/email-ses')).body;
+  assert.equal(after1.bounced_count, 1); assert.equal(after1.complaint_count, 1);
+
+  const other = note({ notificationType: 'Complaint', complaint: { complainedRecipients: [{ emailAddress: 'full@ses.example' }] } }, { TopicArn: 'arn:aws:sns:ap-south-1:999999999999:other' });
+  assert.equal((await post(path, other)).status, 403, 'another topic is refused');
+  assert.deepEqual(await optedOut(), ['angry@ses.example', 'gone@ses.example']);
+});

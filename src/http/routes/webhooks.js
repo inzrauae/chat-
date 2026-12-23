@@ -7,6 +7,7 @@ import { uuid } from '../../lib/crypto.js';
 import { handleWebhook as telegramWebhook } from '../../services/telegram.js';
 import { verifyWebhook as whatsappVerify, handleWebhook as whatsappWebhook } from '../../services/whatsapp.js';
 import { verifyWebhook as metaVerify, handleWebhook as metaWebhook } from '../../services/metamsg.js';
+import { handleSns } from '../../services/ses.js';
 
 /**
  * Incoming payment provider webhooks. Signature verification happens in each adapter;
@@ -22,6 +23,10 @@ r.post('/telegram/:id', express.json({ limit: '1mb' }), async (req, res) => {
     const ok = await telegramWebhook(req.params.id, req.get('x-telegram-bot-api-secret-token'), req.body);
     res.status(ok ? 200 : 403).json({ ok });
   } catch (e) { console.error('[telegram] webhook failed:', e.message); res.json({ ok: true }); }
+});
+// Amazon SNS: SES bounces and complaints (and the one-time subscription confirmation). SNS posts JSON as text/plain and signs it.
+r.post('/ses/:token', express.text({ type: '*/*', limit: '256kb' }), async (req, res) => {
+  try { res.status(await handleSns(req.params.token, req.body)).end(); } catch (e) { console.error('[ses] sns failed:', e.message); res.status(500).end(); }
 });
 // WhatsApp Cloud API (Meta). GET = one-time verification when the webhook URL is saved in Meta; POST = messages, signed with the app secret.
 r.get('/whatsapp', async (req, res) => {

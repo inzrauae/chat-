@@ -1704,6 +1704,7 @@ ${table([['Campaign', (c) => `<a href="#/emailcampaigns/${c.id}"><b>${esc(c.name
       const f = body.querySelector('#ecf');
       if (preset) { f.name.value = preset.name || ''; f.subject.placeholder = 'A better way to run {business}'; }
       const aud = await audiencePicker(body.querySelector('#ec-aud'), '/email-campaigns/audience', 'email', preset || {});
+      sesHint(f);
       const msg = () => ({ mailbox_id: f.mailbox_id.value, subject: f.subject.value.trim(), body: f.body.value.trim() });
       body.querySelector('#ec-test').onclick = async (e) => {
         if (!f.subject.value.trim() || !f.body.value.trim()) return toast('Write the subject and message first');
@@ -1775,6 +1776,7 @@ ${tgData.mode === 'polling' ? '<p class="muted small">Running in local mode: mes
     await meetCard(content, card);
     await erpCard(content, card);
     await emailCard(content, card);
+    await sesCard(content, card);
     await mailboxCard(content, card);
     const waCard = await whatsappCard(content, card);
     await metaCard(content, waCard || card);
@@ -2063,6 +2065,56 @@ ${s.last_error ? `<p class="small" style="color:var(--bad)">⚠️ ${esc(s.last_
       (b) => api(O('/email-settings/test'), { method: 'POST', body: b }).then(() => toast(`Test email sent to ${b.to}`)), 'Send');
     document.getElementById('em-pause').onclick = () => api(O('/email-settings'), { method: 'PATCH', body: { is_active: !s.is_active } }).then(() => views.integrations()).catch(fail);
     document.getElementById('em-del').onclick = () => confirm('Remove the mailbox? Emails will no longer be sent from your address.') && api(O('/email-settings'), { method: 'DELETE' }).then(() => views.integrations()).catch(fail);
+  }
+  /** Amazon SES: email campaigns are delivered through SES (still from the mailbox's address); bounces come back through Amazon SNS. */
+  const SES_REGIONS = [['ap-south-1', 'Asia Pacific (Mumbai)'], ['ap-southeast-1', 'Asia Pacific (Singapore)'], ['ap-southeast-2', 'Asia Pacific (Sydney)'], ['ap-northeast-1', 'Asia Pacific (Tokyo)'],
+    ['me-central-1', 'Middle East (UAE)'], ['eu-west-1', 'Europe (Ireland)'], ['eu-west-2', 'Europe (London)'], ['eu-central-1', 'Europe (Frankfurt)'], ['us-east-1', 'US East (N. Virginia)'], ['us-east-2', 'US East (Ohio)'], ['us-west-2', 'US West (Oregon)']];
+  async function sesCard(content, after) {
+    const s = await api(O('/email-ses')).catch(() => null); if (!s) return;
+    const card = document.createElement('div'); card.className = 'card';
+    const regionName = (r) => (SES_REGIONS.find(([v]) => v === r) || [r, r])[1];
+    card.innerHTML = `<div class="row"><h3><span class="hi">${ic('send', 16)}</span>Amazon SES (email campaigns)</h3>${s.configured ? `${s.is_active ? tag('connected', 'ok') : tag('paused')}${s.last_error ? tag('last send failed', 'bad') : ''}` : ''}
+<span class="right"></span>${s.configured ? `<button class="btn ghost sm" id="ses-pause">${s.is_active ? 'Pause' : 'Resume'}</button> <button class="btn ghost sm" id="ses-del">Remove</button> ` : ''}<button class="btn sm" id="ses-edit">${s.configured ? 'Edit settings' : 'Connect Amazon SES'}</button></div>
+<p class="muted">Send email campaigns through Amazon SES instead of your mailbox's server: thousands an hour, without your hosting blocking your address. Emails still go out from the mailbox you pick, so replies come back to the Inbox.</p>
+${s.configured ? `<div class="kv" style="max-width:620px">
+<div><span>Region</span><b>${esc(regionName(s.region))} · ${esc(s.host)}:587</b></div>
+<div><span>Used for email campaigns</span><b>${s.use_for_campaigns !== false && s.is_active ? '✅' : '— (campaigns use the mailbox servers)'}</b></div>
+${s.config_set ? `<div><span>Configuration set</span><b>${esc(s.config_set)}</b></div>` : ''}
+<div><span>Bounces and complaints (SNS)</span><b>${s.topic_arn ? `✅ connected · ${num(s.bounced_count || 0)} bounced, ${num(s.complaint_count || 0)} complaints (never emailed again)` : 'not connected yet (see below)'}</b></div></div>
+${s.last_error ? `<p class="small" style="color:var(--bad)">⚠️ ${esc(s.last_error)}</p>` : ''}
+<details style="margin-top:10px"${s.topic_arn ? '' : ' open'}><summary class="small"><b>Connect bounces and complaints</b></summary><ol class="small">
+<li>In AWS, open <b>Amazon SNS</b> (same region) → <b>Topics</b> → <b>Create topic</b> → <b>Standard</b>, name it e.g. <code>ses-feedback</code>.</li>
+<li>Open the topic → <b>Create subscription</b> → protocol <b>HTTPS</b>, endpoint:<br><code style="word-break:break-all">${esc(s.sns_url)}</code> <button class="btn ghost sm" id="ses-copy" type="button">Copy</button><br>We confirm the subscription automatically.</li>
+<li>In <b>SES → Identities</b>, open each domain → <b>Notifications</b> → <b>Edit</b> → set <b>Bounce</b> and <b>Complaint</b> feedback to this topic. (Or add the topic as an event destination of your configuration set.)</li></ol></details>`
+  : `<ol class="small"><li>In AWS <b>SES → Identities</b>, verify each domain you send from (e.g. possystem.lk), and request <b>production access</b>.</li>
+<li>In <b>SES → SMTP settings</b>, click <b>Create SMTP credentials</b> and download them.</li>
+<li>Click <b>Connect Amazon SES</b>, choose the same region and enter the SMTP username and password. We check the login before saving.</li></ol>`}`;
+    if (!after.isConnected) return;
+    content.insertBefore(card, after.nextSibling);
+    const fields = [
+      { name: 'region', label: 'SES region', type: 'select', value: s.region || 'ap-south-1', options: SES_REGIONS.map(([v, l]) => [v, `${l} · ${v}`]), help: 'The region where your domains are verified (top right of the SES console).' },
+      { name: 'username', label: 'SMTP username', value: s.username || '', required: true, placeholder: 'AKIA…', help: 'From SES → SMTP settings → Create SMTP credentials. Not your AWS access key.' },
+      { name: 'password', label: s.has_password ? 'SMTP password (leave empty to keep the saved one)' : 'SMTP password', type: 'password', value: '' },
+      { name: 'config_set', label: 'Configuration set (optional)', value: s.config_set || '', allowEmpty: true, placeholder: 'campaigns', help: 'For SES event tracking. Leave empty if you have not made one.' },
+      { name: 'use_for_campaigns', label: 'Send email campaigns through Amazon SES', type: 'checkbox', value: s.use_for_campaigns !== false },
+    ];
+    document.getElementById('ses-edit').onclick = () => formModal(s.configured ? 'Amazon SES settings' : 'Connect Amazon SES', fields, async (b) => {
+      if (!b.password) delete b.password;
+      if (!b.config_set) delete b.config_set;
+      await api(O('/email-ses'), { method: 'PUT', body: b });
+      toast('✅ Amazon SES connected — the login was checked successfully'); views.integrations();
+    }, 'Test & save');
+    if (!s.configured) return;
+    document.getElementById('ses-copy').onclick = () => navigator.clipboard.writeText(s.sns_url).then(() => toast('Copied'));
+    document.getElementById('ses-pause').onclick = () => api(O('/email-ses'), { method: 'PATCH', body: { is_active: !s.is_active } }).then(() => views.integrations()).catch(fail);
+    document.getElementById('ses-del').onclick = () => confirm('Remove Amazon SES? Email campaigns will be sent from the mailbox servers again.') && api(O('/email-ses'), { method: 'DELETE' }).then(() => views.integrations()).catch(fail);
+  }
+  /** Campaign form: say when emails go through Amazon SES, and allow a faster pace. */
+  async function sesHint(f) {
+    const d = await api(O('/email-sending')).catch(() => null); if (!d?.ses) return;
+    f.mailbox_id.closest('label').insertAdjacentHTML('beforeend', `<span class="muted small" style="font-weight:400">Delivered through Amazon SES (${esc(d.region)}); replies still come to this mailbox.</span>`);
+    if (![...f.per_hour.options].some((o) => o.value === '1000')) f.per_hour.add(new Option('1000 per hour (Amazon SES)', '1000'));
+    for (const o of f.per_hour.options) if (o.value === '500') o.text = '500 per hour';
   }
   const integrationsList = () => collectionView({
     title: 'Integrations', path: 'integrations', intro: 'Connect WhatsApp, Facebook Messenger and Instagram (Business plan), Shopify/WooCommerce (Professional), Slack and more.', reload: () => views.integrations(),

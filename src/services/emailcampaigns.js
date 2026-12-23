@@ -5,12 +5,14 @@ import { badRequest, notFound } from '../lib/errors.js';
 import { audit } from '../lib/audit.js';
 import { friendly } from './email.js';
 import { smtpTransport } from './emailinbox.js';
+import { sesForCampaigns, sesTransport, sesFriendly, recordSesError } from './ses.js';
 import { normalizeAudience } from './wacampaigns.js';
 
 /**
  * Email marketing: one message to the chosen contacts, sent from a connected mailbox (Integrations > Email inboxes) over its SMTP.
  * Sending runs in the background at the campaign's pace (per hour), so the mail server does not block the account for spam.
  * Every email has an unsubscribe link (and List-Unsubscribe headers); people who unsubscribe are never emailed again.
+ * When the workspace has connected Amazon SES (ses.js), campaigns go out through SES instead, still from the mailbox's address.
  */
 const MAILBOX = 'email_inbox';
 const PER_TICK = 10; // at most this many emails per campaign per tick (every 20 seconds)
@@ -73,6 +75,14 @@ export function buildMail(c, mailbox, brand, r) {
     headers: { 'List-Unsubscribe': `<${unsub}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' },
   };
 }
+/** How a campaign's emails leave: through Amazon SES when connected, else the mailbox's own SMTP. */
+async function delivery(orgId, mailbox) {
+  const ses = await sesForCampaigns(orgId);
+  if (!ses) return { transport: await smtpTransport(mailbox), why: friendly, ses: null };
+  const transport = await sesTransport(ses);
+  const sendMail = (m) => transport.sendMail(ses.config_set ? { ...m, headers: { ...m.headers, 'X-SES-CONFIGURATION-SET': ses.config_set } } : m);
+  return { transport: { sendMail, close: () => transport.close?.() }, why: sesFriendly, ses };
+}
 async function sender(orgId, mailboxId) {
   const row = await db('integrations').where({ org_id: orgId, type: MAILBOX, id: mailboxId }).first();
   if (!row) return null;
@@ -110,7 +120,8 @@ export async function sendTest(orgId, input) {
   const m = cleanInput(input); const s = await sender(orgId, input.mailbox_id);
   if (!s) throw badRequest('Choose the mailbox to send from.');
   const mail = buildMail({ ...m, org_id: orgId }, s.c, s.brand, { email: to, name: input.test_name || '' });
-  try { await (await smtpTransport(s.c)).sendMail({ ...mail, subject: `[TEST] ${mail.subject}` }); } catch (e) { throw badRequest(`Could not send: ${friendly(e)}`); }
+  const d = await delivery(orgId, s.c);
+  try { await d.transport.sendMail({ ...mail, subject: `[TEST] ${mail.subject}` }); } catch (e) { throw badRequest(`Could not send: ${d.why(e)}`); }
   return { ok: true };
 }
 
@@ -154,7 +165,9 @@ export async function deleteCampaign(orgId, id) {
 const AUTH = /auth|login|credential|535|534|password/i;
 // The hosting mail server's own limit (cPanel: "Domain x has exceeded the max emails per hour (100/100 (100%)) allowed").
 // Not the recipient's fault: the email stays queued and the campaign waits, then carries on by itself.
-const LIMIT = /exceeded the max|max(imum)? (emails|messages|defers)|per hour|rate ?limit|too many (messages|emails|recipients|connections)|sending limit|quota exceeded|try again later/i;
+const LIMIT = /exceeded the max|max(imum)? (emails|messages|defers)|per hour|rate ?limit|too many (messages|emails|recipients|connections)|sending limit|quota exceeded|try again later|throttling|maximum sending rate/i;
+// Amazon SES: refusals that hit every email the same way (sender not verified, sandbox, account paused) pause the campaign.
+const SES_STOP = /not verified|sending paused|account.*(paused|suspended)/i;
 const LIMIT_WAIT = 20 * 60000; // retry after 20 minutes
 const holdUntil = new Map(); // campaign id -> time it may send again
 export const _clearHolds = () => holdUntil.clear(); // tests
@@ -173,7 +186,7 @@ export async function runEmailCampaignTick() {
       if (room <= 0) continue;
       const batch = await db('email_campaign_recipients').where({ campaign_id: c.id, status: 'queued' }).limit(room);
       if (!batch.length) { await db('email_campaigns').where({ id: c.id }).update({ status: 'done', finished_at: now(), updated_at: now() }); continue; }
-      const transport = await smtpTransport(s.c);
+      const { transport, why: whyOf, ses } = await delivery(c.org_id, s.c);
       for (const r of batch) {
         if ((await db('email_campaigns').where({ id: c.id }).first())?.status !== 'sending') break; // paused or cancelled meanwhile
         const optedOut = await db('contacts').where({ org_id: c.org_id, email_opt_out: true }).whereRaw('lower(email) = ?', [r.email]).first('id');
@@ -185,14 +198,15 @@ export async function runEmailCampaignTick() {
           if (String(c.last_error || '').startsWith('Waiting:')) { c.last_error = null; await db('email_campaigns').where({ id: c.id }).update({ last_error: null }); }
           await db('email_campaigns').where({ id: c.id }).increment('sent_count', 1);
         } catch (e) {
-          const why = friendly(e);
+          const why = whyOf(e);
           const raw = `${e.responseCode || ''} ${e.response || ''} ${e.message || ''}`;
-          if (LIMIT.test(raw) || [421, 450, 451, 452].includes(Number(e.responseCode))) {
+          if (LIMIT.test(raw) || [421, 450, 451, 452, 454].includes(Number(e.responseCode))) {
             holdUntil.set(c.id, Date.now() + LIMIT_WAIT);
             await db('email_campaigns').where({ id: c.id }).update({ last_error: `Waiting: the mail server's sending limit was reached (${String(e.response || e.message || '').slice(0, 200)}). Sending continues by itself in 20 minutes.`.slice(0, 500), updated_at: now() });
             break;
           }
-          if (AUTH.test(`${e.code || ''} ${e.responseCode || ''} ${e.message || ''}`) || e.code === 'ECONNECTION' || e.code === 'ETIMEDOUT') {
+          if (AUTH.test(`${e.code || ''} ${e.responseCode || ''} ${e.message || ''}`) || e.code === 'ECONNECTION' || e.code === 'ETIMEDOUT' || (ses && SES_STOP.test(raw))) {
+            if (ses) await recordSesError(ses.id, why);
             await db('email_campaigns').where({ id: c.id }).update({ status: 'paused', last_error: `Paused: ${why}`.slice(0, 500), updated_at: now() }); break;
           }
           await db('email_campaign_recipients').where({ id: r.id }).update({ status: 'failed', error: why.slice(0, 500), sent_at: now() });

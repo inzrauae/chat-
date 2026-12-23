@@ -33,6 +33,7 @@ import * as wacalls from '../../services/wacalls.js';
 import * as smsCampaigns from '../../services/smscampaigns.js';
 import * as leadFinder from '../../services/leadfinder.js';
 import * as emailCampaigns from '../../services/emailcampaigns.js';
+import * as sesSvc from '../../services/ses.js';
 import * as metamsg from '../../services/metamsg.js';
 import * as wacampaigns from '../../services/wacampaigns.js';
 import * as files from '../../services/files.js';
@@ -786,6 +787,16 @@ r.post(`${base}/email-settings/test`, requireRole('admin'), async (req, res) => 
 });
 r.delete(`${base}/email-settings`, requireRole('admin'), async (req, res) => { await emailSvc.deleteEmailSettings(req.org.id, req.user); res.json({ ok: true }); });
 
+// Amazon SES for email campaigns (SMTP credentials from SES; the password is write-only). Bounces come back on the SNS URL shown.
+const sesSchema = z.object({ region: z.string().min(6).max(30), username: z.string().min(1).max(255), password: z.string().max(500).optional(),
+  config_set: z.string().max(64).regex(/^[A-Za-z0-9_-]*$/, 'Use the configuration set name as shown in SES').optional(), use_for_campaigns: z.boolean().optional() });
+r.get(`${base}/email-ses`, requireRole('admin'), async (req, res) => res.json(await sesSvc.getSesSettings(req.org.id)));
+r.put(`${base}/email-ses`, requireRole('admin'), async (req, res) => res.json(await sesSvc.saveSesSettings(req.org.id, validate(sesSchema, req.body), req.user)));
+r.patch(`${base}/email-ses`, requireRole('admin'), async (req, res) => res.json(await sesSvc.setSesActive(req.org.id, validate(z.object({ is_active: z.boolean() }), req.body).is_active)));
+r.delete(`${base}/email-ses`, requireRole('admin'), async (req, res) => { await sesSvc.deleteSesSettings(req.org.id, req.user); res.json({ ok: true }); });
+/** For the campaign form: are campaigns sent through Amazon SES? */
+r.get(`${base}/email-sending`, requireRole('manager'), async (req, res) => { const s = await sesSvc.sesForCampaigns(req.org.id); res.json({ ses: !!s, region: s?.region || null }); });
+
 // Email inboxes (IMAP in, SMTP out). Any agent can answer; admins manage the mailboxes. Passwords are write-only.
 const mailboxSchema = z.object({
   email: z.string().email().max(255), display_name: z.string().max(100).optional(), username: z.string().max(255).optional(), password: z.string().max(500).optional(),
@@ -962,7 +973,7 @@ r.delete(`${base}/mailboxes/:id`, requireRole('admin'), async (req, res) => { aw
 
 collection('integrations', 'integrations', {
   minRole: 'admin', json: ['config'], refs: { website_id: 'websites' },
-  listFilter: (q) => q.whereNotIn('type', ['telegram', 'email_smtp', 'email_inbox', 'whatsapp_cloud', 'meta_page', 'google_meet', 'erp', 'esms', 'google_places']),
+  listFilter: (q) => q.whereNotIn('type', ['telegram', 'email_smtp', 'email_ses', 'email_inbox', 'whatsapp_cloud', 'meta_page', 'google_meet', 'erp', 'esms', 'google_places']),
   serialize: (i) => ({ ...i, config: telegram.maskConfig(i.config) }),
   schema: z.object({ type: z.enum(['whatsapp', 'shopify', 'woocommerce', 'slack', 'zapier', 'messenger', 'email']), website_id: z.string().nullable().optional(), config: z.record(z.any()).optional(), is_active: z.boolean().optional() }),
   prepare: async (req, b) => {
