@@ -1695,6 +1695,7 @@ ${a.status === 'running' ? `<span class="tag info"><i class="pulse-dot"></i>Runn
 <p class="muted small" style="margin:6px 0 10px">From <b>${esc(boxName(a.mailbox_id))}</b> · ${esc(designName(a.design))} · “${esc(a.subject)}”<br>${esc(short(label(d.categories, a.categories)))} in ${esc(short(label(d.areas, a.areas)))} · ${esc(d.sources[a.source] || a.source)}${a.keyword ? ` · “${esc(a.keyword)}”` : ''} · up to ${num(a.per_day)} new businesses a day, ${num(a.per_hour)}/hour</p>
 ${errs.map((e) => `<p class="small err" style="margin:0 0 8px">${esc(e)}</p>`).join('')}
 <div class="grid g4 wa-stats" style="margin-bottom:10px">${stat('Businesses found', num(s.found), `${num(s.with_email)} with an email`)}${stat('Emailed', num(s.sent), `${num(s.sent_24h)} in the last 24 h`)}${stat('Waiting to send', num(s.queued), s.failed ? `${num(s.failed)} failed` : 'none failed')}${stat('Replies', num(s.replies), `${pct(s.replies, s.sent)} · ${num(s.unsubscribed)} unsubscribed`)}</div>
+${s.sent ? trackStats(s, s.sent) : ''}
 <div class="small"><b>Round ${num(r.number)}</b>: ${num(Math.max(0, r.done_pairs))} of ${num(r.total_pairs)} searches done <div class="meter" style="display:inline-block;width:140px;vertical-align:middle;margin:0 6px"><i style="width:${r.total_pairs ? Math.round((Math.max(0, r.done_pairs) / r.total_pairs) * 100) : 0}%"></i></div>
 ${s.current ? `· now: <b>${esc(s.current.label)}</b> (${num(s.current.found)} found, ${num(s.current.read)} websites read, ${num(s.current.with_email)} with email)${s.current.status === 'paused' ? ' <span class="tag">search paused</span>' : ''}` : r.done_at ? `· round finished; the next round (new businesses only) starts ${dt(r.next_round_at)}` : r.next_search ? `· next: ${esc(r.next_search)}` : ''}</div>
 ${Object.keys(s.skipped).length ? `<p class="muted small" style="margin:6px 0 0">Not emailed: ${Object.entries(s.skipped).map(([k, n]) => `${num(n)} ${esc((AP_OUT[k] || ['', k])[1].replace('Skipped: ', ''))}`).join(' · ')}</p>` : ''}
@@ -1704,6 +1705,7 @@ ${apState.open === a.id ? `<div id="ap-act" style="margin-top:12px"><div class="
 <p class="muted" style="margin-top:-6px">Runs by itself: searches for new businesses by type and district (Lead finder), reads their websites for the email address they publish, adds them to Contacts and emails each one your designed email through Amazon SES, at a safe pace, from your own address (replies come to the Inbox). When the list is done it starts again later and emails only businesses it has not found before.</p>
 ${sesCard}
 <div class="grid g4 wa-stats" style="margin-bottom:14px">${stat('Businesses found', num(T.found), `${num(T.with_email)} with an email`)}${stat('Emails sent', num(T.sent), `${num(T.sent_24h)} in the last 24 h`)}${stat('Waiting to send', num(T.queued), T.failed ? `${num(T.failed)} failed` : '')}${stat('Replies', num(T.replies), `${pct(T.replies, T.sent)} of emailed · ${num(T.unsubscribed)} unsubscribed`)}</div>
+${T.sent ? trackStats(T, T.sent) : ''}
 ${!d.mailboxes.length ? `<div class="card"><h3>Connect a mailbox first</h3><p class="muted">Autopilot emails are sent from one of your own addresses (for example contact@possystem.lk). Connect it under Integrations → Email inboxes.</p><a class="btn" href="#/integrations">${ic('plug', 16)}Go to Integrations</a></div>` : ''}
 ${d.daily.some((x) => x.sent) ? `<div class="card"><h3>Emails sent per day</h3>${timeChart(d.daily.map((x) => ({ label: x.day.slice(5), value: x.sent })), { kind: 'bar', color: 'var(--brand)', values: true, labelHead: 'Day', valueHead: 'Emails sent', height: 150 })}</div>` : ''}
 ${d.autopilots.map(card).join('') || (d.mailboxes.length ? `<div class="card"><h3>No autopilot yet</h3><p class="muted">Make one per product: pick the business types and districts to look for, the mailbox to send from and the designed email. It then works by itself.</p><button class="btn" id="ap-new2">${ic('plus', 16)}New autopilot</button></div>` : '')}`);
@@ -1727,7 +1729,7 @@ ${d.autopilots.map(card).join('') || (d.mailboxes.length ? `<div class="card"><h
         ['What happened', (l) => { const o = AP_OUT[l.outreach]; const sd = l.send;
           if (!o) return `<span class="muted small">${l.reading ? 'Waiting for the website' : l.email ? 'Waiting (daily limit)' : 'No email: not emailed'}</span>`;
           if (l.outreach !== 'queued') return `<span class="tag">${esc(o[1])}</span>`;
-          return `${sd?.status === 'sent' ? `<span class="tag ok">Sent</span> <span class="muted small">${dt(sd.sent_at)}</span>` : sd?.status === 'failed' ? `<span class="tag bad">Failed</span><div class="muted small">${esc(sd.error || '')}</div>` : '<span class="tag info">Waiting to send</span>'}${l.replied ? ' <span class="tag ok">Replied</span>' : ''}`; }],
+          return `${sd?.status === 'sent' ? `<span class="tag ok">Sent</span> <span class="muted small">${dt(sd.sent_at)}</span>${mailTrack(sd)}` : sd?.status === 'failed' ? `<span class="tag bad">Failed</span><div class="muted small">${esc(sd.error || '')}</div>` : '<span class="tag info">Waiting to send</span>'}${l.replied ? ' <span class="tag ok">Replied</span>' : ''}`; }],
         ['Found', (l) => `<span class="small">${dt(l.created_at)}</span><div class="muted small">${esc(l.search)}</div>`]],
       r.items, { empty: 'Nothing here yet.' });
     };
@@ -1878,15 +1880,29 @@ ${table([['Campaign', (c) => `<a href="#/emailcampaigns/${c.id}"><b>${esc(c.name
       };
     });
   }
+  /** What happened to one campaign email after it was sent: delivered / bounced (Amazon SES), opened, clicked. */
+  const mailTrack = (r) => {
+    if (!r || r.status !== 'sent') return '';
+    const t = [];
+    if (r.bounced_at) t.push(`<span class="tag bad" title="${esc(r.bounce_reason || '')}">${r.bounce_type === 'temporary' ? 'Soft bounce' : 'Bounced'}</span>`);
+    else if (r.delivered_at) t.push(`<span class="tag ok" title="Amazon SES: delivered ${esc(dt(r.delivered_at))}">Delivered</span>`);
+    else if (r.via_ses) t.push('<span class="tag" title="Amazon SES has not reported the delivery yet">Not delivered yet</span>');
+    if (r.complained_at) t.push('<span class="tag bad">Marked as spam</span>');
+    if (r.opened_at) t.push(`<span class="tag info" title="First opened ${esc(dt(r.opened_at))}">Opened${r.open_count > 1 ? ` ×${num(r.open_count)}` : ''}</span>`);
+    if (r.clicked_at) t.push(`<span class="tag ok" title="${esc(r.last_click_url || '')}">Visited website${r.click_count > 1 ? ` ×${num(r.click_count)}` : ''}</span>`);
+    return t.length ? ` ${t.join(' ')}${r.bounced_at && r.bounce_reason ? `<div class="muted small">${esc(r.bounce_reason.slice(0, 160))}</div>` : ''}` : '';
+  };
+  const trackStats = (t, sent) => `<div class="grid g4 wa-stats" style="margin-bottom:10px">${stat('Delivered', num(t.delivered), `${pct(t.delivered, sent)} of sent · reported by Amazon SES`)}${stat('Opened', num(t.opened), `${pct(t.opened, sent)} · approximate`)}${stat('Visited website', num(t.clicked), `${pct(t.clicked, sent)} clicked a link`)}${stat('Bounced', num(t.bounced), `${num(t.complained || 0)} marked as spam`)}</div>`;
   async function emailCampaign(id) {
     const c = await api(O(`/email-campaigns/${id}`));
     if (S.view !== 'emailcampaigns') return;
     const RS = { queued: ['', 'Waiting'], sent: ['ok', 'Sent'], failed: ['bad', 'Failed'] };
     shell(`<a href="#/emailcampaigns">← Email campaigns</a><div class="row"><h1>${esc(c.name)}</h1><span class="right"></span>${ctag(c.status)}</div>
 ${c.last_error ? `<div class="card"><p class="err">${esc(c.last_error)}</p></div>` : ''}
-<div class="grid g4 wa-stats" style="margin-bottom:14px">${stat('Recipients', num(c.total_count))}${stat('Sent', num(c.sent_count), pct(c.sent_count, c.total_count))}${stat('Failed', num(c.failed_count))}${stat('Pace', `${num(c.per_hour)}/hour`)}</div>
+<div class="grid g4 wa-stats" style="margin-bottom:10px">${stat('Recipients', num(c.total_count))}${stat('Sent', num(c.sent_count), pct(c.sent_count, c.total_count))}${stat('Failed', num(c.failed_count))}${stat('Pace', `${num(c.per_hour)}/hour`)}</div>
+${c.sent_count ? trackStats(c.tracking || {}, c.sent_count) : ''}
 <div class="card"><h3>${esc(c.subject)}</h3>${isHtmlMail(c.body) ? '<div class="mail-prev" id="ec-show"></div>' : `<div class="small" style="white-space:pre-wrap">${esc(c.body)}</div>`}</div>
-<div class="card"><h3>Recipients</h3>${table([['Email', 'email'], ['Name', (r) => esc(r.name || '')], ['Status', (r) => `${ctag(r.status, RS)}${r.error ? `<div class="muted small">${esc(r.error)}</div>` : ''}`], ['Sent', (r) => (r.sent_at ? dt(r.sent_at) : '—')]], c.recipients, { empty: 'Recipients are added when the campaign starts.' })}</div>`);
+<div class="card"><h3>Recipients</h3>${table([['Email', 'email'], ['Name', (r) => esc(r.name || '')], ['Status', (r) => `${ctag(r.status, RS)}${mailTrack(r)}${r.error ? `<div class="muted small">${esc(r.error)}</div>` : ''}`], ['Sent', (r) => (r.sent_at ? dt(r.sent_at) : '—')]], c.recipients, { empty: 'Recipients are added when the campaign starts.' })}</div>`);
     const shown = document.getElementById('ec-show'); if (shown) mailPreview(shown, c.body);
   }
 

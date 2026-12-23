@@ -113,3 +113,52 @@ test('Amazon SES: SNS subscription is confirmed once (signed, AWS links only); p
   assert.equal((await post(path, other)).status, 403, 'another topic is refused');
   assert.deepEqual(await optedOut(), ['angry@ses.example', 'gone@ses.example']);
 });
+
+test('Campaign report: Amazon SES delivered / bounced per email, opens (image) and clicks (signed links with utm tags) are counted; a test email is not tracked', async () => {
+  const t = await newTenant('SesTrack');
+  await subscribe(t, 'business');
+  const s = (await t.api('put', '/email-ses').send({ region: 'ap-south-1', username: 'AKIAGOOD', password: 'pw', domains: 'track.example' })).body;
+  const path = new URL(s.sns_url).pathname;
+  ses.http.fetch = async (url) => (url === CERT ? { ok: true, text: async () => publicKey.export({ type: 'spki', format: 'pem' }) } : { ok: true, text: async () => '' });
+  assert.equal((await post(path, snsMessage({ Type: 'SubscriptionConfirmation', Message: 'x', Token: 'abc', SubscribeURL: 'https://sns.ap-south-1.amazonaws.com/?Action=ConfirmSubscription&Token=abc' }))).status, 200);
+  const box = (await t.api('post', '/mailboxes').send({ email: 'offers@track.example', password: 'secret-pass' })).body;
+  for (const [name, email] of [['Ann', 'ann@shop.example'], ['Bob', 'bob@shop.example']]) await t.api('post', '/contacts').send({ name, email, stage: 'interested' });
+
+  ses.testOutbox.length = 0;
+  await t.api('post', '/email-campaigns/test').send({ mailbox_id: box.id, subject: 'Hi', body: 'See https://shop.example/pos', to: 'me@track.example' });
+  assert.ok(!ses.testOutbox[0].html.includes('/e/o/') && !ses.testOutbox[0].html.includes('/e/c/'), 'the test email is not tracked');
+
+  ses.testOutbox.length = 0;
+  const camp = (await t.api('post', '/email-campaigns').send({ name: 'Year End Offer', mailbox_id: box.id, subject: 'Hi {name}', body: 'Our offer: https://shop.example/pos?x=1', stages: ['interested'], start: true })).body;
+  await ec.runEmailCampaignTick();
+  assert.equal(ses.testOutbox.length, 2);
+  const ann = ses.testOutbox.find((m) => m.to.address === 'ann@shop.example');
+  const click = ann.html.match(/href="([^"]*\/e\/c\/[^"]+)"/)[1].replace(/&amp;/g, '&');
+  const open = ann.html.match(/src="([^"]*\/e\/o\/[^"]+)"/)[1];
+  assert.match(ann.html, /href="[^"]*\/unsubscribe\//, 'the unsubscribe link is not rewritten');
+  assert.match(ann.text, /https:\/\/shop\.example\/pos\?x=1&utm_source=email&utm_medium=email&utm_campaign=year-end-offer/, 'text links get utm tags');
+
+  // Opened (twice) and clicked: the click goes on to the website with the utm tags.
+  for (let i = 0; i < 2; i++) { const r = await c.request.get(new URL(open).pathname); assert.equal(r.status, 200); assert.match(r.headers['content-type'], /image\/gif/); }
+  const u = new URL(click);
+  const go = await c.request.get(u.pathname + u.search);
+  assert.equal(go.status, 302); assert.equal(go.headers.location, 'https://shop.example/pos?x=1&utm_source=email&utm_medium=email&utm_campaign=year-end-offer');
+  const evil = await c.request.get(`${u.pathname}?u=${encodeURIComponent('https://evil.example/')}`);
+  assert.equal(evil.status, 400, 'the signed link cannot be pointed elsewhere');
+  assert.equal((await c.request.get('/e/o/nope.bad.gif')).status, 200, 'a bad image link still gets the image, counts nothing');
+
+  // Amazon SES reports: Ann delivered, Bob bounced (matched by SES's message id).
+  const rows = await c.db('email_campaign_recipients').where({ campaign_id: camp.id });
+  const id = (e) => rows.find((r) => r.email === e).ses_message_id;
+  assert.ok(id('ann@shop.example') && id('bob@shop.example'), 'the SES message id is kept');
+  const note = (n) => snsMessage({ Type: 'Notification', Message: JSON.stringify(n) });
+  assert.equal((await post(path, note({ notificationType: 'Delivery', mail: { messageId: id('ann@shop.example') }, delivery: { timestamp: '2026-12-24T01:00:00.000Z' } }))).status, 200);
+  assert.equal((await post(path, note({ notificationType: 'Bounce', mail: { messageId: id('bob@shop.example') }, bounce: { bounceType: 'Permanent', bouncedRecipients: [{ emailAddress: 'bob@shop.example', diagnosticCode: '550 5.1.1 user unknown' }] } }))).status, 200);
+
+  const rep = (await t.api('get', `/email-campaigns/${camp.id}`)).body;
+  assert.deepEqual(rep.tracking, { delivered: 1, bounced: 1, complained: 0, opened: 1, clicked: 1 });
+  const a = rep.recipients.find((r) => r.email === 'ann@shop.example'); const b = rep.recipients.find((r) => r.email === 'bob@shop.example');
+  assert.equal(a.open_count, 2, 'two opens (the click after them is not another open)'); assert.equal(a.click_count, 1); assert.equal(a.delivered_at, '2026-12-24T01:00:00.000Z'); assert.equal(a.via_ses, true);
+  assert.equal(b.bounce_type, 'permanent'); assert.match(b.bounce_reason, /user unknown/); assert.equal(b.opened_at, null);
+  assert.ok(!('ses_message_id' in a), 'SES ids stay on the server');
+});

@@ -6,6 +6,7 @@ import { audit } from '../lib/audit.js';
 import { friendly } from './email.js';
 import { smtpTransport } from './emailinbox.js';
 import { sesForCampaigns, sesTransport, sesFriendly, recordSesError } from './ses.js';
+import { trackHtml, tagText, trackingCounts, TRACK_COLS } from './emailtracking.js';
 import { normalizeAudience } from './wacampaigns.js';
 
 /**
@@ -74,8 +75,14 @@ export function htmlToText(html) {
     .replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 const fillHtml = (html, r) => String(html).replace(/\{(name|business)\}/g, (m) => esc(fill(m, r))).replace(/ +([!,.?])/g, '$1');
-/** Text and HTML versions: paragraphs, links and *bold* as in WhatsApp, with the unsubscribe footer. A designed email is sent as it is, with the unsubscribe line under it. */
+/** Text and HTML versions: paragraphs, links and *bold* as in WhatsApp, with the unsubscribe footer. A designed email is sent as it is, with the unsubscribe line under it.
+ * A real recipient (r.id) also gets opens and clicks counted, and website links tagged with utm (emailtracking.js); a test email does not. */
 export function buildMail(c, mailbox, brand, r) {
+  const m = buildPlain(c, mailbox, brand, r);
+  if (!r.id) return m;
+  return { ...m, html: trackHtml(m.html, r.id, c.name), text: tagText(m.text, c.name) };
+}
+function buildPlain(c, mailbox, brand, r) {
   const unsub = unsubscribeUrl(c.org_id, r.email);
   if (isHtml(c.body)) {
     const page = fillHtml(c.body, r);
@@ -123,8 +130,9 @@ async function campaignRow(orgId, id) {
 export async function listCampaigns(orgId) { return (await db('email_campaigns').where({ org_id: orgId }).whereNull('autopilot_id').orderBy('created_at', 'desc').limit(200)).map(pub); }
 export async function getCampaign(orgId, id) {
   const c = await campaignRow(orgId, id);
-  const recipients = await db('email_campaign_recipients').where({ campaign_id: id }).orderBy('sent_at', 'desc').limit(1000).select('email', 'name', 'status', 'error', 'sent_at');
-  return { ...pub(c), recipients };
+  const recipients = await db('email_campaign_recipients').where({ campaign_id: id }).orderBy('sent_at', 'desc').limit(1000).select('email', 'name', 'status', 'error', 'sent_at', 'ses_message_id', ...TRACK_COLS);
+  for (const r of recipients) { r.via_ses = !!r.ses_message_id; delete r.ses_message_id; }
+  return { ...pub(c), recipients, tracking: await trackingCounts(id) };
 }
 
 function cleanInput(input) {
@@ -225,8 +233,10 @@ export async function runEmailCampaignTick() {
         const optedOut = await db('contacts').where({ org_id: c.org_id, email_opt_out: true }).whereRaw('lower(email) = ?', [r.email]).first('id');
         if (optedOut) { await db('email_campaign_recipients').where({ id: r.id }).update({ status: 'failed', error: 'Unsubscribed', sent_at: now() }); await db('email_campaigns').where({ id: c.id }).increment('failed_count', 1); continue; }
         try {
-          await transport.sendMail(buildMail(c, s.c, s.brand, r));
-          await db('email_campaign_recipients').where({ id: r.id }).update({ status: 'sent', sent_at: now() });
+          const info = await transport.sendMail(buildMail(c, s.c, s.brand, r));
+          // Amazon SES answers "250 Ok <message id>": its delivered / bounced reports name that id.
+          const sesId = ses ? String(info?.response || '').match(/^250 Ok (\S+)/i)?.[1] || null : null;
+          await db('email_campaign_recipients').where({ id: r.id }).update({ status: 'sent', sent_at: now(), ses_message_id: sesId });
           holdUntil.delete(c.id);
           if (String(c.last_error || '').startsWith('Waiting:')) { c.last_error = null; await db('email_campaigns').where({ id: c.id }).update({ last_error: null }); }
           await db('email_campaigns').where({ id: c.id }).increment('sent_count', 1);

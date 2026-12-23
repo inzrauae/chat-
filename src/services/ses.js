@@ -6,6 +6,7 @@ import { badRequest, notFound } from '../lib/errors.js';
 import { audit } from '../lib/audit.js';
 import { footerTransport } from '../lib/email-footer.js';
 import { encryptSecret, decryptSecret, resolveHost } from './email.js';
+import { recordSesFeedback } from './emailtracking.js';
 
 /**
  * Amazon SES for email campaigns. One SES SMTP login per workspace sends for every domain verified in SES:
@@ -52,7 +53,7 @@ export function sesFriendly(e) {
 }
 
 export async function sesTransport(c) {
-  if (config.isTest) return footerTransport({ sendMail: async (m) => { if (c.username === 'fail') throw Object.assign(new Error('535 Authentication Credentials Invalid'), { responseCode: 535 }); testOutbox.push(m); return { messageId: m.messageId }; }, verify: async () => { if (c.username === 'fail') throw new Error('535 Authentication Credentials Invalid'); return true; } });
+  if (config.isTest) return footerTransport({ sendMail: async (m) => { if (c.username === 'fail') throw Object.assign(new Error('535 Authentication Credentials Invalid'), { responseCode: 535 }); testOutbox.push(m); return { messageId: m.messageId, response: `250 Ok ses-test-${testOutbox.length}` }; }, verify: async () => { if (c.username === 'fail') throw new Error('535 Authentication Credentials Invalid'); return true; } });
   const nodemailer = (await import('nodemailer')).default;
   const host = sesHost(c.region);
   const { address } = await resolveHost(host, 587);
@@ -150,6 +151,7 @@ export async function handleSns(token, body) {
   if (m.Type !== 'Notification' || !c.topic_arn || m.TopicArn !== c.topic_arn) return 403;
   let n; try { n = JSON.parse(m.Message); } catch { return 200; }
   const kind = n.notificationType || n.eventType;
+  await recordSesFeedback(orgId, n); // the campaign report: delivered / bounced / complained, per email
   const emails = kind === 'Bounce' && n.bounce?.bounceType === 'Permanent' ? (n.bounce.bouncedRecipients || []).map((x) => x.emailAddress)
     : kind === 'Complaint' ? (n.complaint?.complainedRecipients || []).map((x) => x.emailAddress) : [];
   const list = [...new Set(emails.map((e) => String(e || '').trim().toLowerCase()).filter(Boolean))].slice(0, 50);

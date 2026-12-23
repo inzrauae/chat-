@@ -6,6 +6,7 @@ import { config } from '../config.js';
 import { CATEGORIES, AREAS, SOURCES, createSearch, setSearchState, addToContacts } from './leadfinder.js';
 import { isHtml } from './emailcampaigns.js';
 import { getSesSettings } from './ses.js';
+import { trackingCounts, TRACK_COLS } from './emailtracking.js';
 
 /**
  * Lead autopilot: finds new businesses and emails them, with nobody clicking.
@@ -251,6 +252,7 @@ async function statsOf(ap) {
     unsub = num((await db('email_campaign_recipients as r').join('contacts as c', 'c.id', 'r.contact_id').where({ 'r.campaign_id': camp.id, 'r.status': 'sent', 'c.email_opt_out': true }).count({ n: '*' }))[0].n);
     replies = await replyCount(camp.id);
   }
+  const tr = await trackingCounts(camp?.id);
   const st = { next: 0, round: 1, ...fromJson(ap.state, {}) }; const pairs = pairsOf(ap);
   const cur = searches.find((s) => ['running', 'paused'].includes(s.status));
   let current = null;
@@ -266,7 +268,7 @@ async function statsOf(ap) {
       next_search: nextPair ? `${CATEGORIES[nextPair[0]]?.label} · ${AREAS[nextPair[1]]}` : null },
     current, searches: searches.length,
     found: num(leads?.n), read: num(leads?.read), with_email: num(leads?.with_email),
-    queued: num(rec.queued), sent: num(rec.sent), failed: num(rec.failed), sent_24h: sent24, queued_24h: queued24, unsubscribed: unsub, replies,
+    queued: num(rec.queued), sent: num(rec.sent), failed: num(rec.failed), sent_24h: sent24, queued_24h: queued24, unsubscribed: unsub, replies, ...tr,
     skipped: Object.fromEntries(Object.entries(outreach).filter(([k]) => k.startsWith('skipped_'))),
   };
 }
@@ -290,7 +292,8 @@ export async function overview(orgId) {
     mailboxes: (await db('integrations').where({ org_id: orgId, type: MAILBOX }).select('id', 'config', 'is_active')).map((m) => { const c = fromJson(m.config, {}); return { id: m.id, email: c.email, display_name: c.display_name || null, is_active: !!m.is_active }; }),
     google: !!(await db('integrations').where({ org_id: orgId, type: 'google_places', is_active: true }).first('id')),
     categories: Object.entries(CATEGORIES).map(([k, v]) => ({ key: k, label: v.label })), areas: Object.entries(AREAS).map(([k, v]) => ({ key: k, label: v })), sources: SOURCES,
-    totals: { found: sum('found'), with_email: sum('with_email'), sent: sum('sent'), queued: sum('queued'), failed: sum('failed'), replies: sum('replies'), unsubscribed: sum('unsubscribed'), sent_24h: sum('sent_24h') },
+    totals: { found: sum('found'), with_email: sum('with_email'), sent: sum('sent'), queued: sum('queued'), failed: sum('failed'), replies: sum('replies'), unsubscribed: sum('unsubscribed'), sent_24h: sum('sent_24h'),
+      delivered: sum('delivered'), bounced: sum('bounced'), complained: sum('complained'), opened: sum('opened'), clicked: sum('clicked') },
     daily, autopilots: list,
   };
 }
@@ -306,7 +309,7 @@ export async function activity(orgId, id, { filter = '' } = {}) {
   else if (filter === 'reading') q.whereNull('l.crawled_at');
   const leads = await q;
   const emails = leads.map((l) => String(fromJson(l.emails, [])[0]?.email || '').toLowerCase()).filter(Boolean);
-  const rec = ap.campaign_id && emails.length ? Object.fromEntries((await db('email_campaign_recipients').where({ campaign_id: ap.campaign_id }).whereIn('email', emails).select('email', 'status', 'error', 'sent_at')).map((r) => [r.email, r])) : {};
+  const rec = ap.campaign_id && emails.length ? Object.fromEntries((await db('email_campaign_recipients').where({ campaign_id: ap.campaign_id }).whereIn('email', emails).select('email', 'status', 'error', 'sent_at', 'ses_message_id', ...TRACK_COLS)).map((r) => [r.email, r])) : {};
   const replied = new Set();
   const sentTo = Object.values(rec).filter((r) => r.status === 'sent');
   if (sentTo.length) {
@@ -319,6 +322,6 @@ export async function activity(orgId, id, { filter = '' } = {}) {
     return { id: l.id, name: l.name, kind: l.kind, city: l.city, website: l.website, host: l.host, phone: l.phone, email, found_on: fromJson(l.emails, [])[0]?.found_on || null,
       search: `${CATEGORIES[l.category]?.label || l.category} · ${AREAS[l.area] || l.area}`, contact_id: l.contact_id, created_at: l.created_at,
       reading: !l.crawled_at, crawl_error: l.crawl_error, outreach: l.outreach, outreach_label: OUTREACH[l.outreach] || null,
-      send: r ? { status: r.status, error: r.error, sent_at: r.sent_at } : null, replied: email ? replied.has(email) : false };
+      send: r ? { status: r.status, error: r.error, sent_at: r.sent_at, via_ses: !!r.ses_message_id, ...Object.fromEntries(TRACK_COLS.map((k) => [k, r[k] ?? null])) } : null, replied: email ? replied.has(email) : false };
   });
 }

@@ -79,6 +79,20 @@ export function createApp() {
       'Content-Security-Policy': "sandbox; default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'", 'Cache-Control': 'private, max-age=86400', 'X-Robots-Tag': 'noindex' });
     res.sendFile(f.abs);
   });
+  // Campaign emails: the open image and counted links (emailtracking.js). Always answer quickly; a bad token just gets the image / a plain page.
+  const GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+  app.get('/e/o/:token', async (req, res) => {
+    const { recordOpen } = await import('../services/emailtracking.js');
+    await recordOpen(req.params.token).catch(() => false);
+    res.set({ 'Content-Type': 'image/gif', 'Cache-Control': 'no-store, no-cache, must-revalidate, private', 'X-Robots-Tag': 'noindex' }).send(GIF);
+  });
+  app.get('/e/c/:token', async (req, res) => {
+    const { recordClick } = await import('../services/emailtracking.js');
+    const url = await recordClick(req.params.token, req.query.u).catch(() => null);
+    res.set({ 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex', 'Referrer-Policy': 'no-referrer' });
+    if (url) return res.redirect(302, url);
+    res.status(400).type('text').send('This link is not valid.');
+  });
   // Unsubscribe link of marketing emails: the page (GET) and the mail apps' one-click unsubscribe (POST).
   app.all('/unsubscribe/:token', async (req, res) => {
     const { unsubscribe } = await import('../services/emailcampaigns.js');

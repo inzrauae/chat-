@@ -94,7 +94,7 @@ test('email campaigns: from a connected mailbox, to the chosen stage, {name} fil
   const kasun = mb.testOutbox.find((m) => m.to.address === 'kasun@x.example');
   assert.equal(kasun.subject, 'Hi Kasun, free demo');
   assert.equal(kasun.from.address, 'contact@pos.example'); assert.equal(kasun.from.name, 'POSSystem.lk');
-  assert.match(kasun.html, /<b>free demo<\/b>/); assert.match(kasun.html, /href="https:\/\/possystem.lk"/);
+  assert.match(kasun.html, /<b>free demo<\/b>/); assert.match(kasun.html, /href="[^"]*\/e\/c\/[^"]*\?u=https%3A%2F%2Fpossystem\.lk%2F%3Futm_source%3Demail/, 'the link is counted, then goes to the website with utm tags');
   const unsub = kasun.headers['List-Unsubscribe'].slice(1, -1);
   assert.ok(unsub.startsWith('http') && unsub.includes('/unsubscribe/'));
   await ec.runEmailCampaignTick();
