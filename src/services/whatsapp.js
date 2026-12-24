@@ -191,8 +191,9 @@ export async function handleWebhook(raw, signature) {
         try { await ingestEcho(row, e); } catch (err) { console.error('[whatsapp] phone app message failed:', err.message); }
       }
       const names = Object.fromEntries((v.contacts || []).map((c) => [c.wa_id, c.profile?.name]));
+      const userIds = Object.fromEntries((v.contacts || []).filter((c) => c.user_id).map((c) => [c.wa_id, c.user_id]));
       for (const m of v.messages || []) {
-        try { await ingestMessage(row, m, names[m.from]); } catch (e) { console.error('[whatsapp] incoming message failed:', e.message); }
+        try { await ingestMessage(row, m, names[m.from], m.from_user_id || userIds[m.from]); } catch (e) { console.error('[whatsapp] incoming message failed:', e.message); }
       }
       for (const s of v.statuses || []) {
         for (const fn of waHooks.status) await Promise.resolve(fn(row, s)).catch((e) => console.error('[whatsapp] status hook failed:', e.message));
@@ -219,7 +220,7 @@ export function messageText(m) {
     case 'interactive': return formText(m) || m.interactive?.button_reply?.title || m.interactive?.list_reply?.title || '';
     case 'reaction': return m.reaction?.emoji ? `Reacted ${m.reaction.emoji}` : '';
     default:
-      console.log(`[whatsapp] message type "${m.type}" is not shown in the inbox`);
+      console.log(`[whatsapp] message type "${m.type}" is not shown in the inbox${m.errors?.[0] ? ` (${m.errors[0].code}: ${String(m.errors[0].error_data?.details || m.errors[0].title || '').slice(0, 160)})` : ''}`);
       return '(A message type this inbox cannot show. Open WhatsApp on your phone to see it.)';
   }
 }
@@ -267,9 +268,36 @@ async function downloadMedia(row, m, uploader) {
 /** The text of a message whose file was saved: the caption, or just "📷 Photo" (the file shows below it). */
 const textWithFile = (m) => { const media = m[m.type] || {}; return String(media.caption || '').trim() || `${MEDIA[m.type]}${media.filename ? `: ${media.filename}` : ''}`; };
 
+/**
+ * A message that was edited or deleted on WhatsApp (by the customer, or by the team in the phone app): the message already in
+ * the chat is changed. An edit of a message this inbox never saw comes back as `fresh`: the edited text, to add as a message.
+ * Returns null when the message is not an edit or a deletion.
+ */
+async function applyChange(row, m) {
+  if (m.type !== 'edit' && m.type !== 'revoke') return null;
+  const change = m[m.type] || {};
+  const old = change.original_message_id ? await db('messages').where({ org_id: row.org_id, wa_message_id: change.original_message_id }).first() : null;
+  if (!old) return { fresh: m.type === 'edit' && change.message?.type ? { ...m, ...change.message, id: m.id } : null };
+  const DELETED = '🚫 Deleted on WhatsApp';
+  if (String(old.body).startsWith(DELETED)) return { done: true };
+  let body;
+  if (m.type === 'revoke') body = `${DELETED}${old.body ? `: ${old.body}` : ''}`;
+  else {
+    const e = change.message || {};
+    body = fromJson(old.attachments, []).length ? textWithFile(e) : messageText(e).replace(' (open WhatsApp on your phone to see it)', '').trim();
+  }
+  if (!body || body === old.body) return { done: true };
+  await db('messages').where({ id: old.id }).update({ body: body.slice(0, 10000), updated_at: now() });
+  const conv = await db('conversations').where({ id: old.conversation_id }).first();
+  if (conv) bus.emit('conversation.updated', { orgId: row.org_id, conversation: conv }); // the open chat is drawn again
+  return { done: true };
+}
+
 /** Turn one incoming WhatsApp message into a conversation message. Returns the message, or null when skipped. */
-export async function ingestMessage(row, m, profileName) {
+export async function ingestMessage(row, m, profileName, waUserId) {
   if (!m?.id || !m.from) return null;
+  const change = await applyChange(row, m);
+  if (change) { if (!change.fresh) return null; m = { ...change.fresh, from: m.from }; }
   if (await db('messages').where({ org_id: row.org_id, wa_message_id: m.id }).first()) return null; // Meta retries deliveries
   let body = messageText(m).trim().slice(0, 10000);
   if (!body) return null;
@@ -285,6 +313,7 @@ export async function ingestMessage(row, m, profileName) {
     await db('visitors').insert(visitor);
   }
   visitor = await updateVisitorIdentity(visitor, { phone, name: visitor.name || name });
+  if (waUserId && visitor.wa_user_id !== String(waUserId)) await db('visitors').where({ id: visitor.id }).update({ wa_user_id: String(waUserId).slice(0, 150) });
 
   let conv = await db('conversations').where({ org_id: row.org_id, whatsapp_id: row.id, visitor_id: visitor.id }).whereIn('status', ['open', 'pending']).orderBy('created_at', 'desc').first();
   let created = false;
@@ -369,20 +398,27 @@ async function whatsappAutoReply(conv, website, visitor, m, msg) {
  * It is shown in the chat as a reply from "WhatsApp app", so the conversation is complete; it is not sent again.
  */
 export async function ingestEcho(row, e) {
-  if (!e?.id || !e.to) return null;
+  if (!e?.id) return null;
+  console.log(`[whatsapp] message from the phone app: type "${e.type}", ${e.to ? 'with' : 'without'} the customer's number`); // never the text or the number
   if (await db('messages').where({ org_id: row.org_id, wa_message_id: e.id }).first()) return null;
+  const { to, to_user_id: toUserId } = e;
+  const change = await applyChange(row, e);
+  if (change) { if (!change.fresh) return null; e = change.fresh; }
   const raw = messageText(e).replace(' (open WhatsApp on your phone to see it)', '').trim();
   const body = raw.slice(0, 10000);
   if (!body) return null;
   const website = await db('websites').where({ id: row.website_id }).first();
   if (!website) return null;
-  const phone = `+${String(e.to).replace(/\D/g, '')}`;
-  let visitor = await db('visitors').where({ website_id: website.id, phone }).orderBy('created_at').first();
+  // Meta may leave the number out and give only WhatsApp's id of the customer, known from their own messages.
+  const phone = to ? `+${String(to).replace(/\D/g, '')}` : null;
+  let visitor = await db('visitors').where({ website_id: website.id, ...(phone ? { phone } : { wa_user_id: String(toUserId || '-') }) }).orderBy('created_at').first();
+  if (!visitor && !phone) { console.error('[whatsapp] a message from the phone app is not shown: Meta gave no phone number and the customer is not known here'); return null; }
   if (!visitor) {
     visitor = { id: uuid(), org_id: website.org_id, website_id: website.id, token_hash: crypto.randomBytes(32).toString('hex'), phone, user_agent: 'WhatsApp', page_views: 0, visits: 0, last_seen_at: now(), created_at: now() };
     await db('visitors').insert(visitor);
     visitor = await updateVisitorIdentity(visitor, { phone });
   }
+  if (toUserId && visitor.wa_user_id !== String(toUserId)) await db('visitors').where({ id: visitor.id }).update({ wa_user_id: String(toUserId).slice(0, 150) });
   let conv = await db('conversations').where({ org_id: row.org_id, whatsapp_id: row.id, visitor_id: visitor.id }).orderBy('created_at', 'desc').first();
   let created = false;
   if (!conv || conv.status === 'closed') {
