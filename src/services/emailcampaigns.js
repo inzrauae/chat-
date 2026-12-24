@@ -7,7 +7,7 @@ import { friendly } from './email.js';
 import { smtpTransport } from './emailinbox.js';
 import { sesForCampaigns, sesTransport, sesFriendly, recordSesError } from './ses.js';
 import { trackHtml, tagText, trackingCounts, TRACK_COLS } from './emailtracking.js';
-import { verifyEmail, verificationsOf } from '../lib/emailverify.js';
+import { verifyEmail, verificationsOf, recentlyValid } from '../lib/emailverify.js';
 import { normalizeAudience } from './wacampaigns.js';
 
 /**
@@ -252,7 +252,7 @@ export async function runEmailCampaignTick() {
         if (optedOut) { await db('email_campaign_recipients').where({ id: r.id }).update({ status: 'failed', error: 'Unsubscribed', sent_at: now() }); await db('email_campaigns').where({ id: c.id }).increment('failed_count', 1); continue; }
         // Lead autopilot (cold email): verified addresses only (the mail server confirmed the mailbox). Anything else would
         // risk a bounce, which hurts the SES account. Usually answered from the check made when it was queued.
-        if (c.autopilot_id) {
+        if (c.autopilot_id && !(await recentlyValid(r.email))) {
           const v = await verifyEmail(r.email);
           if (v.status !== 'valid' && v.blocked) {
             holdUntil.set(c.id, Date.now() + 30 * 60000);

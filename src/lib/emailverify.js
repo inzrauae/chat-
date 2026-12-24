@@ -3,6 +3,7 @@ import dns from 'node:dns';
 import crypto from 'node:crypto';
 import { db, now } from '../db/index.js';
 import { config } from '../config.js';
+import { privateIp } from '../services/email.js';
 
 /**
  * Email verification, before a cold email is sent (Lead autopilot sends only to addresses this says are valid).
@@ -45,8 +46,11 @@ const DISPOSABLE = new Set(['mailinator.com', 'guerrillamail.com', 'guerrillamai
 export const verifyNet = {
   resolveMx: (d) => dns.promises.resolveMx(d),
   rcpt: (host, rcpts, opts) => smtpAsk(host, rcpts, opts),
+  // Can this server reach a mail server that is always up? Asked before deciding that port 25 is blocked.
+  reachable: async () => (await smtpAsk(process.env.EMAIL_VERIFY_PROBE_HOST || 'gmail-smtp-in.l.google.com', [], { helo: heloName(), from: fromAddr(), timeout: 10000 })).connected,
 };
 if (config.isTest) {
+  verifyNet.reachable = async () => false; // tests: several unreachable servers in a row mean port 25 is blocked
   verifyNet.resolveMx = (d) => (/nomx/.test(d) ? Promise.reject(Object.assign(new Error('nope'), { code: 'ENOTFOUND' })) : Promise.resolve([{ exchange: `mx.${d}`, priority: 10 }]));
   verifyNet.rcpt = async (host, rcpts) => {
     if (/noport/.test(host)) return { connected: false, error: 'ECONNREFUSED' };
@@ -56,7 +60,14 @@ if (config.isTest) {
 }
 
 /** Asks one mail server about some addresses: { connected, replies: [{ code, text }] } (one per address), or { connected, error }. */
-function smtpAsk(host, rcpts, { helo, from, timeout = 12000 }) {
+async function smtpAsk(host, rcpts, opts) {
+  // Only public addresses: a domain's MX record must not make this server talk to its own network.
+  let address;
+  try { address = (await dns.promises.lookup(host, { family: 4 })).address; } catch { return { connected: false, error: 'mail server not found', noHost: true }; }
+  if (privateIp(address)) return { connected: false, error: 'private address', noHost: true };
+  return smtpTalk(address, rcpts, opts);
+}
+function smtpTalk(host, rcpts, { helo, from, timeout = 12000 }) {
   return new Promise((resolve) => {
     const sock = net.connect({ host, port: 25 });
     let buf = ''; let greeted = false; let done = false; const lines = []; const replies = []; let waiter = null;
@@ -95,7 +106,8 @@ export const _resetVerify = () => { net25.fails = 0; net25.blockedUntil = 0; cat
 const catchAll = new Map(); // domain -> time it was seen accepting every address
 
 const heloName = () => process.env.EMAIL_VERIFY_HELO || (() => { try { return new URL(config.appUrl).hostname; } catch { return 'localhost'; } })();
-const fromAddr = () => process.env.EMAIL_VERIFY_FROM || `verify@${heloName()}`;
+// The sender named in MAIL FROM: some servers check that its domain receives mail, so the main domain (applantics.com), not the app's host name.
+const fromAddr = () => process.env.EMAIL_VERIFY_FROM || `verify@${heloName().split('.').slice(-2).join('.')}`;
 
 /** Checks an address now (no stored result used): { status, reason }. */
 export async function checkEmail(input) {
@@ -127,7 +139,9 @@ export async function checkEmail(input) {
     if (ans.connected) break;
   }
   if (!ans.connected) {
-    if (++net25.fails >= 4) net25.blockedUntil = Date.now() + 30 * 60000;
+    if (ans.noHost) return { status: 'invalid', reason: "The domain's mail server does not exist or is not on the internet (it would bounce)" };
+    // Several unreachable in a row: blocked only if a mail server that is always up cannot be reached either (dead servers of small businesses are common).
+    if (++net25.fails >= 4) { if (await verifyNet.reachable().catch(() => false)) net25.fails = 0; else net25.blockedUntil = Date.now() + 30 * 60000; }
     return { status: 'unknown', reason: port25Blocked() ? 'This server cannot reach mail servers (outgoing port 25 is blocked)' : "The domain's mail server did not answer; tried again later", blocked: port25Blocked() };
   }
   net25.fails = 0;
@@ -173,6 +187,12 @@ export async function verifyEmail(input) {
     else await db('email_verifications').insert(rec).catch(() => db('email_verifications').where({ email }).update(rec));
   }
   return { ...rec, fresh: true, blocked: !!r.blocked };
+}
+
+/** Was the address verified (valid) within this many days? Used just before sending, so a valid answer is not lost to a "try later" on a fresh check. */
+export async function recentlyValid(email, days = 60) {
+  const row = await db('email_verifications').where({ email: String(email || '').trim().toLowerCase(), status: 'valid' }).first('checked_at');
+  return !!row && Date.now() - Date.parse(row.checked_at) < days * DAY;
 }
 
 /** Stored results of many addresses: { email: row } (any age). */

@@ -282,6 +282,15 @@ export function typedEmail(text) {
 async function saveTypedEmail(visitor, body) {
   const email = visitor.email ? null : typedEmail(body);
   if (!email) return visitor;
+  // Not the business's own address (a visitor quoting it), nor an address that is already someone else's contact:
+  // the chat would be filed under that person, and Lead autopilot could email them.
+  const domain = email.split('@')[1];
+  const own = new Set();
+  for (const w of await db('websites').where({ org_id: visitor.org_id }).select('url')) { try { own.add(new URL(w.url).hostname.replace(/^www\./, '').toLowerCase()); } catch { /* no url */ } }
+  for (const m of await db('integrations').where({ org_id: visitor.org_id, type: 'email_inbox' }).select('config')) { const d = String(fromJson(m.config, {}).email || '').toLowerCase().split('@')[1]; if (d) own.add(d); }
+  if ([...own].some((d) => domain === d || domain.endsWith(`.${d}`))) return visitor;
+  const taken = await db('contacts').where({ org_id: visitor.org_id }).whereRaw('lower(email) = ?', [email]).first('id');
+  if (taken && taken.id !== visitor.contact_id) return visitor;
   if (visitor.contact_id && !await db('contacts').where({ org_id: visitor.org_id, email }).first('id')) {
     await db('contacts').where({ id: visitor.contact_id, org_id: visitor.org_id }).where((w) => w.whereNull('email').orWhere('email', '')).update({ email });
   }

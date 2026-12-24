@@ -3,7 +3,7 @@ import { uuid } from '../lib/crypto.js';
 import { badRequest, notFound } from '../lib/errors.js';
 import { audit } from '../lib/audit.js';
 import { config } from '../config.js';
-import { verifyEmail, port25Blocked, LABEL } from '../lib/emailverify.js';
+import { verifyEmail, verificationsOf, port25Blocked, LABEL } from '../lib/emailverify.js';
 
 /**
  * Email verifier: check a list of addresses before emailing them.
@@ -37,13 +37,19 @@ export async function createList(orgId, input, actor) {
     if (!name) name = 'All contacts';
   }
   if (!emails.length) throw badRequest(source === 'paste' ? 'No email address found in the text. Paste addresses (one per line, or any text that contains them).' : 'No email addresses to check there yet.');
+  let capped = 0;
+  if (source !== 'paste' && emails.length > MAX_LIST) { // Lead finder / Contacts: the addresses not checked yet first, up to the limit
+    const known = new Set(Object.keys(await verificationsOf(emails)));
+    emails = [...emails.filter((e) => !known.has(e)), ...emails.filter((e) => known.has(e))];
+    capped = emails.length - MAX_LIST; emails = emails.slice(0, MAX_LIST);
+  }
   if (emails.length > MAX_LIST) throw badRequest(`Up to ${MAX_LIST.toLocaleString('en')} addresses per list: this has ${emails.length.toLocaleString('en')}. Split it.`);
   const list = { id: uuid(), org_id: orgId, name, source, total: emails.length, status: 'running', created_by: actor?.id || null, created_at: now() };
   await db('email_verify_lists').insert(list);
   for (let i = 0; i < emails.length; i += 300) await db('email_verify_items').insert(emails.slice(i, i + 300).map((email) => ({ id: uuid(), list_id: list.id, org_id: orgId, email })));
   await audit({ orgId, actorId: actor?.id, action: 'email_verify.created', targetType: 'email_verify_list', targetId: list.id, meta: { total: emails.length, source } });
   kick();
-  return getList(orgId, list.id);
+  return { ...(await getList(orgId, list.id)), capped };
 }
 
 const countsOf = async (listId) => {
@@ -99,10 +105,16 @@ let ticking = false;
 export async function runEmailVerifyTick() {
   if (ticking) return; ticking = true;
   try {
-    for (const l of await db('email_verify_lists').where({ status: 'running' }).orderBy('created_at')) {
+    // Each workspace's oldest running list gets its share, so one big list does not hold up the others.
+    const running = await db('email_verify_lists').where({ status: 'running' }).orderBy('created_at');
+    const share = Math.max(PARALLEL, Math.ceil(PER_TICK / Math.max(1, new Set(running.map((l) => l.org_id)).size)));
+    const served = new Set();
+    for (const l of running) {
       if (port25Blocked()) break;
-      const items = await db('email_verify_items').where({ list_id: l.id }).whereNull('status').limit(PER_TICK);
-      if (!items.length) { await db('email_verify_lists').where({ id: l.id }).update({ status: 'done', finished_at: now() }); continue; }
+      if (served.has(l.org_id)) continue;
+      const items = await db('email_verify_items').where({ list_id: l.id }).whereNull('status').limit(share);
+      if (!items.length) { await db('email_verify_lists').where({ id: l.id }).update({ status: 'done', finished_at: now() }); continue; } // finished: the workspace's next list gets the turn
+      served.add(l.org_id);
       for (let i = 0; i < items.length && !port25Blocked(); i += PARALLEL) {
         await Promise.all(items.slice(i, i + PARALLEL).map(async (it) => {
           const v = await verifyEmail(it.email);
@@ -110,7 +122,6 @@ export async function runEmailVerifyTick() {
           await db('email_verify_items').where({ id: it.id }).update({ status: v.status, reason: v.reason, checked_at: v.checked_at });
         }));
       }
-      break; // one list a tick: the oldest first
     }
   } finally { ticking = false; }
 }

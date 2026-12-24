@@ -1563,6 +1563,8 @@ ${senders.length ? `<form id="smsf"><div class="grid g2"><label>Campaign name<in
   const AP_VER = { valid: 'ok', invalid: 'bad', risky: 'warn', unknown: 'info' };
   const verTag = (v) => (v ? ` <span class="tag ${AP_VER[v.status] || ''}" title="${esc(v.reason || '')}">${v.status === 'valid' ? ic('check', 12) : ''}${esc(v.label)}</span>` : '');
   const evState = { open: '', filter: '' }; let evTimer = null;
+  // A CSV cell; text a spreadsheet would run as a formula (=, +, -, @) is kept as text.
+  const csvCell = (v) => { let x = String(v ?? ''); if (/^[=+\-@\t\r]/.test(x)) x = `'${x}`; return `"${x.replace(/"/g, '""')}"`; };
 
   // Email verifier: check addresses before emailing them. Lead autopilot emails verified addresses only.
   views.emailverifier = async () => {
@@ -1602,14 +1604,14 @@ ${evState.open && items.some((l) => l.id === evState.open) ? `<div style="margin
       try { const r = await api(O('/email-verifier'), { method: 'POST', body: { text: list.join('\n'), name: f.name.value.trim() || undefined } }); evState.open = r.id; evState.filter = ''; toast(`Checking ${num(r.total)} addresses: results appear as they come in`); reload(); }
       catch (x) { b.disabled = false; fail(x); } };
     document.querySelectorAll('[data-src]').forEach((b) => { b.onclick = async () => { b.disabled = true;
-      try { const r = await api(O('/email-verifier'), { method: 'POST', body: { source: b.dataset.src } }); evState.open = r.id; evState.filter = ''; toast(`Checking ${num(r.total)} addresses`); reload(); } catch (x) { b.disabled = false; fail(x); } }; });
+      try { const r = await api(O('/email-verifier'), { method: 'POST', body: { source: b.dataset.src } }); evState.open = r.id; evState.filter = ''; toast(`Checking ${num(r.total)} addresses${r.capped ? ` (the first ${num(r.total)}: run it again later for the other ${num(r.capped)})` : ''}`); reload(); } catch (x) { b.disabled = false; fail(x); } }; });
     document.querySelectorAll('[data-ev]').forEach((b) => { b.onclick = async () => {
       if (b.dataset.ev === 'delete' && !confirm('Delete this list? The results stay known to Lead autopilot.')) return;
       b.disabled = true;
       try { await api(O(`/email-verifier/${b.dataset.id}/${b.dataset.ev}`), { method: 'POST' }); if (b.dataset.ev === 'delete' && evState.open === b.dataset.id) evState.open = ''; reload(); } catch (x) { b.disabled = false; fail(x); } }; });
     document.querySelectorAll('[data-ev-show]').forEach((b) => { b.onclick = () => { evState.open = evState.open === b.dataset.evShow ? '' : b.dataset.evShow; evState.filter = ''; reload(); }; });
     document.querySelectorAll('[data-ev-csv]').forEach((b) => { b.onclick = async () => {
-      try { const r = await api(O(`/email-verifier/${b.dataset.evCsv}?all=1`)); const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      try { const r = await api(O(`/email-verifier/${b.dataset.evCsv}?all=1`)); const q = csvCell;
         const csv = [['Email', 'Result', 'Why', 'Checked'].map(q).join(','), ...r.items.map((i) => [i.email, i.label, i.reason, i.checked_at].map(q).join(','))].join('\r\n');
         const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([`\ufeff${csv}`], { type: 'text/csv' })); a.download = `${r.name.replace(/[^\w.-]+/g, '-').slice(0, 60) || 'emails'}-verified.csv`; a.click(); } catch (x) { fail(x); } }; });
     const loadList = async () => {
@@ -1621,7 +1623,8 @@ ${evState.open && items.some((l) => l.id === evState.open) ? `<div style="margin
     document.querySelectorAll('#ev-filter [data-f]').forEach((b) => { b.onclick = () => { evState.filter = b.dataset.f; document.querySelectorAll('#ev-filter [data-f]').forEach((x) => x.classList.toggle('on', x === b)); loadList().catch(fail); }; });
     loadList().catch(fail);
     clearInterval(evTimer);
-    if (items.some((l) => l.status === 'running')) evTimer = setInterval(() => { if (S.view !== 'emailverifier') return clearInterval(evTimer); if (!document.activeElement || !['TEXTAREA', 'INPUT'].includes(document.activeElement.tagName)) reload(); }, 10000);
+    if (items.some((l) => l.status === 'running')) evTimer = setInterval(() => { if (S.view !== 'emailverifier') return clearInterval(evTimer); const typing = document.getElementById('ev-new')?.text.value.trim() || document.querySelector('#ev-one input')?.value.trim() || ['TEXTAREA', 'INPUT', 'SELECT'].includes(document.activeElement?.tagName);
+      if (!typing && !document.querySelector('.modal')) reload(); }, 10000);
   };
 
   views.leadfinder = async () => {
@@ -1735,9 +1738,9 @@ ${d.google ? `<p class="small" style="margin:10px 0 0">Google this month: <b>${n
     document.getElementById('lf-ign').onclick = async () => { const ids = picked(); if (!ids.length) return toast('Tick the businesses to ignore');
       try { await api(O('/lead-finder/leads/ignore'), { method: 'POST', body: { ids } }); load(); } catch (x) { fail(x); } };
     document.getElementById('lf-csv').onclick = () => {
-      const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-      const csv = [['Business', 'Type', 'Email', 'Phone', 'Website', 'Town', 'Address', 'Email found on', 'Status'].map(q).join(','),
-        ...rows.map((l) => [l.name, l.kind, l.emails.map((e) => e.email).join('; '), l.phone, l.website, l.city, l.address, l.emails[0]?.found_on, l.status].map(q).join(','))].join('\r\n');
+      const q = csvCell;
+      const csv = [['Business', 'Type', 'Email', 'Email verified', 'Phone', 'Website', 'Town', 'Address', 'Email found on', 'Status'].map(q).join(','),
+        ...rows.map((l) => [l.name, l.kind, l.emails.map((e) => e.email).join('; '), l.emails.map((e) => e.verify?.label || 'Not checked').join('; '), l.phone, l.website, l.city, l.address, l.emails[0]?.found_on, l.status].map(q).join(','))].join('\r\n');
       const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([`\ufeff${csv}`], { type: 'text/csv' })); a.download = 'leads.csv'; a.click();
     };
     await load();
@@ -1794,7 +1797,7 @@ ${d.autopilots.map(card).join('') || (d.mailboxes.length ? `<div class="card"><h
     document.querySelectorAll('[data-ap]').forEach((b) => { b.onclick = async () => {
       if (b.dataset.ap === 'delete' && !confirm('Delete this autopilot? Its search stops and emails not sent yet are dropped. Businesses it found stay in Lead finder and Contacts, and the ones it emailed are never emailed again.')) return;
       b.disabled = true;
-      try { await api(O(`/lead-autopilot/${b.dataset.id}/${b.dataset.ap}`), { method: 'POST' }); if (b.dataset.ap === 'run') toast('Done: next step taken'); if (b.dataset.ap === 'delete' && apState.open === b.dataset.id) apState.open = ''; reload(); } catch (x) { b.disabled = false; fail(x); }
+      try { await api(O(`/lead-autopilot/${b.dataset.id}/${b.dataset.ap}`), { method: 'POST' }); if (b.dataset.ap === 'run') toast('Working on the next step: the numbers update in a minute'); if (b.dataset.ap === 'delete' && apState.open === b.dataset.id) apState.open = ''; reload(); } catch (x) { b.disabled = false; fail(x); }
     }; });
     document.querySelectorAll('[data-ap-edit]').forEach((b) => { b.onclick = () => autopilotModal(d, sites, d.autopilots.find((a) => a.id === b.dataset.apEdit), reload); });
     document.querySelectorAll('[data-ap-show]').forEach((b) => { b.onclick = () => { apState.open = apState.open === b.dataset.apShow ? '' : b.dataset.apShow; apState.filter = ''; reload(); }; });

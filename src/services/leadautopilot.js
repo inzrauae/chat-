@@ -129,7 +129,8 @@ export async function setAutopilotState(orgId, id, action, actor) {
     kick();
   } else if (action === 'run') {
     if (ap.status !== 'running') throw badRequest('Resume the autopilot first.');
-    await step(ap);
+    // In the background: checking mailboxes can take minutes, longer than a page waits for an answer.
+    step(ap).catch(async (e) => { console.error('[lead autopilot]', ap.id, e.message); await db('lead_autopilots').where({ id: ap.id }).update({ last_error: clip(e.message, 500), updated_at: now() }).catch(() => {}); });
   } else if (action === 'delete') {
     // The campaign and its report stay (cancelled), so the businesses it emailed are never emailed again by another autopilot.
     if (camp && ['sending', 'paused', 'draft'].includes(camp.status)) await db('email_campaigns').where({ id: camp.id }).update({ status: 'cancelled', finished_at: now(), updated_at: now() });

@@ -71,3 +71,26 @@ test('email verifier: while this server cannot reach mail servers (port 25 block
   const l = (await t.api('get', `/email-verifier/${made.id}`)).body;
   assert.equal(l.counts.valid, 2); assert.equal(l.waiting, null);
 });
+
+test('email verification: several dead mail servers in a row do not count as port 25 blocked while an always-up server answers', async () => {
+  v._resetVerify();
+  const keep = v.verifyNet.reachable; v.verifyNet.reachable = async () => true;
+  try {
+    for (let i = 0; i < 6; i++) assert.equal((await v.checkEmail(`a@noport-dead${i}.example`)).status, 'unknown');
+    assert.equal(v.port25Blocked(), false);
+  } finally { v.verifyNet.reachable = keep; v._resetVerify(); }
+});
+
+test('lead autopilot: Run now answers straight away (the step goes on in the background)', async () => {
+  const t = await newTenant('RunNow'); await subscribe(t, 'business');
+  const box = (await t.api('post', '/mailboxes').send({ email: 'contact@pos.example', password: 'secret-pass' })).body;
+  const made = (await t.api('post', '/lead-autopilot').send({ categories: ['hardware'], areas: ['LK-11'], source: 'osm', mailbox_id: box.id, subject: 'Hi', body: 'POS', use_manual: false })).body;
+  const ap = await import('../src/services/leadautopilot.js');
+  const keep = v.verifyNet.rcpt; let release; v.verifyNet.rcpt = () => new Promise((res) => { release = res; });
+  await c.db('contacts').insert({ id: 'rn-c', org_id: t.org.id, name: 'x', email: 'slow@slow.example', stage: 'new', created_at: '2020-01-01T00:00:00.000Z' });
+  try {
+    const r = await t.api('post', `/lead-autopilot/${made.id}/run`);
+    assert.equal(r.status, 200);
+  } finally { v.verifyNet.rcpt = keep; release?.({ connected: true, replies: [{ code: 250, text: '250' }, { code: 550, text: '550' }] }); }
+  assert.ok(ap);
+});

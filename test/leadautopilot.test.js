@@ -297,6 +297,24 @@ test('website chat: an email typed in a message is saved on the visitor and on t
   assert.equal((await c.db('visitors').where({ id: 'tm-v' }).first()).email, 'nimal@web.example', 'kept');
 });
 
+test('website chat: a typed email is not saved when it is the business\'s own address or already another contact\'s', async () => {
+  const chat = await import('../src/services/chat.js');
+  const t = await newTenant('TypedMail2');
+  await subscribe(t, 'business');
+  const site = await c.db('websites').where({ id: (await addWebsite(t, 'POS site', 'https://www.pos.example')).body.website.id }).first();
+  await t.api('post', '/mailboxes').send({ email: 'contact@shop.example', password: 'secret-pass' });
+  (await t.api('post', '/contacts').send({ name: 'Real Customer', email: 'boss@cust.example', stage: 'won' })).body;
+  const at = new Date().toISOString();
+  await c.db('visitors').insert({ id: 'tm2-v', org_id: t.org.id, website_id: site.id, token_hash: 'tm2-hash', page_views: 0, visits: 0, last_seen_at: at, created_at: at });
+  const v = () => c.db('visitors').where({ id: 'tm2-v' }).first();
+  await chat.visitorMessage(site, await v(), { body: 'is sales@pos.example your email?' });
+  await chat.visitorMessage(site, await v(), { body: 'I wrote to contact@shop.example yesterday' });
+  await chat.visitorMessage(site, await v(), { body: 'my boss is boss@cust.example' });
+  const after = await v();
+  assert.equal(after.email, null, 'none of them saved'); assert.equal(after.contact_id, null);
+  assert.equal((await c.db('conversations').where({ visitor_id: 'tm2-v' }).first()).contact_id, null, 'the chat is not filed under the real customer');
+});
+
 test('lead autopilot: an address whose domain has no mail server is not sent to; at 5% bounces (since it last started) it pauses itself, and Resume starts counting again', async () => {
   const t = await newTenant('AutoBounce');
   await subscribe(t, 'business');
