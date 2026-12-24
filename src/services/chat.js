@@ -272,6 +272,22 @@ async function guardVisitorMessage(website, visitor, body) {
   if (last.length === 3 && last.every((m) => m.body === body)) throw badRequest('Duplicate message blocked.');
 }
 
+const TYPED_EMAIL = /[a-z0-9._%+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,24}/gi;
+/** The email address a visitor typed in a chat message; null when there is none, or several (not clear which is theirs). */
+export function typedEmail(text) {
+  const found = [...new Set((String(text || '').match(TYPED_EMAIL) || []).map((e) => e.toLowerCase().replace(/^[.]+/, '')))];
+  return found.length === 1 && found[0].length <= 254 ? found[0] : null;
+}
+/** Saves an email typed in the chat when the visitor gave none before, on the contact they already have (e.g. made from their phone number). */
+async function saveTypedEmail(visitor, body) {
+  const email = visitor.email ? null : typedEmail(body);
+  if (!email) return visitor;
+  if (visitor.contact_id && !await db('contacts').where({ org_id: visitor.org_id, email }).first('id')) {
+    await db('contacts').where({ id: visitor.contact_id, org_id: visitor.org_id }).where((w) => w.whereNull('email').orWhere('email', '')).update({ email });
+  }
+  return updateVisitorIdentity(visitor, { email });
+}
+
 /** Visitor → business. Routes by the website identifier to the owning organisation only. */
 export async function visitorMessage(website, visitor, { body, attachments, email, name }) {
   body = String(body || '').trim().slice(0, 5000);
@@ -282,6 +298,7 @@ export async function visitorMessage(website, visitor, { body, attachments, emai
   await guardVisitorMessage(website, visitor, body);
   const summary = body || (attachments || []).map((a) => `📎 ${a.name}`).join(', '); // photo-only messages still get a subject and a preview
   if (email || name) visitor = await updateVisitorIdentity(visitor, { email, name });
+  visitor = await saveTypedEmail(visitor, body).catch((e) => { console.error('[typed email]', e.message); return visitor; });
 
   const { conversation, created } = await openConversation(website, visitor, 'widget');
   const msg = { id: uuid(), org_id: website.org_id, conversation_id: conversation.id, sender_type: 'visitor', sender_id: visitor.id, body, attachments: toJson(attachments || []), created_at: now() };

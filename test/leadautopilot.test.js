@@ -257,6 +257,46 @@ test('lead autopilot: new leads from your website are emailed an hour after they
   assert.deepEqual((await c.db('email_campaign_recipients').where({ campaign_id: camp })).map((r) => r.email).sort(), ['nimal@web.example', 'old@web.example', 'other@web.example', 'won@web.example']);
 });
 
+test('lead autopilot: website visitors go before found businesses when the day has little room left, and only if their email is real', async () => {
+  const t = await newTenant('AutoWebFirst');
+  await subscribe(t, 'business');
+  fakeOsm();
+  await t.api('put', '/email-ses').send({ region: 'ap-south-1', username: 'AKIAGOOD', password: 'pw', domains: 'pos.example' });
+  const box = (await t.api('post', '/mailboxes').send({ email: 'contact@pos.example', password: 'secret-pass' })).body;
+  const site = (await addWebsite(t, 'POS site', 'https://pos.example')).body.website;
+  const made = (await t.api('post', '/lead-autopilot').send({ categories: ['hardware'], areas: ['LK-11'], source: 'osm', mailbox_id: box.id, subject: 'Hi {name}', body: 'POS', web_leads: '*', web_leads_all: true, per_day: 10 })).body;
+  const camp = made.campaign_id; const at = new Date().toISOString(); const old = new Date(Date.now() - 2 * 3600000).toISOString();
+  // 9 of today's 10 are used; a found business and two visitors (one with a fake address) want the last place.
+  await c.db('email_campaign_recipients').insert(Array.from({ length: 9 }, (_, i) => ({ id: `wf${i}`, org_id: t.org.id, campaign_id: camp, email: `wf${i}@ok.example`, name: 'B', status: 'sent', created_at: at })));
+  await c.db('lead_searches').insert({ id: 'wf-s', org_id: t.org.id, autopilot_id: made.id, category: 'hardware', area: 'LK-11', source: 'osm', status: 'done', created_at: old, updated_at: old });
+  await c.db('found_leads').insert({ id: 'wf-l', org_id: t.org.id, search_id: 'wf-s', source: 'osm', source_ref: 'wf-1', name: 'Shop', status: 'new', emails: JSON.stringify([{ email: 'shop@ok.example' }]), crawled_at: old, created_at: old });
+  const add = (id, email) => c.db('contacts').insert({ id, org_id: t.org.id, website_id: site.id, name: id, stage: 'new', source: 'direct', email, created_at: old, updated_at: old });
+  await add('wf-fake', 'someone@nomx-fake.example'); await add('wf-real', 'visitor@web.example');
+  await ap.runLeadAutopilotTick(); await ap.runLeadAutopilotTick();
+  const rows = (await c.db('email_campaign_recipients').where({ campaign_id: camp }).whereNot('id', 'like', 'wf%')).map((r) => r.email);
+  assert.deepEqual(rows, ['visitor@web.example'], 'the real visitor gets the last place; the fake one and the business do not');
+});
+
+test('website chat: an email typed in a message is saved on the visitor and on the contact they already have', async () => {
+  const chat = await import('../src/services/chat.js');
+  assert.equal(chat.typedEmail('my mail is Nimal.P@Web.example.'), 'nimal.p@web.example');
+  assert.equal(chat.typedEmail('a@x.example or b@x.example'), null);
+  assert.equal(chat.typedEmail('price?'), null);
+  const t = await newTenant('TypedMail');
+  await subscribe(t, 'business');
+  const site = await c.db('websites').where({ id: (await addWebsite(t, 'POS site', 'https://pos.example')).body.website.id }).first();
+  const at = new Date().toISOString();
+  await c.db('visitors').insert({ id: 'tm-v', org_id: t.org.id, website_id: site.id, token_hash: 'tm-hash', name: 'Nimal', page_views: 0, visits: 0, last_seen_at: at, created_at: at });
+  let v = await chat.updateVisitorIdentity(await c.db('visitors').where({ id: 'tm-v' }).first(), { phone: '+94771234567' });
+  const contact = v.contact_id;
+  await chat.visitorMessage(site, v, { body: 'send it to nimal@web.example please' });
+  v = await c.db('visitors').where({ id: 'tm-v' }).first();
+  assert.equal(v.email, 'nimal@web.example'); assert.equal(v.contact_id, contact);
+  assert.equal((await c.db('contacts').where({ id: contact }).first()).email, 'nimal@web.example');
+  await chat.visitorMessage(site, v, { body: 'my friend is other@web.example' });
+  assert.equal((await c.db('visitors').where({ id: 'tm-v' }).first()).email, 'nimal@web.example', 'kept');
+});
+
 test('lead autopilot: an address whose domain has no mail server is not sent to; at 5% bounces (since it last started) it pauses itself, and Resume starts counting again', async () => {
   const t = await newTenant('AutoBounce');
   await subscribe(t, 'business');

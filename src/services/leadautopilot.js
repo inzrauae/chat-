@@ -25,7 +25,7 @@ import { verifyEmail, verificationsOf, port25Blocked, MAX_TRIES, KEEP, LABEL as 
  * of its business types, in any district; each business is taken by one autopilot only (found_leads.autopilot_id).
  * Never emailed either: an address any email campaign already sent to.
  * With `web_leads` ('*' = every website, or one website) it also emails the new leads from your websites (chat visitors who
- * left their email), an hour after they came in, once: not customers (won / lost), not unsubscribed, not anyone already emailed.
+ * left their email), before the found businesses, an hour after they came in, once: not customers (won / lost), not unsubscribed, not anyone already emailed.
  * With `web_leads_all` it also emails the website leads and customers already in Contacts (any stage, any date), still once,
  * never the unsubscribed or anyone already emailed.
  *
@@ -189,6 +189,10 @@ async function queueLeads(ap) {
   const [{ n }] = await db('email_campaign_recipients').where({ campaign_id: camp.id }).where('created_at', '>=', dayAgo).count({ n: '*' });
   let room = Math.min(QUEUE_PER_TICK, ap.per_day - Number(n));
   if (room <= 0) return 0;
+  // People who left their email on your websites come first: found businesses would otherwise use up the day's room every day.
+  let queued = 0; const budget = { left: VERIFY_PER_TICK };
+  if (ap.web_leads && !port25Blocked()) { queued = await queueWebLeads(ap, camp, room, budget); room -= queued; }
+  if (room <= 0) return queued;
   const cats = fromJson(ap.categories, []).filter((k) => k !== 'custom');
   const custom = fromJson(ap.categories, []).includes('custom') && ap.keyword ? String(ap.keyword).trim().toLowerCase() : null;
   const leads = await db('found_leads as l').join('lead_searches as s', 's.id', 'l.search_id')
@@ -205,7 +209,6 @@ async function queueLeads(ap) {
     })
     .whereNotNull('l.crawled_at').whereNotNull('l.emails').where('l.emails', '<>', '[]')
     .orderBy('l.created_at').limit(QUEUE_PER_TICK * 2).select('l.*');
-  let queued = 0; const budget = { left: VERIFY_PER_TICK };
   for (const l of leads) {
     if (room <= 0 || port25Blocked()) break;
     const mark = (outreach, extra = {}) => db('found_leads').where({ id: l.id }).update({ outreach, autopilot_id: ap.id, verify_after: null, ...extra });
@@ -250,7 +253,6 @@ async function queueLeads(ap) {
     queued++; room--;
   }
   await noteBlocked(ap);
-  if (room > 0 && ap.web_leads && !port25Blocked()) queued += await queueWebLeads(ap, camp, room, budget);
   return queued;
 }
 
@@ -266,13 +268,13 @@ async function queueWebLeads(ap, camp, room, budget) {
     // Not verified as existing (or no answer yet, asked again after a while): left out.
     .whereNotExists(db('email_verifications as v').whereRaw('v.email = lower(c.email)').where((w) => w.whereIn('v.status', ['invalid', 'risky'])
       .orWhere((u) => u.where('v.status', 'unknown').where((x) => x.where('v.tries', '>=', MAX_TRIES).orWhere('v.checked_at', '>', retryFrom)))))
-    .orderBy('c.created_at').limit(room).select('c.id', 'c.name', 'c.email');
+    .orderBy('c.created_at').limit(room + VERIFY_PER_TICK).select('c.id', 'c.name', 'c.email'); // more than the room: some will not be real
   if (ap.web_leads === '*') q.whereNotNull('c.website_id'); else q.where('c.website_id', ap.web_leads);
   let n = 0;
   for (const c of await q) {
     const email = String(c.email).trim().toLowerCase();
     if (!EMAIL.test(email)) continue;
-    if (port25Blocked() || budget.left <= 0) break;
+    if (n >= room || port25Blocked() || budget.left <= 0) break;
     const kept = (await verificationsOf([email]))[email];
     if (!(kept?.status === 'valid' && Date.now() - Date.parse(kept.checked_at) < KEEP.valid * DAY)) {
       budget.left--;
