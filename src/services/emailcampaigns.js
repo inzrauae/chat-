@@ -7,7 +7,7 @@ import { friendly } from './email.js';
 import { smtpTransport } from './emailinbox.js';
 import { sesForCampaigns, sesTransport, sesFriendly, recordSesError } from './ses.js';
 import { trackHtml, tagText, trackingCounts, TRACK_COLS } from './emailtracking.js';
-import { verifyEmail } from '../lib/emailverify.js';
+import { verifyEmail, verificationsOf } from '../lib/emailverify.js';
 import { normalizeAudience } from './wacampaigns.js';
 
 /**
@@ -35,10 +35,26 @@ export async function unsubscribe(token) {
 }
 
 // ------------------------------------------------------------------ audience
-/** The usual filters, plus contact_ids: only these contacts (e.g. the businesses picked in Lead finder). */
+/** The usual filters, plus contact_ids: only these contacts (e.g. the businesses picked in Lead finder), and proven: only addresses known to work from earlier campaigns. */
 export function normalizeEmailAudience(input = {}) {
   const ids = [...new Set((Array.isArray(input.contact_ids) ? input.contact_ids : []).map((x) => String(x).trim()).filter(Boolean))].slice(0, 5000);
-  return { ...normalizeAudience(input), ...(ids.length ? { contact_ids: ids } : {}) };
+  return { ...normalizeAudience(input), ...(ids.length ? { contact_ids: ids } : {}), ...(input.proven === true ? { proven: true } : {}) };
+}
+/**
+ * Addresses of this workspace's earlier campaigns (Lead autopilot's too) that are safe to email again: verified (the mail
+ * server confirmed the mailbox) or delivered by Amazon SES, and never bounced, marked as spam or found not to exist.
+ */
+export async function provenEmails(orgId) {
+  const rows = await db('email_campaign_recipients').where({ org_id: orgId }).select('email', 'delivered_at', 'bounced_at', 'complained_at');
+  const seen = new Map(); // address -> { delivered, bad }
+  for (const r of rows) {
+    const email = String(r.email).trim().toLowerCase(); const e = seen.get(email) || { delivered: false, bad: false };
+    if (r.delivered_at) e.delivered = true;
+    if (r.bounced_at || r.complained_at) e.bad = true;
+    seen.set(email, e);
+  }
+  const checked = await verificationsOf([...seen.keys()]);
+  return new Set([...seen].filter(([email, e]) => !e.bad && checked[email]?.status !== 'invalid' && (e.delivered || checked[email]?.status === 'valid')).map(([email]) => email));
 }
 /** Contacts with an email address matching the filters, who have not unsubscribed. One entry per address. */
 export async function buildAudience(orgId, input = {}) {
@@ -51,10 +67,11 @@ export async function buildAudience(orgId, input = {}) {
   const rows = await q.select('id', 'name', 'email', 'tags', 'email_opt_out', 'website_id', 'stage', 'source').orderBy('created_at', 'desc');
   const blocked = new Set((await db('contacts').where({ org_id: orgId, email_opt_out: true }).select('email')).map((r) => String(r.email || '').toLowerCase()));
   const tags = a.tags.map((t) => t.toLowerCase()); const exclude = new Set(a.exclude);
+  const proven = a.proven ? await provenEmails(orgId) : null;
   const out = new Map();
   for (const r of rows) {
     const email = String(r.email).trim().toLowerCase();
-    if (r.email_opt_out || exclude.has(r.id) || !EMAIL.test(email) || blocked.has(email) || out.has(email)) continue;
+    if (r.email_opt_out || exclude.has(r.id) || !EMAIL.test(email) || blocked.has(email) || out.has(email) || (proven && !proven.has(email))) continue;
     if (tags.length && !fromJson(r.tags, []).some((t) => tags.includes(String(t).toLowerCase()))) continue;
     out.set(email, { contact_id: r.id, email, name: r.name || null, website_id: r.website_id || null, stage: r.stage || 'new', source: r.source || 'direct' });
   }

@@ -1458,6 +1458,7 @@ ${err ? `<div class="card"><p class="err">${esc(err)}</p></div>` : table([['Name
   async function audiencePicker(box, path, key, { contact_ids: only, label } = {}) {
     const sites = only ? [] : (await siteOpts()).filter(([v]) => v);
     box.innerHTML = `<fieldset class="aud"><legend>Who gets it</legend>${only ? `<p class="small">${ic('search', 14)} <b>${esc(label || 'Chosen businesses')}</b>: only these get it. Untick anyone below to leave them out.</p><input data-tags type="hidden" value="">` : `<p class="muted small">Pick filters, nothing picked = everyone with ${key === 'phone' ? 'a phone number' : 'an email address'}.</p>
+${key === 'email' ? '<label class="inline"><input type="checkbox" data-proven> <span><b>Only verified emails from previous campaigns</b><br><span class="muted small" style="font-weight:400">Addresses from your earlier campaigns and Lead autopilot that were verified or delivered. Any that bounced, marked you as spam or unsubscribed are left out.</span></span></label>' : ''}
 ${sites.length > 1 ? `<div class="aud-row"><span>Website</span><div class="aud-chips" data-k="website_ids">${sites.map(([v, l]) => `<button type="button" data-v="${esc(v)}">${esc(l)}</button>`).join('')}</div></div>` : ''}
 <div class="aud-row"><span>Lead stage</span><div class="aud-chips" data-k="stages">${STAGES.map(([v, l]) => `<button type="button" data-v="${v}">${esc(l)}</button>`).join('')}</div></div>
 <div class="aud-row"><span>Came from</span><div class="aud-chips" data-k="sources">${Object.entries(SRC).map(([v, l]) => `<button type="button" data-v="${v}"><i class="src-dot src-${v}"></i>${esc(l)}</button>`).join('')}</div></div>
@@ -1467,6 +1468,7 @@ ${sites.length > 1 ? `<div class="aud-row"><span>Website</span><div class="aud-c
     const FIELD = { website_ids: 'website_id', stages: 'stage', sources: 'source' };
     const picked = (k) => [...box.querySelectorAll(`.aud-chips[data-k="${k}"] button.on`)].map((b) => b.dataset.v);
     const tags = () => box.querySelector('[data-tags]').value.split(',').map((x) => x.trim()).filter(Boolean);
+    const proven = () => !!box.querySelector('[data-proven]')?.checked;
     const excluded = new Set(); let pool = []; let poolTags = null; let people = []; const listeners = [];
     const fits = (p, skip) => Object.entries(FIELD).every(([k, f]) => k === skip || !picked(k).length || picked(k).includes(p[f] || ''));
     const chosen = () => people.filter((p) => !excluded.has(p.id));
@@ -1483,20 +1485,21 @@ ${sites.length > 1 ? `<div class="aud-row"><span>Website</span><div class="aud-c
       list.querySelectorAll('input[data-id]').forEach((i) => i.onchange = () => { if (i.checked) excluded.delete(i.dataset.id); else excluded.add(i.dataset.id); draw(); listeners.forEach((f) => f()); });
     };
     let t; const load = () => { clearTimeout(t); t = setTimeout(async () => {
-      const ids = only ? { contact_ids: only } : {};
+      const ids = { ...(only ? { contact_ids: only } : {}), ...(proven() ? { proven: true } : {}) }; const poolKey = `${proven()}|${tags().join(',')}`;
       const f = { website_ids: picked('website_ids'), stages: picked('stages'), sources: picked('sources'), tags: tags(), ...ids };
-      const [r, all] = await Promise.all([api(O(path), { method: 'POST', body: f }).catch(() => null), tags().join(',') === poolTags ? null : api(O(path), { method: 'POST', body: { tags: tags(), ...ids } }).catch(() => null)]);
+      const [r, all] = await Promise.all([api(O(path), { method: 'POST', body: f }).catch(() => null), poolKey === poolTags ? null : api(O(path), { method: 'POST', body: { tags: tags(), ...ids } }).catch(() => null)]);
       if (!r || !box.isConnected) return;
-      if (all) { pool = all.people || []; poolTags = tags().join(','); }
+      if (all) { pool = all.people || []; poolTags = poolKey; }
       people = r.people || []; draw(); listeners.forEach((fn) => fn());
     }, 300); };
     box.querySelectorAll('.aud-chips button').forEach((b) => b.onclick = () => { b.classList.toggle('on'); b.setAttribute('aria-pressed', b.classList.contains('on')); load(); });
     box.querySelector('[data-tags]').oninput = load;
+    const pv = box.querySelector('[data-proven]'); if (pv) pv.onchange = () => { load(); listeners.forEach((f) => f()); };
     box.querySelectorAll('[data-tick]').forEach((b) => b.onclick = () => { if (b.dataset.tick === 'all') excluded.clear(); else people.forEach((p) => excluded.add(p.id)); draw(); listeners.forEach((f) => f()); });
     load();
-    return { filters: () => ({ website_ids: picked('website_ids'), stages: picked('stages'), sources: picked('sources'), tags: tags(), exclude: [...excluded], ...(only ? { contact_ids: only } : {}) }), count: () => chosen().length, onChange: (fn) => listeners.push(fn) };
+    return { filters: () => ({ website_ids: picked('website_ids'), stages: picked('stages'), sources: picked('sources'), tags: tags(), exclude: [...excluded], ...(only ? { contact_ids: only } : {}), ...(proven() ? { proven: true } : {}) }), proven, count: () => chosen().length, onChange: (fn) => listeners.push(fn) };
   }
-  const audWords = (a = {}, siteNames = {}) => [(a.contact_ids || []).length ? `${num(a.contact_ids.length)} chosen contacts (Lead finder)` : '', (a.website_ids || []).map((id) => siteNames[id] || 'website').join(', '), (a.stages || []).map(stageName).join(', '), (a.sources || []).map((s) => SRC[s] || s).join(', '),
+  const audWords = (a = {}, siteNames = {}) => [a.proven ? 'Verified emails from previous campaigns' : '', (a.contact_ids || []).length ? `${num(a.contact_ids.length)} chosen contacts (Lead finder)` : '', (a.website_ids || []).map((id) => siteNames[id] || 'website').join(', '), (a.stages || []).map(stageName).join(', '), (a.sources || []).map((s) => SRC[s] || s).join(', '),
     (a.tags || []).length ? `tags: ${a.tags.join(', ')}` : '', (a.exclude || []).length ? `${num(a.exclude.length)} left out` : ''].filter(Boolean).join(' · ') || 'Everyone';
 
   views.smscampaigns = async () => {
@@ -1921,6 +1924,8 @@ ${table([['Campaign', (c) => `<a href="#/emailcampaigns/${c.id}"><b>${esc(c.name
     root.innerHTML = `<div style="${(doc.body.getAttribute('style') || '').replace(/"/g, '')}">${doc.body.innerHTML}</div>`;
   }
   const isHtmlMail = (b) => /^\s*(<!doctype html|<html[\s>]|<table[\s>])/i.test(String(b || ''));
+  const CONSENT_BIZ = 'I am emailing these businesses at the address they publish on their own website, about something relevant to their business';
+  const CONSENT_CUST = 'These customers agreed to receive emails from us';
   function emailCampaignModal(mailboxes, preset = null) {
     modal(preset ? 'Email campaign to Lead finder businesses' : 'New email campaign', `<form id="ecf">
 <div class="grid g2"><label>Campaign name<input name="name" placeholder="Year-end offer"></label>
@@ -1932,11 +1937,13 @@ ${table([['Campaign', (c) => `<a href="#/emailcampaigns/${c.id}"><b>${esc(c.name
 <div class="row" style="gap:8px;align-items:flex-end"><label style="flex:1;margin:0">Send a test to<input name="test_to" type="email" placeholder="you@example.com"></label><button type="button" class="btn ghost" id="ec-test">Send test</button></div>
 <div id="ec-aud" style="margin-top:12px"></div>
 <label>Sending pace<select name="per_hour">${[[50, '50 per hour (safest)'], [100, '100 per hour (recommended)'], [200, '200 per hour'], [300, '300 per hour'], [500, '500 per hour (only if your mail server allows it)']].map(([v, l]) => `<option value="${v}" ${v === 100 ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="muted small" style="font-weight:400">Most hosting mail servers block more than a few hundred emails an hour.</span></label>
-<label class="inline"><input type="checkbox" name="consent" required> ${preset ? 'I am emailing these businesses at the address they publish on their own website, about something relevant to their business' : 'These customers agreed to receive emails from us'}</label>
+<label class="inline"><input type="checkbox" name="consent" required> <span data-consent>${preset ? CONSENT_BIZ : CONSENT_CUST}</span></label>
 <div class="row"><button class="btn" name="go" value="start">${ic('send', 16)}Start sending</button> <button class="btn ghost" name="go" value="draft">Save as draft</button></div></form>`, async (body, close) => {
       const f = body.querySelector('#ecf');
       if (preset) { f.name.value = preset.name || ''; f.subject.placeholder = 'A better way to run {business}'; }
       const aud = await audiencePicker(body.querySelector('#ec-aud'), '/email-campaigns/audience', 'email', preset || {});
+      // Earlier campaigns include Lead finder businesses, who did not sign up: the statement to tick says so, and is ticked afresh.
+      if (!preset) aud.onChange(() => { const s = f.querySelector('[data-consent]'); const w = aud.proven() ? `Everyone here either agreed to receive emails from us, or is a business I am emailing at the address it publishes, about something relevant to it` : CONSENT_CUST; if (s.textContent !== w) { s.textContent = w; f.consent.checked = false; } });
       sesHint(f);
       const msg = () => ({ mailbox_id: f.mailbox_id.value, subject: f.subject.value.trim(), body: f.body.value.trim() });
       // Designed email: preview it (with a sample name) whenever the message is an HTML page.

@@ -923,7 +923,7 @@ r.post(`${base}/sms/campaigns`, requireRole('manager'), async (req, res) => {
   res.status(201).json(await smsCampaigns.send(req.org.id, b, req.user));
 });
 // Email marketing campaigns from a connected mailbox.
-const emailAud = { ...audFilters, contact_ids: z.array(z.string().max(36)).max(5000).optional() };
+const emailAud = { ...audFilters, contact_ids: z.array(z.string().max(36)).max(5000).optional(), proven: z.boolean().optional() };
 const emailCampaignSchema = z.object({ name: z.string().max(200).optional(), mailbox_id: z.string().min(1).max(36), subject: z.string().min(1).max(300), body: z.string().min(1).max(100000),
   per_hour: z.number().int().min(10).max(1000).optional(), start: z.boolean().optional(), ...emailAud });
 r.get(`${base}/email-campaigns`, requireRole('manager'), async (req, res) => res.json({ items: await emailCampaigns.listCampaigns(req.org.id),

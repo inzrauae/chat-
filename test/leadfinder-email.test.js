@@ -46,3 +46,28 @@ test('lead finder → email campaign: ticked businesses with an email become the
   assert.equal(k.subject, 'A better till for Kandy Hardware Stores');
   assert.match(k.text, /^Dear Kandy Hardware Stores team,/);
 });
+
+test('email campaign to verified emails from previous campaigns only: verified or delivered, never bounced, complained, invalid or unsubscribed', async () => {
+  const t = await newTenant('Proven'); await subscribe(t, 'business');
+  const other = await newTenant('ProvenOther'); await subscribe(other, 'business');
+  const at = new Date().toISOString();
+  const box = await t.api('post', '/mailboxes').send({ email: 'contact@sms.example', password: 'secret-pass', display_name: 'e-SMS.lk' });
+  const camp = (id, org) => ({ id, org_id: org, mailbox_id: 'm', name: id, subject: 's', body: 'b', status: 'done', created_at: at });
+  await c.db('email_campaigns').insert([camp('pv1', t.org.id), camp('pv2', t.org.id), camp('pv3', other.org.id)]);
+  const names = ['delivered', 'verified', 'bounced', 'later-bounced', 'spam', 'gone', 'unknown', 'left', 'never', 'elsewhere'];
+  const ids = {};
+  for (const n of names) ids[n] = (await t.api('post', '/contacts').send({ name: n, email: `${n}@pv.example` })).body.id;
+  let i = 0; const rec = (campaign_id, n, extra = {}, org = t.org.id) => ({ id: `pvr${i++}`, org_id: org, campaign_id, email: `${n}@pv.example`, status: 'sent', sent_at: at, ...extra });
+  const rows = [rec('pv1', 'delivered', { delivered_at: at }), rec('pv1', 'verified'), rec('pv1', 'bounced', { bounced_at: at, bounce_type: 'permanent' }), rec('pv1', 'later-bounced', { delivered_at: at }), rec('pv2', 'later-bounced', { bounced_at: at }),
+    rec('pv1', 'spam', { delivered_at: at, complained_at: at }), rec('pv1', 'gone', { delivered_at: at }), rec('pv1', 'unknown'), rec('pv1', 'left', { delivered_at: at }), rec('pv3', 'elsewhere', { delivered_at: at }, other.org.id)];
+  for (const r of rows) await c.db('email_campaign_recipients').insert(r);
+  await c.db('email_verifications').insert([['verified', 'valid'], ['gone', 'invalid'], ['never', 'valid']].map(([n, status]) => ({ email: `${n}@pv.example`, status, checked_at: at })));
+  await c.db('contacts').where({ org_id: t.org.id, email: 'left@pv.example' }).update({ email_opt_out: true });
+
+  const emails = (r) => r.body.people.map((p) => p.email).sort();
+  assert.deepEqual(emails(await t.api('post', '/email-campaigns/audience').send({ proven: true })), ['delivered@pv.example', 'verified@pv.example']);
+  assert.equal((await t.api('post', '/email-campaigns/audience').send({})).body.count, 9, 'everyone but the unsubscribed');
+  const made = await t.api('post', '/email-campaigns').send({ mailbox_id: box.body.id, subject: 'SMS', body: 'Hello', proven: true, start: true });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  assert.equal(made.body.total_count, 2); assert.equal(made.body.audience.proven, true);
+});
