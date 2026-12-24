@@ -1,4 +1,5 @@
 import os from 'node:os';
+import { verificationsOf, LABEL as VERIFY_LABEL } from '../lib/emailverify.js';
 import dns from 'node:dns';
 import httpMod from 'node:http';
 import httpsMod from 'node:https';
@@ -457,7 +458,10 @@ export async function listLeads(orgId, { search_id, status, has_email, q } = {})
   if (status) qb.where({ status });
   if (has_email) qb.whereNotNull('emails').where('emails', '<>', '[]');
   if (q) { const like = `%${String(q).toLowerCase()}%`; qb.where((w) => w.whereRaw('lower(name) like ?', [like]).orWhereRaw('lower(coalesce(emails, \'\')) like ?', [like]).orWhereRaw('lower(coalesce(city, \'\')) like ?', [like]).orWhereRaw('lower(coalesce(address, \'\')) like ?', [like])); }
-  return (await qb).map((l) => ({ ...l, emails: fromJson(l.emails, []), socials: fromJson(l.socials, []), category_label: CATEGORIES[l.category]?.label || l.category }));
+  const rows = await qb;
+  const ver = await verificationsOf(rows.flatMap((l) => fromJson(l.emails, []).map((e) => e.email)));
+  const withVer = (e) => { const v = ver[String(e.email || '').toLowerCase()]; return v ? { ...e, verify: { status: v.status, label: VERIFY_LABEL[v.status], reason: v.reason } } : e; };
+  return rows.map((l) => ({ ...l, emails: fromJson(l.emails, []).map(withVer), socials: fromJson(l.socials, []), category_label: CATEGORIES[l.category]?.label || l.category }));
 }
 
 const phoneOf = (p) => { let d = String(p || '').split(/[;,/]/)[0].replace(/\D/g, ''); if (!d) return null; if (d.startsWith('0')) d = `94${d.slice(1)}`; if (d.length === 9) d = `94${d}`; return d.length >= 10 && d.length <= 15 ? `+${d}` : null; };

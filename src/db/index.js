@@ -38,6 +38,7 @@ import * as m033 from './migrations/033_autopilot_manual_leads.js';
 import * as m034 from './migrations/034_autopilot_web_leads.js';
 import * as m035 from './migrations/035_autopilot_web_existing.js';
 import * as m036 from './migrations/036_email_verifications.js';
+import * as m037 from './migrations/037_email_verifier.js';
 
 /** Live binding: every module imports `db` and sees the active connection. */
 export let db = null;
@@ -65,7 +66,7 @@ export function initDb(opts) {
   return db;
 }
 
-const migrations = { '001_core': m001, '002_telegram': m002, '003_telegram_assign': m003, '004_telegram_cards': m004, '005_telegram_focus': m005, '006_visitor_phone': m006, '007_message_sender_name': m007, '008_email_tracking': m008, '009_web_push': m009, '010_email_inbox': m010, '011_whatsapp': m011, '012_meta_messaging': m012, '013_wa_campaigns': m013, '014_traffic_sources': m014, '015_backfill_visits': m015, '016_traffic_cleanup': m016, '017_files_geo_pipeline': m017, '018_sales_automation': m018, '019_erp_documents': m019, '020_ai_sources': m020, '021_visit_referrer': m021, '022_traffic_fixes': m022, '023_ad_conversions': m023, '024_utm_term': m024, '025_visitor_fb_ids': m025, '026_sms_email_campaigns': m026, '027_lead_finder': m027, '028_overture_places': m028, '029_wa_calls': m029, '030_visitor_pages': m030, '031_lead_autopilot': m031, '032_email_tracking': m032, '033_autopilot_manual_leads': m033, '034_autopilot_web_leads': m034, '035_autopilot_web_existing': m035, '036_email_verifications': m036 };
+const migrations = { '001_core': m001, '002_telegram': m002, '003_telegram_assign': m003, '004_telegram_cards': m004, '005_telegram_focus': m005, '006_visitor_phone': m006, '007_message_sender_name': m007, '008_email_tracking': m008, '009_web_push': m009, '010_email_inbox': m010, '011_whatsapp': m011, '012_meta_messaging': m012, '013_wa_campaigns': m013, '014_traffic_sources': m014, '015_backfill_visits': m015, '016_traffic_cleanup': m016, '017_files_geo_pipeline': m017, '018_sales_automation': m018, '019_erp_documents': m019, '020_ai_sources': m020, '021_visit_referrer': m021, '022_traffic_fixes': m022, '023_ad_conversions': m023, '024_utm_term': m024, '025_visitor_fb_ids': m025, '026_sms_email_campaigns': m026, '027_lead_finder': m027, '028_overture_places': m028, '029_wa_calls': m029, '030_visitor_pages': m030, '031_lead_autopilot': m031, '032_email_tracking': m032, '033_autopilot_manual_leads': m033, '034_autopilot_web_leads': m034, '035_autopilot_web_existing': m035, '036_email_verifications': m036, '037_email_verifier': m037 };
 const migrationSource = {
   getMigrations: async () => Object.keys(migrations),
   getMigrationName: (n) => n,

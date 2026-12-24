@@ -156,7 +156,7 @@
   // ------------------------------------------------------------------ shell
   const NAV = [
     ['Conversations', [['overview', 'home', 'Overview'], ['inbox', 'inbox', 'Inbox'], ['email', 'mail', 'Email'], ['visitors', 'eye', 'Visitors'], ['contacts', 'users', 'Contacts'], ['pipeline', 'kanban', 'Sales pipeline'], ['tasks', 'task', 'Follow-ups'], ['calls', 'phone', 'Need call'], ['analytics', 'chart', 'Analytics']]],
-    ['Engage', [['campaigns', 'target', 'Campaigns'], ['wacampaigns', 'whatsapp', 'WhatsApp campaigns'], ['smscampaigns', 'phone', 'SMS campaigns'], ['emailcampaigns', 'mail', 'Email campaigns'], ['leadfinder', 'search', 'Lead finder'], ['autopilot', 'rocket', 'Lead autopilot'], ['automations', 'flow', 'Automation'], ['canned', 'quote', 'Canned responses'], ['ai', 'bot', 'AI chatbot']]],
+    ['Engage', [['campaigns', 'target', 'Campaigns'], ['wacampaigns', 'whatsapp', 'WhatsApp campaigns'], ['smscampaigns', 'phone', 'SMS campaigns'], ['emailcampaigns', 'mail', 'Email campaigns'], ['leadfinder', 'search', 'Lead finder'], ['emailverifier', 'check', 'Email verifier'], ['autopilot', 'rocket', 'Lead autopilot'], ['automations', 'flow', 'Automation'], ['canned', 'quote', 'Canned responses'], ['ai', 'bot', 'AI chatbot']]],
     ['Account', [['billing', 'card', 'Billing & plan'], ['support', 'help', 'Help & support'], ['affiliate', 'gift', 'Affiliate'], ['settings', 'settings', 'Settings']]],
   ];
   // Phone: the most used pages sit in a bottom tab bar; everything else is under "More" (the sidebar as a drawer).
@@ -1556,6 +1556,71 @@ ${senders.length ? `<form id="smsf"><div class="grid g2"><label>Campaign name<in
   // Lead finder: Sri Lankan businesses to offer IT solutions to, with the contact email each publishes.
   let lfTimer = null;
   const lfState = { search_id: '', status: 'new', has_email: localStorage.getItem('al_lf_email') !== '0', q: '' };
+  // Email verification results (Email verifier, Lead finder, Lead autopilot).
+  const AP_VER = { valid: 'ok', invalid: 'bad', risky: 'warn', unknown: 'info' };
+  const verTag = (v) => (v ? ` <span class="tag ${AP_VER[v.status] || ''}" title="${esc(v.reason || '')}">${v.status === 'valid' ? ic('check', 12) : ''}${esc(v.label)}</span>` : '');
+  const evState = { open: '', filter: '' }; let evTimer = null;
+
+  // Email verifier: check addresses before emailing them. Lead autopilot emails verified addresses only.
+  views.emailverifier = async () => {
+    const items = (await api(O('/email-verifier'))).items; if (S.view !== 'emailverifier') return;
+    const done = (l) => l.total - l.counts.pending;
+    const waiting = items.find((l) => l.waiting)?.waiting;
+    shell(`<div class="row"><h1>${ic('check', 22)} Email verifier</h1></div>
+<p class="muted" style="margin-top:-6px">Checks that email addresses really exist before you email them, so fewer emails bounce and your sending stays healthy. Each address is checked for: correct form; placeholders and website code (you@example.com); mistyped domains (gmial.com); throw-away mail services; a mail server for the domain; and, finally, the mail server is asked whether the mailbox exists (nothing is sent). <b>Lead autopilot emails verified addresses only</b>, and uses these results.</p>
+<div class="grid g4 wa-stats" style="margin-bottom:14px">${stat('Verified', num(items.reduce((t, l) => t + l.counts.valid, 0)), 'mailbox exists')}${stat('Does not exist', num(items.reduce((t, l) => t + l.counts.invalid, 0)), 'would bounce')}${stat('Cannot be confirmed', num(items.reduce((t, l) => t + l.counts.risky, 0)), 'accepts any address, or full')}${stat('Being checked', num(items.reduce((t, l) => t + l.counts.pending, 0)), `${num(items.reduce((t, l) => t + l.counts.unknown, 0))} not verified yet`)}</div>
+${waiting ? `<div class="card"><p class="err" style="margin:0">${ic('alert', 14)} ${esc(waiting)}</p></div>` : ''}
+<div class="card"><h3>${ic('search', 16)}Check one address</h3><form id="ev-one" class="row"><input name="email" type="email" required placeholder="name@business.lk" style="flex:1"><button class="btn">Check</button></form><div id="ev-one-r" style="margin-top:8px"></div></div>
+<div class="card"><h3>${ic('plus', 16)}Check a list</h3><form id="ev-new">
+<label>Addresses <span class="muted small">(one per line, or paste any text or a spreadsheet column: every address in it is picked out)</span><textarea name="text" rows="6" placeholder="info@shop.lk&#10;sales@hotel.lk"></textarea></label>
+<div class="row" style="flex-wrap:wrap;gap:8px"><label class="inline small">Or a file (.csv, .txt) <input type="file" id="ev-file" accept=".csv,.txt,.tsv,text/plain,text/csv"></label><span class="muted small" id="ev-count"></span></div>
+<div class="row" style="flex-wrap:wrap;gap:8px"><input name="name" maxlength="200" placeholder="List name (optional)" style="flex:1;min-width:180px"><button class="btn">${ic('check', 16)}Check list</button></div></form>
+<div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap"><span class="muted small">Or check:</span><button class="btn ghost sm" data-src="lead_finder">${ic('search', 14)}All Lead finder emails</button><button class="btn ghost sm" data-src="contacts">${ic('users', 14)}All contacts</button></div></div>
+<div class="card"><h3>Lists</h3>${items.length ? table([
+      ['List', (l) => `<b>${esc(l.name)}</b><div class="muted small">${dt(l.created_at)} · ${num(l.total)} addresses</div>`],
+      ['Progress', (l) => (l.status === 'running' ? `<i class="pulse-dot"></i> ${num(done(l))} / ${num(l.total)} <div class="meter" style="width:120px"><i style="width:${l.total ? Math.round((done(l) / l.total) * 100) : 0}%"></i></div>` : '<span class="tag ok">Done</span>')],
+      ['Verified', (l) => `<b>${num(l.counts.valid)}</b>`], ['Does not exist', (l) => num(l.counts.invalid)], ['Cannot be confirmed', (l) => num(l.counts.risky)], ['Not verified yet', (l) => num(l.counts.unknown)],
+      ['', (l) => `<span class="row" style="gap:6px;flex-wrap:nowrap"><button class="btn ghost sm" data-ev-show="${l.id}">${evState.open === l.id ? 'Hide' : 'Show'}</button><button class="btn ghost sm" data-ev-csv="${l.id}" title="Download the results">${ic('download', 14)}CSV</button>${l.counts.unknown ? `<button class="btn ghost sm" data-ev="recheck" data-id="${l.id}" title="Ask again about the addresses not verified yet">Check again</button>` : ''}<button class="btn ghost sm" data-ev="delete" data-id="${l.id}" title="Delete">${ic('trash', 14)}</button></span>`]],
+      items) : '<p class="muted">No lists yet. Paste addresses above, or check your Lead finder emails.</p>'}
+${evState.open && items.some((l) => l.id === evState.open) ? `<div style="margin-top:12px"><div class="chips" id="ev-filter">${[['', 'All'], ['valid', 'Verified'], ['invalid', 'Does not exist'], ['risky', 'Cannot be confirmed'], ['unknown', 'Not verified yet'], ['pending', 'Being checked']].map(([v, l]) => `<button type="button" data-f="${v}" class="${evState.filter === v ? 'on' : ''}">${l}</button>`).join('')}</div><div id="ev-list" style="margin-top:10px"><p class="muted">Loading…</p></div></div>` : ''}</div>`);
+    const reload = () => views.emailverifier();
+    const one = document.getElementById('ev-one');
+    one.onsubmit = async (e) => { e.preventDefault(); const b = one.querySelector('button'); const out = document.getElementById('ev-one-r'); b.disabled = true; out.innerHTML = '<span class="muted small">Asking the mail server…</span>';
+      try { const r = await api(O('/email-verifier/check'), { method: 'POST', body: { email: one.email.value.trim() } }); out.innerHTML = `<b>${esc(r.email)}</b>${verTag(r)} <span class="muted small">${esc(r.reason || '')}</span>`; }
+      catch (x) { out.innerHTML = ''; fail(x); } finally { b.disabled = false; } };
+    const f = document.getElementById('ev-new');
+    const pick = (t) => [...new Set((String(t).match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,24}/gi) || []).map((x) => x.toLowerCase()))];
+    const showCount = () => { const n = pick(f.text.value).length; document.getElementById('ev-count').textContent = n ? `${num(n)} addresses found` : ''; };
+    f.text.oninput = showCount;
+    document.getElementById('ev-file').onchange = async (e) => { const file = e.target.files[0]; if (!file) return; if (file.size > 20e6) return toast('The file is too large (20 MB at most)');
+      const list = pick(await file.text()); f.text.value = list.join('\n'); if (!f.name.value) f.name.value = file.name.replace(/\.[^.]+$/, '').slice(0, 200); showCount(); };
+    f.onsubmit = async (e) => { e.preventDefault(); const list = pick(f.text.value); if (!list.length) return toast('Paste or choose some email addresses');
+      const b = f.querySelector('button'); b.disabled = true;
+      try { const r = await api(O('/email-verifier'), { method: 'POST', body: { text: list.join('\n'), name: f.name.value.trim() || undefined } }); evState.open = r.id; evState.filter = ''; toast(`Checking ${num(r.total)} addresses: results appear as they come in`); reload(); }
+      catch (x) { b.disabled = false; fail(x); } };
+    document.querySelectorAll('[data-src]').forEach((b) => { b.onclick = async () => { b.disabled = true;
+      try { const r = await api(O('/email-verifier'), { method: 'POST', body: { source: b.dataset.src } }); evState.open = r.id; evState.filter = ''; toast(`Checking ${num(r.total)} addresses`); reload(); } catch (x) { b.disabled = false; fail(x); } }; });
+    document.querySelectorAll('[data-ev]').forEach((b) => { b.onclick = async () => {
+      if (b.dataset.ev === 'delete' && !confirm('Delete this list? The results stay known to Lead autopilot.')) return;
+      b.disabled = true;
+      try { await api(O(`/email-verifier/${b.dataset.id}/${b.dataset.ev}`), { method: 'POST' }); if (b.dataset.ev === 'delete' && evState.open === b.dataset.id) evState.open = ''; reload(); } catch (x) { b.disabled = false; fail(x); } }; });
+    document.querySelectorAll('[data-ev-show]').forEach((b) => { b.onclick = () => { evState.open = evState.open === b.dataset.evShow ? '' : b.dataset.evShow; evState.filter = ''; reload(); }; });
+    document.querySelectorAll('[data-ev-csv]').forEach((b) => { b.onclick = async () => {
+      try { const r = await api(O(`/email-verifier/${b.dataset.evCsv}?all=1`)); const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+        const csv = [['Email', 'Result', 'Why', 'Checked'].map(q).join(','), ...r.items.map((i) => [i.email, i.label, i.reason, i.checked_at].map(q).join(','))].join('\r\n');
+        const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([`\ufeff${csv}`], { type: 'text/csv' })); a.download = `${r.name.replace(/[^\w.-]+/g, '-').slice(0, 60) || 'emails'}-verified.csv`; a.click(); } catch (x) { fail(x); } }; });
+    const loadList = async () => {
+      const el = document.getElementById('ev-list'); if (!el) return;
+      const r = await api(O(`/email-verifier/${evState.open}${evState.filter ? `?filter=${evState.filter}` : ''}`)); if (S.view !== 'emailverifier') return;
+      el.innerHTML = table([['Email', (i) => esc(i.email)], ['Result', (i) => (i.status ? verTag(i) : '<span class="tag"><i class="pulse-dot"></i>Checking…</span>')], ['Why', (i) => `<span class="muted small">${esc(i.reason || '')}</span>`], ['Checked', (i) => (i.checked_at ? `<span class="small">${dt(i.checked_at)}</span>` : '')]],
+        r.items, { empty: 'Nothing here.' }) + (r.items.length >= 2000 ? '<p class="muted small">The first 2,000 are shown: download the CSV for all.</p>' : '');
+    };
+    document.querySelectorAll('#ev-filter [data-f]').forEach((b) => { b.onclick = () => { evState.filter = b.dataset.f; document.querySelectorAll('#ev-filter [data-f]').forEach((x) => x.classList.toggle('on', x === b)); loadList().catch(fail); }; });
+    loadList().catch(fail);
+    clearInterval(evTimer);
+    if (items.some((l) => l.status === 'running')) evTimer = setInterval(() => { if (S.view !== 'emailverifier') return clearInterval(evTimer); if (!document.activeElement || !['TEXTAREA', 'INPUT'].includes(document.activeElement.tagName)) reload(); }, 10000);
+  };
+
   views.leadfinder = async () => {
     const [d, sites] = await Promise.all([api(O('/lead-finder')), siteOpts().catch(() => [])]);
     if (S.view !== 'leadfinder') return;
@@ -1591,7 +1656,7 @@ ${d.google ? `<p class="small" style="margin:10px 0 0">Google this month: <b>${n
 <span class="right"></span><button class="btn ghost sm" id="lf-csv">${ic('download', 14)}CSV</button></div>
 <div class="row" style="gap:8px;margin:10px 0"><label class="inline small"><input type="checkbox" id="lf-all"> Tick all</label><span class="muted small" id="lf-n"></span><span class="right"></span>
 <select id="lf-site" style="width:auto;max-width:220px" title="Website the new contacts belong to">${sites.map(([v, l]) => `<option value="${v}">${v ? esc(l) : 'No website'}</option>`).join('')}</select>
-<button class="btn sm" id="lf-mail">${ic('mail', 14)}Email campaign</button><button class="btn ghost sm" id="lf-add">${ic('users', 14)}Add to contacts</button><button class="btn ghost sm" id="lf-ign">Ignore</button></div>
+<button class="btn sm" id="lf-mail">${ic('mail', 14)}Email campaign</button><button class="btn ghost sm" id="lf-add">${ic('users', 14)}Add to contacts</button><button class="btn ghost sm" id="lf-ver" title="Check that each email address really exists">${ic('check', 14)}Verify emails</button><button class="btn ghost sm" id="lf-ign">Ignore</button></div>
 <div id="lf-list"><p class="muted">Loading…</p></div></div>`);
     let rows = [];
     const picked = () => [...document.querySelectorAll('#lf-list input[data-id]:checked')].map((c) => c.dataset.id);
@@ -1603,7 +1668,7 @@ ${d.google ? `<p class="small" style="margin:10px 0 0">Google this month: <b>${n
       document.getElementById('lf-list').innerHTML = table([
         ['', (l) => `<input type="checkbox" data-id="${l.id}" ${l.status === 'added' ? 'disabled' : ''}>`],
         ['Business', (l) => `<b>${esc(l.name)}</b><div class="muted small">${esc([l.kind, l.city || l.address].filter(Boolean).join(' · '))}</div>`],
-        ['Email', (l) => (l.emails.length ? l.emails.map((e) => `<div><a href="mailto:${esc(e.email)}">${esc(e.email)}</a> <a class="muted small" href="${esc(e.found_on)}" target="_blank" rel="noopener" title="Where this email was found">source ↗</a></div>`).join('') : `<span class="muted small">${l.crawled_at ? (l.crawl_error ? esc(l.crawl_error) : 'None published') : l.website ? 'Reading website…' : 'No website'}</span>`)],
+        ['Email', (l) => (l.emails.length ? l.emails.map((e) => `<div><a href="mailto:${esc(e.email)}">${esc(e.email)}</a>${verTag(e.verify)} <a class="muted small" href="${esc(e.found_on)}" target="_blank" rel="noopener" title="Where this email was found">source ↗</a></div>`).join('') : `<span class="muted small">${l.crawled_at ? (l.crawl_error ? esc(l.crawl_error) : 'None published') : l.website ? 'Reading website…' : 'No website'}</span>`)],
         ['Phone', (l) => esc(l.phone || '—')],
         ['Website', (l) => [l.website ? `<a href="${esc(l.website)}" target="_blank" rel="noopener">${esc(l.host || l.website)}</a>` : '',
           ...(l.socials || []).filter((u) => /^https?:\/\//i.test(u)).slice(0, 2).map((u) => `<a class="small" href="${esc(u)}" target="_blank" rel="noopener">${esc(/facebook|fb\./i.test(u) ? 'Facebook' : /instagram/i.test(u) ? 'Instagram' : (() => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return 'link'; } })())} ↗</a>`)].filter(Boolean).join('<br>') || '—'],
@@ -1656,6 +1721,14 @@ ${d.google ? `<p class="small" style="margin:10px 0 0">Google this month: <b>${n
         location.hash = '#/emailcampaigns';
       } catch (x) { e.target.disabled = false; fail(x); }
     };
+    document.getElementById('lf-ver').onclick = async (e) => {
+      let ids = picked();
+      if (!ids.length) ids = rows.filter((l) => l.status !== 'ignored' && (l.emails || []).length).map((l) => l.id);
+      if (!ids.length) return toast('No business shown here has an email address yet');
+      e.target.disabled = true;
+      try { const r = await api(O('/email-verifier'), { method: 'POST', body: { source: 'lead_finder', ids } }); evState.open = r.id; evState.filter = ''; toast(`Checking ${num(r.total)} email addresses`); location.hash = '#/emailverifier'; }
+      catch (x) { e.target.disabled = false; fail(x); }
+    };
     document.getElementById('lf-ign').onclick = async () => { const ids = picked(); if (!ids.length) return toast('Tick the businesses to ignore');
       try { await api(O('/lead-finder/leads/ignore'), { method: 'POST', body: { ids } }); load(); } catch (x) { fail(x); } };
     document.getElementById('lf-csv').onclick = () => {
@@ -1673,8 +1746,7 @@ ${d.google ? `<p class="small" style="margin:10px 0 0">Google this month: <b>${n
   let apTimer = null;
   const apState = { open: '', filter: '' };
   const AP_OUT = { queued: ['ok', 'Emailed'], skipped_unsubscribed: ['', 'Skipped: unsubscribed or bounced'], skipped_emailed: ['', 'Skipped: already emailed'], skipped_customer: ['', 'Skipped: already a contact'], skipped_bad_email: ['', 'Skipped: email not usable'], skipped_invalid_email: ['', 'Skipped: email does not exist'], skipped_unverified: ['', 'Skipped: email could not be verified'] };
-  const AP_VER = { valid: 'ok', invalid: 'bad', risky: '', unknown: 'info' };
-  const verTag = (v) => (v ? ` <span class="tag ${AP_VER[v.status] || ''}" title="${esc(v.reason || '')}">${v.status === 'valid' ? ic('check', 12) : ''}${esc(v.label)}</span>` : '');
+
   views.autopilot = async () => {
     const [d, sites] = await Promise.all([api(O('/lead-autopilot')), siteOpts().catch(() => [])]);
     if (S.view !== 'autopilot') return;

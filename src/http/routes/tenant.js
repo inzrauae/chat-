@@ -33,6 +33,7 @@ import * as wacalls from '../../services/wacalls.js';
 import * as smsCampaigns from '../../services/smscampaigns.js';
 import * as leadFinder from '../../services/leadfinder.js';
 import * as autopilot from '../../services/leadautopilot.js';
+import * as verifier from '../../services/emailverifier.js';
 import * as emailCampaigns from '../../services/emailcampaigns.js';
 import * as sesSvc from '../../services/ses.js';
 import * as metamsg from '../../services/metamsg.js';
@@ -976,6 +977,14 @@ r.put(`${base}/lead-autopilot/:id`, requireRole('manager'), async (req, res) => 
 r.get(`${base}/lead-autopilot/:id/activity`, requireRole('manager'), async (req, res) => res.json({ items: await autopilot.activity(req.org.id, req.params.id,
   { filter: ['emailed', 'skipped', 'no_email', 'reading'].includes(req.query.filter) ? req.query.filter : '' }) }));
 r.post(`${base}/lead-autopilot/:id/:action(pause|resume|run|delete)`, requireRole('manager'), async (req, res) => res.json(await autopilot.setAutopilotState(req.org.id, req.params.id, req.params.action, req.user)));
+// Email verifier: check addresses before emailing them (Lead autopilot emails verified addresses only).
+r.get(`${base}/email-verifier`, requireRole('manager'), async (req, res) => res.json({ items: await verifier.listLists(req.org.id) }));
+r.post(`${base}/email-verifier`, requireRole('manager'), async (req, res) => res.status(201).json(await verifier.createList(req.org.id, validate(z.object({ name: z.string().max(200).optional(),
+  text: z.string().max(1000000).optional(), source: z.enum(['paste', 'lead_finder', 'contacts']).optional(), ids: z.array(z.string().max(36)).max(verifier.MAX_LIST).optional() }), req.body), req.user)));
+r.post(`${base}/email-verifier/check`, requireRole('manager'), async (req, res) => res.json(await verifier.checkOne(validate(z.object({ email: z.string().max(254) }), req.body).email)));
+r.get(`${base}/email-verifier/:id`, requireRole('manager'), async (req, res) => res.json(await verifier.getList(req.org.id, req.params.id,
+  { filter: ['valid', 'invalid', 'risky', 'unknown', 'pending'].includes(req.query.filter) ? req.query.filter : '', limit: req.query.all ? verifier.MAX_LIST : 2000 })));
+r.post(`${base}/email-verifier/:id/:action(recheck|delete)`, requireRole('manager'), async (req, res) => res.json(await verifier.setListState(req.org.id, req.params.id, req.params.action, req.user)));
 r.get(`${base}/wa-templates`, requireRole('manager'), async (req, res) => res.json({ items: await wacampaigns.listTemplates(req.org.id, String(req.query.integration_id || '')) }));
 r.post(`${base}/wa-templates`, requireRole('manager'), requireFeature('whatsapp'), async (req, res) => res.status(201).json(await wacampaigns.createTemplate(req.org.id, validate(templateSchema, req.body), req.user)));
 r.post(`${base}/contacts/import`, requireRole('manager'), async (req, res) => {
