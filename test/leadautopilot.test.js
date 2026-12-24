@@ -256,3 +256,37 @@ test('lead autopilot: new leads from your website are emailed an hour after they
   await ap.runLeadAutopilotTick(); await ap.runLeadAutopilotTick();
   assert.deepEqual((await c.db('email_campaign_recipients').where({ campaign_id: camp })).map((r) => r.email).sort(), ['nimal@web.example', 'old@web.example', 'other@web.example', 'won@web.example']);
 });
+
+test('lead autopilot: an address whose domain has no mail server is not sent to; at 5% bounces (since it last started) it pauses itself, and Resume starts counting again', async () => {
+  const t = await newTenant('AutoBounce');
+  await subscribe(t, 'business');
+  fakeOsm();
+  await t.api('put', '/email-ses').send({ region: 'ap-south-1', username: 'AKIAGOOD', password: 'pw', domains: 'pos.example' });
+  const box = (await t.api('post', '/mailboxes').send({ email: 'contact@pos.example', password: 'secret-pass' })).body;
+  const made = (await t.api('post', '/lead-autopilot').send({ categories: ['hardware'], areas: ['LK-11'], source: 'osm', mailbox_id: box.id, subject: 'Hi', body: 'POS', use_manual: false, start: false })).body;
+  await t.api('post', `/lead-autopilot/${made.id}/resume`);
+  const camp = made.campaign_id; const at = new Date().toISOString();
+  const rows = Array.from({ length: 41 }, (_, i) => ({ id: `b${i}`, org_id: t.org.id, campaign_id: camp, email: i === 40 ? 'x@nomx-dead.example' : `p${i}@ok.example`, name: 'B', status: 'queued', created_at: at }));
+  await c.db('email_campaign_recipients').insert(rows);
+  ses.testOutbox.length = 0; ec._clearHolds();
+  for (let i = 0; i < 6; i++) { ec._clearHolds(); await ec.runEmailCampaignTick(); }
+  const dead = await c.db('email_campaign_recipients').where({ id: 'b40' }).first();
+  assert.equal(dead.status, 'failed'); assert.match(dead.error, /no mail server/);
+  assert.ok(!ses.testOutbox.some((m) => /nomx/.test(m.to.address || m.to)), 'never sent');
+  assert.equal(ses.testOutbox.filter((m) => /@ok\.example$/.test(m.to.address || m.to)).length, 40);
+
+  // 1 permanent bounce of 40 (2.5%): keeps going. 2 of 40 (5%): pauses itself.
+  await c.db('email_campaign_recipients').where({ id: 'b0' }).update({ bounced_at: at, bounce_type: 'permanent' });
+  await c.db('email_campaign_recipients').where({ id: 'b1' }).update({ bounced_at: at, bounce_type: 'temporary' });
+  await ap.runLeadAutopilotTick();
+  assert.equal((await c.db('lead_autopilots').where({ id: made.id }).first()).status, 'running');
+  await c.db('email_campaign_recipients').where({ id: 'b2' }).update({ complained_at: at });
+  await ap.runLeadAutopilotTick();
+  const p = (await t.api('get', `/lead-autopilot/${made.id}`)).body;
+  assert.equal(p.status, 'paused'); assert.match(p.last_error, /Paused by itself: 5% .*2 of 40/);
+  assert.equal(p.stats.campaign.status, 'paused', 'its sending stopped too');
+  // Resume: the earlier bounces no longer count.
+  assert.equal((await t.api('post', `/lead-autopilot/${made.id}/resume`)).body.status, 'running');
+  await ap.runLeadAutopilotTick();
+  assert.equal((await c.db('lead_autopilots').where({ id: made.id }).first()).status, 'running');
+});

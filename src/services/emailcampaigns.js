@@ -7,6 +7,7 @@ import { friendly } from './email.js';
 import { smtpTransport } from './emailinbox.js';
 import { sesForCampaigns, sesTransport, sesFriendly, recordSesError } from './ses.js';
 import { trackHtml, tagText, trackingCounts, TRACK_COLS } from './emailtracking.js';
+import { domainReceivesMail } from '../lib/mx.js';
 import { normalizeAudience } from './wacampaigns.js';
 
 /**
@@ -232,6 +233,8 @@ export async function runEmailCampaignTick() {
         if ((await db('email_campaigns').where({ id: c.id }).first())?.status !== 'sending') break; // paused or cancelled meanwhile
         const optedOut = await db('contacts').where({ org_id: c.org_id, email_opt_out: true }).whereRaw('lower(email) = ?', [r.email]).first('id');
         if (optedOut) { await db('email_campaign_recipients').where({ id: r.id }).update({ status: 'failed', error: 'Unsubscribed', sent_at: now() }); await db('email_campaigns').where({ id: c.id }).increment('failed_count', 1); continue; }
+        // Lead autopilot (cold email): an address whose domain cannot receive email is not sent to (it would only bounce and hurt the SES account).
+        if (c.autopilot_id && !(await domainReceivesMail(r.email))) { await db('email_campaign_recipients').where({ id: r.id }).update({ status: 'failed', error: 'Not sent: this domain has no mail server (it would bounce)', sent_at: now() }); await db('email_campaigns').where({ id: c.id }).increment('failed_count', 1); continue; }
         try {
           const info = await transport.sendMail(buildMail(c, s.c, s.brand, r));
           // Amazon SES answers "250 Ok <message id>": its delivered / bounced reports name that id.

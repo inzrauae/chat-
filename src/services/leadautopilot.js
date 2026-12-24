@@ -114,7 +114,8 @@ export async function setAutopilotState(orgId, id, action, actor) {
     if (camp?.status === 'sending') await db('email_campaigns').where({ id: camp.id }).update({ status: 'paused', updated_at: now() });
     for (const s of await db('lead_searches').where({ org_id: orgId, autopilot_id: id, status: 'running' })) await setSearchState(orgId, s.id, 'pause');
   } else if (action === 'resume') {
-    await db('lead_autopilots').where({ id }).update({ status: 'running', last_error: null, updated_at: now() });
+    // Bounce check counts again from here, so earlier bounces do not pause it straight away.
+    await db('lead_autopilots').where({ id }).update({ status: 'running', last_error: null, state: toJson({ ...fromJson(ap.state, {}), bounce_from: now() }), updated_at: now() });
     if (camp && ['paused', 'done'].includes(camp.status)) await db('email_campaigns').where({ id: camp.id }).update({ status: 'sending', last_error: null, updated_at: now() });
     for (const s of await db('lead_searches').where({ org_id: orgId, autopilot_id: id, status: 'paused' })) await setSearchState(orgId, s.id, 'resume');
     kick();
@@ -244,7 +245,21 @@ async function queueWebLeads(ap, camp, room) {
 }
 
 /** One step of one autopilot: keep a search going, queue what was found. */
+/** Amazon SES reviews an account at 5% bounces and may stop it at 10%: an autopilot that reaches 5% (of at least 40 emails since it last started) pauses itself. */
+export const BOUNCE_LIMIT = 0.05; const BOUNCE_MIN = 40;
+async function bounceGuard(ap) {
+  if (!ap.campaign_id) return false;
+  const from = fromJson(ap.state, {}).bounce_from || ap.created_at;
+  const [r] = await db('email_campaign_recipients').where({ campaign_id: ap.campaign_id, status: 'sent' }).where('sent_at', '>=', from)
+    .count({ sent: '*' }).sum({ bounced: db.raw("case when bounce_type = 'permanent' or complained_at is not null then 1 else 0 end") });
+  const sent = num(r?.sent); const bounced = num(r?.bounced);
+  if (sent < BOUNCE_MIN || bounced / sent < BOUNCE_LIMIT) return false;
+  await setAutopilotState(ap.org_id, ap.id, 'pause');
+  await db('lead_autopilots').where({ id: ap.id }).update({ last_error: `Paused by itself: ${Math.round((bounced / sent) * 1000) / 10}% of its emails bounced or were marked as spam (${bounced} of ${sent}). Amazon SES reviews accounts at 5% and may stop sending at 10%. Many addresses published on websites are old: check the bounces, then Resume.` });
+  return true;
+}
 async function step(ap) {
+  if (await bounceGuard(ap)) return 0;
   const box = await db('integrations').where({ org_id: ap.org_id, type: MAILBOX, id: ap.mailbox_id }).first('id');
   if (!box) return db('lead_autopilots').where({ id: ap.id }).update({ last_error: 'The mailbox it sends from was removed. Edit the autopilot and choose another.', updated_at: now() });
   await ensureCampaign(ap);
