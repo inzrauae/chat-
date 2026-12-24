@@ -1672,7 +1672,9 @@ ${d.google ? `<p class="small" style="margin:10px 0 0">Google this month: <b>${n
   // Lead autopilot: keeps finding new businesses and emails each one that publishes an address, through Amazon SES.
   let apTimer = null;
   const apState = { open: '', filter: '' };
-  const AP_OUT = { queued: ['ok', 'Emailed'], skipped_unsubscribed: ['', 'Skipped: unsubscribed or bounced'], skipped_emailed: ['', 'Skipped: already emailed'], skipped_customer: ['', 'Skipped: already a contact'], skipped_bad_email: ['', 'Skipped: email not usable'] };
+  const AP_OUT = { queued: ['ok', 'Emailed'], skipped_unsubscribed: ['', 'Skipped: unsubscribed or bounced'], skipped_emailed: ['', 'Skipped: already emailed'], skipped_customer: ['', 'Skipped: already a contact'], skipped_bad_email: ['', 'Skipped: email not usable'], skipped_invalid_email: ['', 'Skipped: email does not exist'], skipped_unverified: ['', 'Skipped: email could not be verified'] };
+  const AP_VER = { valid: 'ok', invalid: 'bad', risky: '', unknown: 'info' };
+  const verTag = (v) => (v ? ` <span class="tag ${AP_VER[v.status] || ''}" title="${esc(v.reason || '')}">${v.status === 'valid' ? ic('check', 12) : ''}${esc(v.label)}</span>` : '');
   views.autopilot = async () => {
     const [d, sites] = await Promise.all([api(O('/lead-autopilot')), siteOpts().catch(() => [])]);
     if (S.view !== 'autopilot') return;
@@ -1703,7 +1705,7 @@ ${Object.keys(s.skipped).length ? `<p class="muted small" style="margin:6px 0 0"
 ${apState.open === a.id ? `<div id="ap-act" style="margin-top:12px"><div class="chips" id="ap-filter">${[['', 'All'], ['emailed', 'Emailed'], ['skipped', 'Skipped'], ['no_email', 'No email found'], ['reading', 'Reading website']].map(([v, l]) => `<button type="button" data-f="${v}" class="${apState.filter === v ? 'on' : ''}">${l}</button>`).join('')}</div><div id="ap-list" style="margin-top:10px"><p class="muted">Loading…</p></div></div>` : ''}</div>`;
     };
     shell(`<div class="row"><h1>${ic('rocket', 22)} Lead autopilot</h1><span class="right"></span>${d.mailboxes.length ? `<button class="btn" id="ap-new">${ic('plus', 16)}New autopilot</button>` : ''}</div>
-<p class="muted" style="margin-top:-6px">Runs by itself: searches for new businesses by type and district (Lead finder), reads their websites for the email address they publish, adds them to Contacts and emails each one your designed email through Amazon SES, at a safe pace, from your own address (replies come to the Inbox). When the list is done it starts again later and emails only businesses it has not found before.</p>
+<p class="muted" style="margin-top:-6px">Runs by itself: searches for new businesses by type and district (Lead finder), reads their websites for the email address they publish, verifies that the mailbox really exists (only verified addresses are emailed), adds them to Contacts and emails each one your designed email through Amazon SES, at a safe pace, from your own address (replies come to the Inbox). When the list is done it starts again later and emails only businesses it has not found before.</p>
 ${sesCard}
 <div class="grid g4 wa-stats" style="margin-bottom:14px">${stat('Businesses found', num(T.found), `${num(T.with_email)} with an email`)}${stat('Emails sent', num(T.sent), `${num(T.sent_24h)} in the last 24 h`)}${stat('Waiting to send', num(T.queued), T.failed ? `${num(T.failed)} failed` : '')}${stat('Replies', num(T.replies), `${pct(T.replies, T.sent)} of emailed · ${num(T.unsubscribed)} unsubscribed`)}</div>
 ${T.sent ? trackStats(T, T.sent) : ''}
@@ -1726,9 +1728,9 @@ ${d.autopilots.map(card).join('') || (d.mailboxes.length ? `<div class="card"><h
       const r = await api(O(`/lead-autopilot/${apState.open}/activity${apState.filter ? `?filter=${apState.filter}` : ''}`)); if (S.view !== 'autopilot') return;
       el.innerHTML = table([
         ['Business', (l) => `${l.contact_id ? `<a href="#/contacts/${l.contact_id}"><b>${esc(l.name)}</b></a>` : `<b>${esc(l.name)}</b>`}<div class="muted small">${esc([l.kind, l.city].filter(Boolean).join(' · ') || l.search)}</div>`],
-        ['Email', (l) => (l.email ? `${esc(l.email)}${l.found_on ? ` <a class="muted small" href="${esc(l.found_on)}" target="_blank" rel="noopener" title="Where this email was found">source ↗</a>` : ''}` : `<span class="muted small">${l.reading ? 'Reading website…' : esc(l.crawl_error || 'None published')}</span>`)],
+        ['Email', (l) => (l.email ? `${esc(l.email)}${verTag(l.verify)}${l.found_on ? ` <a class="muted small" href="${esc(l.found_on)}" target="_blank" rel="noopener" title="Where this email was found">source ↗</a>` : ''}` : `<span class="muted small">${l.reading ? 'Reading website…' : esc(l.crawl_error || 'None published')}</span>`)],
         ['What happened', (l) => { const o = AP_OUT[l.outreach]; const sd = l.send;
-          if (!o) return `<span class="muted small">${l.reading ? 'Waiting for the website' : l.email ? 'Waiting (daily limit)' : 'No email: not emailed'}</span>`;
+          if (!o) return `<span class="muted small">${l.reading ? 'Waiting for the website' : l.email ? (l.verify?.status === 'unknown' ? 'Checking the email: asked again later' : l.verify ? 'Waiting (daily limit)' : 'Waiting: the email is checked first') : 'No email: not emailed'}</span>`;
           if (l.outreach !== 'queued') return `<span class="tag">${esc(o[1])}</span>`;
           return `${sd?.status === 'sent' ? `<span class="tag ok">Sent</span> <span class="muted small">${dt(sd.sent_at)}</span>${mailTrack(sd)}` : sd?.status === 'failed' ? `<span class="tag bad">Failed</span><div class="muted small">${esc(sd.error || '')}</div>` : '<span class="tag info">Waiting to send</span>'}${l.replied ? ' <span class="tag ok">Replied</span>' : ''}`; }],
         ['Found', (l) => `<span class="small">${dt(l.created_at)}</span><div class="muted small">${esc(l.search)}</div>`]],
@@ -1765,7 +1767,7 @@ ${d.autopilots.map(card).join('') || (d.mailboxes.length ? `<div class="card"><h
 <label class="inline"><input type="checkbox" name="use_manual" ${v.use_manual === false ? '' : 'checked'}> Also email the businesses I find in Lead finder myself (same business types, any district)</label>
 <label>Also email new leads from my websites<select name="web_leads"><option value="">No</option><option value="*" ${v.web_leads === '*' ? 'selected' : ''}>Yes: from all my websites</option>${sites.filter(([k]) => k).map(([k, l]) => `<option value="${k}" ${k === v.web_leads ? 'selected' : ''}>Yes: from ${esc(l)}</option>`).join('')}</select><span class="muted small" style="font-weight:400">People who leave their email in your website chat get this email an hour later, once. Unsubscribed people and anyone already emailed are always left out.</span></label>
 <label class="inline"><input type="checkbox" name="web_leads_all" ${v.web_leads_all ? 'checked' : ''}> Also the website leads and customers already in Contacts (otherwise only new leads, and not customers)</label>
-<p class="muted small">Keep the daily number inside your Amazon SES sending quota (SES → Account dashboard). Never emailed: unsubscribed or bounced addresses, addresses any autopilot already emailed, and your existing contacts.</p>
+<p class="muted small">Keep the daily number inside your Amazon SES sending quota (SES → Account dashboard). Never emailed: unsubscribed or bounced addresses, addresses any autopilot already emailed, and your existing contacts. Every address is verified first (its mail server must confirm the mailbox exists); only verified addresses are emailed.</p>
 ${a ? '' : '<label class="inline"><input type="checkbox" name="start" checked> Start now</label>'}
 <div class="row"><button class="btn">${a ? 'Save' : 'Create autopilot'}</button></div></form>`, (body, close) => {
       const f = body.querySelector('#apf');

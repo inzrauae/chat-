@@ -7,7 +7,7 @@ import { friendly } from './email.js';
 import { smtpTransport } from './emailinbox.js';
 import { sesForCampaigns, sesTransport, sesFriendly, recordSesError } from './ses.js';
 import { trackHtml, tagText, trackingCounts, TRACK_COLS } from './emailtracking.js';
-import { domainReceivesMail } from '../lib/mx.js';
+import { verifyEmail } from '../lib/emailverify.js';
 import { normalizeAudience } from './wacampaigns.js';
 
 /**
@@ -233,8 +233,17 @@ export async function runEmailCampaignTick() {
         if ((await db('email_campaigns').where({ id: c.id }).first())?.status !== 'sending') break; // paused or cancelled meanwhile
         const optedOut = await db('contacts').where({ org_id: c.org_id, email_opt_out: true }).whereRaw('lower(email) = ?', [r.email]).first('id');
         if (optedOut) { await db('email_campaign_recipients').where({ id: r.id }).update({ status: 'failed', error: 'Unsubscribed', sent_at: now() }); await db('email_campaigns').where({ id: c.id }).increment('failed_count', 1); continue; }
-        // Lead autopilot (cold email): an address whose domain cannot receive email is not sent to (it would only bounce and hurt the SES account).
-        if (c.autopilot_id && !(await domainReceivesMail(r.email))) { await db('email_campaign_recipients').where({ id: r.id }).update({ status: 'failed', error: 'Not sent: this domain has no mail server (it would bounce)', sent_at: now() }); await db('email_campaigns').where({ id: c.id }).increment('failed_count', 1); continue; }
+        // Lead autopilot (cold email): verified addresses only (the mail server confirmed the mailbox). Anything else would
+        // risk a bounce, which hurts the SES account. Usually answered from the check made when it was queued.
+        if (c.autopilot_id) {
+          const v = await verifyEmail(r.email);
+          if (v.status !== 'valid' && v.blocked) {
+            holdUntil.set(c.id, Date.now() + 30 * 60000);
+            await db('email_campaigns').where({ id: c.id }).update({ last_error: 'Waiting: this server cannot check mailboxes (outgoing port 25 is blocked), and Lead autopilot sends only to verified addresses. Ask your VPS provider to open outgoing port 25. Tried again in 30 minutes.', updated_at: now() });
+            break;
+          }
+          if (v.status !== 'valid') { await db('email_campaign_recipients').where({ id: r.id }).update({ status: 'failed', error: `Not sent (email not verified): ${v.reason}`.slice(0, 500), sent_at: now() }); await db('email_campaigns').where({ id: c.id }).increment('failed_count', 1); continue; }
+        }
         try {
           const info = await transport.sendMail(buildMail(c, s.c, s.brand, r));
           // Amazon SES answers "250 Ok <message id>": its delivered / bounced reports name that id.

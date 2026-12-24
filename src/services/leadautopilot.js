@@ -7,6 +7,7 @@ import { CATEGORIES, AREAS, SOURCES, createSearch, setSearchState, addToContacts
 import { isHtml } from './emailcampaigns.js';
 import { getSesSettings } from './ses.js';
 import { trackingCounts, TRACK_COLS } from './emailtracking.js';
+import { verifyEmail, verificationsOf, port25Blocked, MAX_TRIES, KEEP, LABEL as VERIFY_LABEL } from '../lib/emailverify.js';
 
 /**
  * Lead autopilot: finds new businesses and emails them, with nobody clicking.
@@ -27,14 +28,21 @@ import { trackingCounts, TRACK_COLS } from './emailtracking.js';
  * left their email), an hour after they came in, once: not customers (won / lost), not unsubscribed, not anyone already emailed.
  * With `web_leads_all` it also emails the website leads and customers already in Contacts (any stage, any date), still once,
  * never the unsubscribed or anyone already emailed.
+ *
+ * Only verified addresses are emailed (src/lib/emailverify.js): before an address is queued, its mail server must confirm the
+ * mailbox exists. Of a business's addresses the first verified one is used; a business none of whose addresses exist is
+ * skipped ("Email does not exist"), one whose addresses cannot be confirmed (the domain accepts every address, the mailbox is
+ * full, or no answer after several tries) too ("Email could not be verified"); one whose mail server did not answer yet is
+ * looked at again later (found_leads.verify_after). The sending checks again just before each email.
  */
+const VERIFY_PER_TICK = 25; // new mailbox checks per autopilot per minute (each can take a few seconds)
 const WEB_WAIT = 3600000; // a website lead is emailed an hour after it came in (they may still be chatting)
 const MAILBOX = 'email_inbox';
 const QUEUE_PER_TICK = 50;
 const EMAIL = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
 const DAY = 86400000;
 const clip = (s, n) => (s === undefined || s === null || s === '' ? null : String(s).trim().slice(0, n) || null);
-export const OUTREACH = { queued: 'Emailed', skipped_unsubscribed: 'Unsubscribed or bounced', skipped_emailed: 'Already emailed', skipped_customer: 'Already a contact', skipped_bad_email: 'Email not usable' };
+export const OUTREACH = { queued: 'Emailed', skipped_unsubscribed: 'Unsubscribed or bounced', skipped_emailed: 'Already emailed', skipped_customer: 'Already a contact', skipped_bad_email: 'Email not usable', skipped_invalid_email: 'Email does not exist', skipped_unverified: 'Email could not be verified' };
 
 // ------------------------------------------------------------------ settings
 /** Every (business type, district) pair, in the order they are searched. "All Sri Lanka" stands alone. */
@@ -185,6 +193,7 @@ async function queueLeads(ap) {
   const custom = fromJson(ap.categories, []).includes('custom') && ap.keyword ? String(ap.keyword).trim().toLowerCase() : null;
   const leads = await db('found_leads as l').join('lead_searches as s', 's.id', 'l.search_id')
     .where({ 'l.org_id': ap.org_id }).whereNull('l.outreach').whereNull('l.autopilot_id').whereNot('l.status', 'ignored')
+    .where((w) => w.whereNull('l.verify_after').orWhere('l.verify_after', '<=', now()))
     .where((w) => {
       w.where('s.autopilot_id', ap.id);
       // Businesses found in Lead finder by hand, of this autopilot's business types (any district).
@@ -196,19 +205,41 @@ async function queueLeads(ap) {
     })
     .whereNotNull('l.crawled_at').whereNotNull('l.emails').where('l.emails', '<>', '[]')
     .orderBy('l.created_at').limit(QUEUE_PER_TICK * 2).select('l.*');
-  let queued = 0;
+  let queued = 0; const budget = { left: VERIFY_PER_TICK };
   for (const l of leads) {
-    if (room <= 0) break;
-    const mark = (outreach, extra = {}) => db('found_leads').where({ id: l.id }).update({ outreach, autopilot_id: ap.id, ...extra });
-    const email = String(fromJson(l.emails, [])[0]?.email || '').trim().toLowerCase();
-    if (!EMAIL.test(email)) { await mark('skipped_bad_email'); continue; }
-    if (await db('contacts').where({ org_id: ap.org_id, email_opt_out: true }).whereRaw('lower(email) = ?', [email]).first('id')) { await mark('skipped_unsubscribed'); continue; }
+    if (room <= 0 || port25Blocked()) break;
+    const mark = (outreach, extra = {}) => db('found_leads').where({ id: l.id }).update({ outreach, autopilot_id: ap.id, verify_after: null, ...extra });
+    const found = fromJson(l.emails, []);
+    const cands = [...new Set(found.map((e) => String(e.email || '').trim().toLowerCase()).filter((e) => EMAIL.test(e)))];
+    if (!cands.length) { await mark('skipped_bad_email'); continue; }
+    if (await db('contacts').where({ org_id: ap.org_id, email_opt_out: true }).whereIn(db.raw('lower(email)'), cands).first('id')) { await mark('skipped_unsubscribed'); continue; }
     // Emailed before by an autopilot, or by any email campaign (e.g. a hand-made campaign to Lead finder businesses).
     const emailed = await db('email_campaign_recipients as r').join('email_campaigns as c', 'c.id', 'r.campaign_id')
-      .where({ 'r.org_id': ap.org_id, 'r.email': email }).where((w) => w.whereNotNull('c.autopilot_id').orWhere('r.status', 'sent')).first('r.id');
+      .where({ 'r.org_id': ap.org_id }).whereIn('r.email', cands).where((w) => w.whereNotNull('c.autopilot_id').orWhere('r.status', 'sent')).first('r.id');
     if (emailed) { await mark('skipped_emailed'); continue; }
-    const existing = await db('contacts').where({ org_id: ap.org_id }).whereRaw('lower(email) = ?', [email]).first('id', 'source');
+    const existing = await db('contacts').where({ org_id: ap.org_id }).whereIn(db.raw('lower(email)'), cands).where((w) => w.whereNull('source').orWhereNot('source', 'lead_finder')).first('id', 'source')
+      || await db('contacts').where({ org_id: ap.org_id }).whereIn(db.raw('lower(email)'), cands).first('id', 'source');
     if (existing && existing.source !== 'lead_finder') { await mark('skipped_customer', { status: 'added', contact_id: existing.id }); continue; }
+    // Verified addresses only: the first of the business's addresses whose mailbox exists.
+    let email = null; let waiting = false; let risky = false; let outOfBudget = false;
+    for (const e of cands) {
+      const kept = (await verificationsOf([e]))[e];
+      const fresh = kept && (kept.status === 'unknown' ? kept.tries >= MAX_TRIES || Date.now() - Date.parse(kept.checked_at) < KEEP.unknown * DAY : Date.now() - Date.parse(kept.checked_at) < KEEP[kept.status] * DAY);
+      if (!fresh && budget.left <= 0) { outOfBudget = true; break; }
+      const v = fresh ? kept : await verifyEmail(e);
+      if (!fresh) budget.left--;
+      if (v.status === 'valid') { email = e; break; }
+      if (v.status === 'risky' || (v.status === 'unknown' && v.tries >= MAX_TRIES)) risky = true;
+      else if (v.status === 'unknown') waiting = true;
+      if (port25Blocked()) break;
+    }
+    if (!email) {
+      if (outOfBudget || port25Blocked()) break; // the rest next minute
+      if (waiting) { await db('found_leads').where({ id: l.id }).update({ verify_after: new Date(Date.now() + KEEP.unknown * DAY).toISOString() }); continue; }
+      await mark(risky ? 'skipped_unverified' : 'skipped_invalid_email'); continue;
+    }
+    // The verified address first: it is the one the contact gets and the one shown.
+    if (cands[0] !== email) await db('found_leads').where({ id: l.id }).update({ emails: toJson([...found.filter((x) => String(x.email).toLowerCase() === email), ...found.filter((x) => String(x.email).toLowerCase() !== email)]) });
     if (l.status !== 'added') await addToContacts(ap.org_id, [l.id], { website_id: ap.website_id || null });
     const contactId = (await db('found_leads').where({ id: l.id }).first('contact_id'))?.contact_id || existing?.id || null;
     try {
@@ -218,30 +249,49 @@ async function queueLeads(ap) {
     await mark('queued');
     queued++; room--;
   }
-  if (room > 0 && ap.web_leads) queued += await queueWebLeads(ap, camp, room);
+  await noteBlocked(ap);
+  if (room > 0 && ap.web_leads && !port25Blocked()) queued += await queueWebLeads(ap, camp, room, budget);
   return queued;
 }
 
 /** New leads from your websites (chat visitors who left their email), an hour after they came in, within the room left today. */
-async function queueWebLeads(ap, camp, room) {
+async function queueWebLeads(ap, camp, room, budget) {
+  const retryFrom = new Date(Date.now() - KEEP.unknown * DAY).toISOString();
   const q = db('contacts as c').where({ 'c.org_id': ap.org_id }).whereNotNull('c.email').where('c.email', '<>', '')
     .where((w) => w.whereNull('c.source').orWhereNot('c.source', 'lead_finder'))
     .where((w) => w.whereNull('c.email_opt_out').orWhere('c.email_opt_out', false))
     .modify((x) => { if (!ap.web_leads_all) x.where((w) => w.whereNull('c.stage').orWhereNotIn('c.stage', ['won', 'lost'])).where('c.created_at', '>=', ap.web_leads_since || now()); })
     .where('c.created_at', '<=', new Date(Date.now() - WEB_WAIT).toISOString())
     .whereNotExists(db('email_campaign_recipients as r').where('r.org_id', ap.org_id).whereRaw('r.email = lower(c.email)'))
+    // Not verified as existing (or no answer yet, asked again after a while): left out.
+    .whereNotExists(db('email_verifications as v').whereRaw('v.email = lower(c.email)').where((w) => w.whereIn('v.status', ['invalid', 'risky'])
+      .orWhere((u) => u.where('v.status', 'unknown').where((x) => x.where('v.tries', '>=', MAX_TRIES).orWhere('v.checked_at', '>', retryFrom)))))
     .orderBy('c.created_at').limit(room).select('c.id', 'c.name', 'c.email');
   if (ap.web_leads === '*') q.whereNotNull('c.website_id'); else q.where('c.website_id', ap.web_leads);
   let n = 0;
   for (const c of await q) {
     const email = String(c.email).trim().toLowerCase();
     if (!EMAIL.test(email)) continue;
+    if (port25Blocked() || budget.left <= 0) break;
+    const kept = (await verificationsOf([email]))[email];
+    if (!(kept?.status === 'valid' && Date.now() - Date.parse(kept.checked_at) < KEEP.valid * DAY)) {
+      budget.left--;
+      if ((await verifyEmail(email)).status !== 'valid') continue; // verified addresses only
+    }
     try { await db('email_campaign_recipients').insert({ id: uuid(), org_id: ap.org_id, campaign_id: camp.id, contact_id: c.id, email, name: c.name, status: 'queued', created_at: now() }); }
     catch { continue; }
     await db('email_campaigns').where({ id: camp.id }).increment('total_count', 1);
     n++;
   }
   return n;
+}
+
+const BLOCKED = 'Waiting: this server cannot check mailboxes, because its outgoing port 25 is blocked (most VPS providers block it). Only verified addresses are emailed, so nothing new is queued: ask your VPS provider to open outgoing port 25. Checks try again every 30 minutes.';
+/** Says on the autopilot when mailboxes cannot be checked from this server, and clears it once they can. */
+async function noteBlocked(ap) {
+  const cur = (await db('lead_autopilots').where({ id: ap.id }).first('last_error'))?.last_error;
+  if (port25Blocked() && cur !== BLOCKED) await db('lead_autopilots').where({ id: ap.id }).update({ last_error: BLOCKED });
+  else if (!port25Blocked() && cur === BLOCKED) await db('lead_autopilots').where({ id: ap.id }).update({ last_error: null });
 }
 
 /** One step of one autopilot: keep a search going, queue what was found. */
@@ -375,6 +425,7 @@ export async function activity(orgId, id, { filter = '' } = {}) {
   else if (filter === 'reading') q.whereNull('l.crawled_at');
   const leads = await q;
   const emails = leads.map((l) => String(fromJson(l.emails, [])[0]?.email || '').toLowerCase()).filter(Boolean);
+  const ver = await verificationsOf(emails);
   const rec = ap.campaign_id && emails.length ? Object.fromEntries((await db('email_campaign_recipients').where({ campaign_id: ap.campaign_id }).whereIn('email', emails).select('email', 'status', 'error', 'sent_at', 'ses_message_id', ...TRACK_COLS)).map((r) => [r.email, r])) : {};
   const replied = new Set();
   const sentTo = Object.values(rec).filter((r) => r.status === 'sent');
@@ -387,6 +438,7 @@ export async function activity(orgId, id, { filter = '' } = {}) {
     const email = String(fromJson(l.emails, [])[0]?.email || '').toLowerCase() || null; const r = email ? rec[email] : null;
     return { id: l.id, name: l.name, kind: l.kind, city: l.city, website: l.website, host: l.host, phone: l.phone, email, found_on: fromJson(l.emails, [])[0]?.found_on || null,
       search: `${CATEGORIES[l.category]?.label || l.category} · ${AREAS[l.area] || l.area}${l.search_autopilot ? '' : ' · from Lead finder'}`, by_hand: !l.search_autopilot, contact_id: l.contact_id, created_at: l.created_at,
+      verify: email && ver[email] ? { status: ver[email].status, label: VERIFY_LABEL[ver[email].status], reason: ver[email].reason, checked_at: ver[email].checked_at } : null,
       reading: !l.crawled_at, crawl_error: l.crawl_error, outreach: l.outreach, outreach_label: OUTREACH[l.outreach] || null,
       send: r ? { status: r.status, error: r.error, sent_at: r.sent_at, via_ses: !!r.ses_message_id, ...Object.fromEntries(TRACK_COLS.map((k) => [k, r[k] ?? null])) } : null, replied: email ? replied.has(email) : false };
   });

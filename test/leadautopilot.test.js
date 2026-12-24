@@ -290,3 +290,92 @@ test('lead autopilot: an address whose domain has no mail server is not sent to;
   await ap.runLeadAutopilotTick();
   assert.equal((await c.db('lead_autopilots').where({ id: made.id }).first()).status, 'running');
 });
+
+test('email verification: placeholders, typos, throw-away services, no mail server and missing mailboxes are invalid; catch-all domains cannot be confirmed; "try later" is unknown', async () => {
+  const v = await import('../src/lib/emailverify.js'); v._resetVerify();
+  const st = async (e) => (await v.checkEmail(e)).status;
+  assert.equal(await st('sales@shop.example'), 'valid');
+  assert.equal(await st('not an email'), 'invalid');
+  assert.equal(await st('you@example.com'), 'invalid', 'placeholder');
+  assert.equal(await st('logo@2x.png'), 'invalid', 'an image name');
+  assert.equal(await st('noreply@shop.example'), 'invalid');
+  assert.match((await v.checkEmail('kamal@gmial.com')).reason, /kamal@gmail\.com/);
+  assert.equal(await st('x@mailinator.com'), 'invalid', 'throw-away');
+  assert.match((await v.checkEmail('a@nomx-shop.example')).reason, /no mail server/);
+  assert.match((await v.checkEmail('nobox1@shop.example')).reason, /does not exist/);
+  assert.equal(await st('anyone@catchall-shop.example'), 'risky');
+  assert.equal(await st('a@greylist-shop.example'), 'unknown');
+  // Stored and reused; "unknown" counts its tries.
+  const first = await v.verifyEmail('a@greylist-two.example'); assert.equal(first.tries, 1); assert.equal(first.fresh, true);
+  assert.equal((await v.verifyEmail('a@greylist-two.example')).fresh, false, 'asked again only after a while');
+  assert.equal((await v.verifyEmail('Sales@Shop.example')).status, 'valid');
+  assert.equal((await c.db('email_verifications').where({ email: 'sales@shop.example' }).first()).status, 'valid');
+  // Several mail servers in a row that cannot be reached: this server's port 25 is blocked.
+  for (let i = 0; i < 4; i++) await v.checkEmail(`a@noport-${i}.example`);
+  assert.equal(v.port25Blocked(), true);
+  const b = await v.verifyEmail('a@fine-later.example'); assert.equal(b.status, 'unknown'); assert.equal(b.tries, 0, 'not counted as a try'); assert.equal(b.blocked, true);
+  v._resetVerify();
+});
+
+test('lead autopilot: emails verified addresses only (the first one that exists), skips businesses whose addresses do not exist or cannot be confirmed, asks again later when there is no answer, and waits while port 25 is blocked', async () => {
+  const v = await import('../src/lib/emailverify.js'); v._resetVerify();
+  const t = await newTenant('AutoVerify');
+  await subscribe(t, 'business');
+  fakeOsm();
+  await t.api('put', '/email-ses').send({ region: 'ap-south-1', username: 'AKIAGOOD', password: 'pw', domains: 'pos.example' });
+  const box = (await t.api('post', '/mailboxes').send({ email: 'contact@pos.example', password: 'secret-pass' })).body;
+  const at = new Date().toISOString();
+  await c.db('lead_searches').insert({ id: 'ver-1', org_id: t.org.id, category: 'bakeries', area: 'LK-31', source: 'osm', status: 'done', created_at: at, updated_at: at });
+  const lead = (id, name, emails) => ({ id, org_id: t.org.id, search_id: 'ver-1', source: 'osm', source_ref: `node/${id}`, name, category: 'bakeries',
+    emails: JSON.stringify(emails.map((email) => ({ email, found_on: 'https://x.example' }))), status: 'new', crawled_at: at, created_at: at });
+  await c.db('found_leads').insert([
+    lead('v1', 'Two Addresses', ['nobox-old@two.example', 'orders@two.example']),
+    lead('v2', 'Gone Mailbox', ['nobox@gone.example']),
+    lead('v3', 'Takes Anything', ['hi@catchall.example']),
+    lead('v4', 'Greylisted', ['hi@greylist.example']),
+    lead('v5', 'Dead Domain', ['hi@nomx-dead2.example']),
+  ]);
+  const made = (await t.api('post', '/lead-autopilot').send({ categories: ['bakeries'], areas: ['LK-11'], source: 'osm', mailbox_id: box.id, subject: 'Hi {business}', body: 'POS' })).body;
+  await ap.runLeadAutopilotTick();
+  const m = Object.fromEntries((await c.db('found_leads').whereIn('id', ['v1', 'v2', 'v3', 'v4', 'v5'])).map((l) => [l.id, l]));
+  assert.equal(m.v1.outreach, 'queued');
+  assert.equal(JSON.parse(m.v1.emails)[0].email, 'orders@two.example', 'the verified address first');
+  const rec = await c.db('email_campaign_recipients').where({ campaign_id: made.campaign_id });
+  assert.deepEqual(rec.map((r) => r.email), ['orders@two.example'], 'only the verified address is queued');
+  assert.equal((await c.db('contacts').where({ id: m.v1.contact_id }).first()).email, 'orders@two.example');
+  assert.equal(m.v2.outreach, 'skipped_invalid_email');
+  assert.equal(m.v5.outreach, 'skipped_invalid_email');
+  assert.equal(m.v3.outreach, 'skipped_unverified');
+  assert.equal(m.v4.outreach, null, 'no answer yet: asked again later'); assert.ok(m.v4.verify_after > at);
+  // No answer three times: given up.
+  for (let i = 0; i < 2; i++) {
+    await c.db('email_verifications').where({ email: 'hi@greylist.example' }).update({ checked_at: '2020-01-01T00:00:00.000Z' });
+    await c.db('found_leads').where({ id: 'v4' }).update({ verify_after: null });
+    await ap.runLeadAutopilotTick();
+  }
+  assert.equal((await c.db('found_leads').where({ id: 'v4' }).first()).outreach, 'skipped_unverified');
+  const act = (await t.api('get', `/lead-autopilot/${made.id}/activity`)).body.items;
+  assert.equal(act.find((x) => x.id === 'v1').verify.status, 'valid');
+  assert.equal(act.find((x) => x.id === 'v2').outreach_label, 'Email does not exist');
+  const o = (await t.api('get', `/lead-autopilot/${made.id}`)).body;
+  assert.equal(o.stats.skipped.skipped_invalid_email, 2); assert.equal(o.stats.skipped.skipped_unverified, 2);
+
+  // Sending checks again: an address queued earlier that does not exist is not sent.
+  await c.db('email_campaign_recipients').insert({ id: 'ver-old', org_id: t.org.id, campaign_id: made.campaign_id, email: 'nobox-q@old.example', name: 'Old', status: 'queued', created_at: at });
+  ses.testOutbox.length = 0; ec._clearHolds(); await ec.runEmailCampaignTick();
+  const old = await c.db('email_campaign_recipients').where({ id: 'ver-old' }).first();
+  assert.equal(old.status, 'failed'); assert.match(old.error, /not verified.*does not exist/);
+  assert.ok(ses.testOutbox.some((x) => /orders@two\.example/.test(x.to.address || x.to)));
+  assert.ok(!ses.testOutbox.some((x) => /nobox/.test(x.to.address || x.to)));
+
+  // Port 25 blocked: nothing new is queued, and the autopilot says why.
+  for (let i = 0; i < 4; i++) await v.checkEmail(`a@noport-x${i}.example`);
+  await c.db('found_leads').insert(lead('v6', 'Later Bakery', ['hello@later.example']));
+  await ap.runLeadAutopilotTick();
+  assert.equal((await c.db('found_leads').where({ id: 'v6' }).first()).outreach, null);
+  assert.match((await c.db('lead_autopilots').where({ id: made.id }).first()).last_error, /port 25 is blocked/);
+  v._resetVerify();
+  await ap.runLeadAutopilotTick();
+  assert.equal((await c.db('found_leads').where({ id: 'v6' }).first()).outreach, 'queued', 'once mailboxes can be checked again it carries on');
+  assert.doesNotMatch(String((await c.db('lead_autopilots').where({ id: made.id }).first()).last_error || ''), /port 25/);
+});
